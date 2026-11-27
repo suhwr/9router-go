@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowDown, ArrowUp, Brain, Eye, Headphones, Plus, X } from 'lucide-svelte'
+  import { ArrowDown, ArrowUp, Brain, Eye, Headphones, X } from 'lucide-svelte'
   import Button from '../../lib/ui/Button.svelte'
   import Card from '../../lib/ui/Card.svelte'
   import Toggle from '../../lib/ui/Toggle.svelte'
@@ -17,9 +17,6 @@
     onSaveAdapter,
     onOpenModelPicker,
   }: Props = $props()
-
-  let expandedVision = $state(true)
-  let expandedAudio = $state(true)
 
   function toggleAdapter(type: 'vision' | 'audioInput', enabled: boolean) {
     onSaveAdapter({
@@ -130,10 +127,14 @@
                   <span class="text-[10px] font-semibold text-text-muted w-4 shrink-0 font-sans">#{idx + 1}</span>
                   <span class="truncate max-w-[160px] sm:max-w-[220px]">{model}</span>
                   {#if vcaps.vision}
-                    <Eye class="w-3 h-3 text-blue-500 shrink-0" title="Vision" />
+                    <span class="inline-flex shrink-0" title="Vision">
+                      <Eye class="w-3 h-3 text-blue-500" />
+                    </span>
                   {/if}
                   {#if vcaps.reasoning}
-                    <Brain class="w-3 h-3 text-amber-500 shrink-0" title="Reasoning" />
+                    <span class="inline-flex shrink-0" title="Reasoning">
+                      <Brain class="w-3 h-3 text-amber-500" />
+                    </span>
                   {/if}
                 </div>
 

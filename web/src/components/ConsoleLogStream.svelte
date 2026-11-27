@@ -10,7 +10,6 @@
     downloadFilename,
     filterEntries,
     formatClock,
-    parseComboLog,
     splitTag,
     toPlainText,
     type ConsoleEntry,

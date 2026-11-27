@@ -691,7 +691,12 @@
 </div>
 
 {#if managingCombo}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+  <div
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) managingCombo = null
+    }}
+  >
     <div class="w-full max-w-xl rounded-2xl border border-border bg-surface p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-2">

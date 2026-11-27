@@ -32,11 +32,9 @@
   import { copyToClipboard } from '../../lib/clipboard'
   import { parseModelIds } from '../../lib/bulk-models'
   import { inferModelKind, customModelKeyFor } from '../../lib/modelKindInference'
+  import type { CustomModelType } from './modelTypeOptions'
   import {
-    importCustomModelsBestEffort,
     notifyCustomModelsChanged,
-    type CustomModelImportOutcome,
-    type CustomModelWrite,
   } from '../../lib/customModels'
   import { emailPrivacy, formatEmailLabel } from '../../lib/privacy'
   import { loadDeprecations, refreshDeprecations, subscribeDeprecations, deprecationFor } from '../../lib/modelDeprecations.svelte'
@@ -47,9 +45,9 @@
     buildAvailableModels,
     fetchProviderModelsData,
     fetchSuggestedModels,
-    getIconPath,
     isChatModel,
     isConnectionError,
+    providerDisplayPrefix,
     type CustomModelData,
     type ModelItem,
     type SuggestedModel
@@ -84,7 +82,10 @@
     type ProbeStatus
   } from './connectionProbe'
   import EditConnectionModal, { type ConnectionUpdate } from './EditConnectionModal.svelte'
+  import ModelImportPreview from './ModelImportPreview.svelte'
+  import { buildImportPreviewActiveIds, type ImportPreviewModel } from './modelImportPreview'
   import AddConnectionModal from './AddConnectionModal.svelte'
+  import { buildEditedRow, pruneDisabledAfterDelete } from '../../lib/customModelEdit'
   import AddCustomModelModal from './AddCustomModelModal.svelte'
   import { nodeLimitsDraftOf, nodeLimitsSummary, nodeLimitsUsageSummary } from '../../lib/node-limits'
   import type { ProviderNodeLimitsPatch } from '../../api/client'
@@ -92,6 +93,7 @@
   import Toggle from '../../lib/ui/Toggle.svelte'
   import { PauseCircle, Eye, Brain } from 'lucide-svelte'
   import ProviderHeaderOverridesModal from './ProviderHeaderOverridesModal.svelte'
+  import ModelCapsEditorModal from './ModelCapsEditorModal.svelte'
   import FreePiConnectModal from './FreePiConnectModal.svelte'
   import FreePiAdBanner from './FreePiAdBanner.svelte'
   import EditCompatibleNodeModal from './EditCompatibleNodeModal.svelte'
@@ -100,6 +102,11 @@
   import FreebuffSessionBanner from './FreebuffSessionBanner.svelte'
   import FreebuffAdBanner from './FreebuffAdBanner.svelte'
   import ProviderIcon from './ProviderIcon.svelte'
+  import {
+    computeProviderThinkingOptions,
+    formatThinkingOptionLabel,
+    resolveProviderThinkingSuffix,
+  } from './providerThinking'
 
   interface Props {
     providerId: string
@@ -320,7 +327,7 @@
       // model unreachable: correctly absent from /v1/models, and equally absent
       // from the one screen that could remove it. The row carries its kind so
       // delete addresses the right key.
-      const full = `${storageAlias}/${cm.id}`
+      const full = `${displayAlias()}/${cm.id}`
       if (seen.has(full)) continue
       seen.add(full)
       // The kv store carries no per-row timestamp, so the add date is the
@@ -475,25 +482,21 @@
   // the catalog ships as a static bundle, but caps depend on the provider
   // registry, the capability tables and the synced models.dev catalog.
   let modelCaps = $state<Record<string, ModelCaps>>({})
-  // Union of the thinking levels this provider's models accept, with the
-  // explicit "auto" reset first — upstream providerThinkingLevels
-  // (dashboard/providers/[id]/page.js:186). null hides the picker entirely for a
-  // provider whose models have no reasoning.
-  let providerThinkingLevels = $derived.by(() => {
-    const levels = new Set<string>()
-    for (const m of allAvailableModels) {
-      for (const l of modelCaps[m.id]?.thinkingLevels ?? []) {
-        if (l !== 'none') levels.add(l)
-      }
-    }
-    return levels.size ? ['auto', ...levels] : null
-  })
+  // Options for the per-provider "Thinking:" picker: compatible nodes always
+  // offer auto/off/on even with no model capability metadata, and built-in
+  // providers include "off" whenever at least one model can disable thinking.
+  let providerThinkingLevels = $derived.by(() =>
+    computeProviderThinkingOptions({
+      modelThinkingLevels: toolbarRows.map((r) => r.thinkingLevels),
+      isCompatibleNode,
+      currentMode: thinkingLevel,
+    }),
+  )
   // A picked level only applies to a model that actually supports it, so the
-  // displayed id and the copied id never carry a level the provider rejects.
+  // displayed id and the copied id never carry a level the provider rejects
+  // or a switch mode like auto/off/on.
   function resolveThinkingSuffix(modelId: string): string | null {
-    if (!thinkingLevel || thinkingLevel === 'auto') return null
-    const levels = modelCaps[modelId]?.thinkingLevels
-    return levels && levels.includes(thinkingLevel) ? thinkingLevel : null
+    return resolveProviderThinkingSuffix(thinkingLevel, modelCaps[modelId]?.thinkingLevels)
   }
   // Compatible nodes (upstream CompatibleModelsSection): rows = custom models
   // + legacy aliases, both keyed by the node row id; display = node prefix.
@@ -509,6 +512,248 @@
   let compatibleTestAllRunning = $state(false)
   let isRemovingCompatibleModels = $state(false)
   let canImportCompatible = $derived(providerConnections.some((c) => c.isActive !== 0))
+
+  // Staging panel for "Import from /models": the fetched catalog lives here,
+  // not in the active list, until the operator adds a chip. Both import
+  // buttons (compatible nodes and the live-catalog providers) share it.
+  let showImportPreview = $state(false)
+  let isImportPreviewLoading = $state(false)
+  let importPreviewModels = $state<ImportPreviewModel[]>([])
+  let importPreviewSearch = $state('')
+  let importPreviewActiveIds = $derived(
+    buildImportPreviewActiveIds(
+      compatibleRows.map((r) => r.id),
+      providerCustomModels.map((c) => c.id),
+      builtInModels.map((b) => b.id),
+    )
+  )
+  let importPreviewTestStatuses = $state<Record<string, ModelTestStatus>>({})
+  let importPreviewTestErrors = $state<Record<string, string | null>>({})
+  let importPreviewTestLatency = $state<Record<string, number | undefined>>({})
+  let isImportPreviewTesting = $state(false)
+
+  function closeImportPreview() {
+    showImportPreview = false
+    importPreviewSearch = ''
+    importPreviewModels = []
+    importPreviewTestStatuses = {}
+    importPreviewTestErrors = {}
+    importPreviewTestLatency = {}
+    isImportPreviewTesting = false
+  }
+
+  async function openImportPreview(freeOnly = false) {
+    if (isImportPreviewLoading) return
+    const active = providerConnections.find((c) => c.isActive !== 0)
+    if (!active) return
+    // Open first, fill second. The panel appears on the click, showing its
+    // loading state, instead of the button sitting inert for the length of an
+    // upstream fetch (2.6 s for a 460-model catalogue). isImportPreviewLoading
+    // drives that state, and the fetch below replaces it with chips.
+    isImportPreviewLoading = true
+    showImportPreview = true
+    try {
+      const res = await api.getConnectionModels(active.id)
+      const models = res.models || []
+      if (models.length === 0) {
+        closeImportPreview()
+        alert('No models returned from /models.')
+        return
+      }
+      const list: typeof importPreviewModels = []
+      for (const m of models) {
+        const modelId = typeof m === 'string' ? m : (m.id || m.name || m.model || '')
+        if (!modelId) continue
+        const providerFree =
+          typeof m === 'object' && m !== null && 'isFree' in m && m.isFree === true
+        if (freeOnly && !isFreeTierModelId(modelId) && !providerFree) continue
+        let caps =
+          typeof m === 'object' && m !== null && 'capabilities' in m && m.capabilities
+            ? ({ ...(m.capabilities as { vision?: boolean; reasoning?: boolean; free?: boolean }) })
+            : undefined
+        // Qoder does not suffix free models with "-free"; its catalog carries
+        // an is_free flag instead. Carry it into caps so the staged add writes
+        // the flag /api/models/caps uses for the Free badge.
+        if (providerFree) {
+          if (caps) caps.free = true
+          else caps = { free: true }
+        }
+        const obj = typeof m === 'object' && m !== null ? m : ({} as Record<string, unknown>)
+        const ctxLen =
+          typeof obj.context_length === 'number' ? obj.context_length
+          : typeof obj.contextLength === 'number' ? obj.contextLength
+          : undefined
+        const maxOut =
+          typeof obj.max_completion_tokens === 'number' ? obj.max_completion_tokens
+          : typeof obj.maxOutputTokens === 'number' ? obj.maxOutputTokens
+          : undefined
+        list.push({
+          id: modelId,
+          contextWindow: ctxLen || undefined,
+          maxOutput: maxOut || undefined,
+          ...(caps ? { caps } : {}),
+        })
+      }
+      list.sort((a, b) => a.id.localeCompare(b.id, undefined, { sensitivity: 'base' }))
+      importPreviewModels = list
+    } catch (err) {
+      closeImportPreview()
+      alert(err instanceof Error ? err.message : 'Failed to fetch models')
+    } finally {
+      isImportPreviewLoading = false
+    }
+  }
+
+  // A chip add writes the same row the old import-all path wrote: the kind is
+  // inferred from the id, and the endpoint-reported limits travel with it so
+  // /v1/models keeps publishing them after the row outlives the panel.
+  async function handlePreviewAdd(modelId: string) {
+    const meta = importPreviewModels.find((m) => m.id === modelId)
+    try {
+      await api.saveCustomModel(customModelKeyFor(storageAlias, modelId), {
+        id: modelId,
+        providerAlias: storageAlias,
+        type: inferModelKind(modelId),
+        ...(meta?.caps ? { caps: meta.caps } : {}),
+        ...(meta?.contextWindow ? { contextWindow: meta.contextWindow } : {}),
+        ...(meta?.maxOutput ? { maxOutput: meta.maxOutput } : {}),
+      })
+      await refreshCompatibleModels()
+      notifyCustomModelsChanged()
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Failed to add model')
+    }
+  }
+
+  async function handlePreviewRemove(modelId: string) {
+    const row = compatibleRows.find((r) => r.id === modelId)
+    try {
+      if (row?.source === 'legacyAlias' && row.alias) {
+        await api.deleteModelAlias(row.alias)
+      } else {
+        await api.deleteCustomModel(customModelKeyFor(storageAlias, modelId, row?.kind))
+        await pruneDeletedFromDisabled([modelId])
+      }
+      await refreshCompatibleModels()
+      notifyCustomModelsChanged()
+    } catch (err) {
+      alert(`Failed to remove model: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  // Bulk add for the filtered set: one request for the whole list so a refused
+  // id cannot stop the ones after it, and the response names what landed. Each
+  // entry carries the same caps and limits a single chip add forwards, or the
+  // bulk path would store rows the rest of the gateway cannot size while the
+  // one-by-one path sized them correctly.
+  async function handlePreviewAddAll(modelIds: string[]) {
+    if (isImportPreviewLoading || modelIds.length === 0) return
+    isImportPreviewLoading = true
+    try {
+      const byId = new Map(importPreviewModels.map((m) => [m.id, m]))
+      const out = await api.saveCustomModelsBulk({
+        providerAlias: storageAlias,
+        models: modelIds.map((id) => {
+          const meta = byId.get(id)
+          return {
+            id,
+            type: inferModelKind(id),
+            ...(meta?.caps?.vision ? { vision: true } : {}),
+            ...(meta?.caps?.reasoning ? { reasoning: true } : {}),
+            ...(meta?.contextWindow ? { contextWindow: meta.contextWindow } : {}),
+            ...(meta?.maxOutput ? { maxOutput: meta.maxOutput } : {}),
+          }
+        }),
+      })
+      await refreshCompatibleModels()
+      notifyCustomModelsChanged()
+      if (out.skipped.length > 0) {
+        alert(
+          `Added ${out.added.length} of ${modelIds.length}.\n\nNot added:\n` +
+            out.skipped.map((s) => `${s.id} — ${s.reason}`).join('\n'),
+        )
+      }
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Failed to add models')
+    } finally {
+      isImportPreviewLoading = false
+    }
+  }
+
+  // Bulk remove for the filtered set. Each id is its own row (or legacy alias),
+  // so the deletes are collected and reported together rather than aborting on
+  // the first failure.
+  async function handlePreviewRemoveAll(modelIds: string[]) {
+    if (isImportPreviewLoading || modelIds.length === 0) return
+    if (!confirm(`Remove ${modelIds.length} model(s) from ${displayAlias()}? This cannot be undone.`)) return
+    isImportPreviewLoading = true
+    const failures: string[] = []
+    try {
+      for (const id of modelIds) {
+        const row = compatibleRows.find((r) => r.id === id)
+        try {
+          if (row?.source === 'legacyAlias' && row.alias) {
+            await api.deleteModelAlias(row.alias)
+          } else {
+            await api.deleteCustomModel(customModelKeyFor(storageAlias, id, row?.kind))
+          }
+        } catch (err) {
+          failures.push(`${id} — ${err instanceof Error ? err.message : String(err)}`)
+        }
+      }
+      await pruneDeletedFromDisabled(
+        compatibleRows.filter((r) => r.source === 'custom' && modelIds.includes(r.id)).map((r) => r.id)
+      )
+      await refreshCompatibleModels()
+      notifyCustomModelsChanged()
+      if (failures.length > 0) {
+        alert(`Removed ${modelIds.length - failures.length} of ${modelIds.length}.\n\nNot removed:\n` + failures.join('\n'))
+      }
+    } finally {
+      isImportPreviewLoading = false
+    }
+  }
+
+  // Batch probe for the panel's selection. Bounded like Test all
+  // (COMPATIBLE_TEST_CONCURRENCY): each probe is a real completion that
+  // consumes account quota, so this does not fan out per selected chip.
+  async function handlePreviewTestSelected(modelIds: string[]) {
+    if (isImportPreviewTesting || modelIds.length === 0) return
+    const pid = providerId
+    isImportPreviewTesting = true
+    try {
+      let cursor = 0
+      const workers = Array.from({ length: Math.min(COMPATIBLE_TEST_CONCURRENCY, modelIds.length) }, async () => {
+        while (cursor < modelIds.length && pid === providerId) {
+          await handlePreviewTest(modelIds[cursor++])
+        }
+      })
+      await Promise.allSettled(workers)
+    } finally {
+      if (pid === providerId) isImportPreviewTesting = false
+    }
+  }
+
+  // Same probe as the row-level Test button, but the verdict is stored in the
+  // panel's own maps so it survives a chip moving between state A and B.
+  async function handlePreviewTest(modelId: string) {
+    if (importPreviewTestStatuses[modelId] === 'testing') return
+    const pid = providerId
+    importPreviewTestStatuses[modelId] = 'testing'
+    importPreviewTestErrors[modelId] = null
+    try {
+      const res = await api.testModel(`${storageAlias}/${modelId}`)
+      if (pid !== providerId) return
+      if (res.latencyMs !== undefined) importPreviewTestLatency[modelId] = res.latencyMs
+      const verdict = parseModelTestVerdict(res)
+      importPreviewTestStatuses[modelId] = verdict.status
+      importPreviewTestErrors[modelId] = verdict.error
+    } catch (err) {
+      if (pid !== providerId) return
+      importPreviewTestStatuses[modelId] = 'error'
+      importPreviewTestErrors[modelId] = err instanceof Error ? err.message : 'Model test failed'
+    }
+  }
 
   // Settings & Strategies
   let settings = $state<Settings | null>(null)
@@ -590,6 +835,7 @@
   let kiroCliProxyJson = $state('')
   let kiroSocialAuthUrl = $state('')
   let kiroSocialCallback = $state('')
+  let kiroSocialCodeVerifier = $state('')
   // OAuth auto-handoff: callback tab writes to storage + BroadcastChannel,
   // this modal restores the pending session and auto-submits.
   let autoSubmitted = $state(false)
@@ -601,7 +847,7 @@
     return dashboardCallbackURL(dashboardOrigin())
   }
 
-  function antigravityCallback(): string {
+  function loopbackCallback(): string {
     if (typeof window === 'undefined') return 'http://localhost:8080/callback'
     return oauthLoopbackCallbackURL(window.location.port, window.location.protocol === 'https:')
   }
@@ -683,18 +929,56 @@
   $effect(() => {
     if (!showOAuthModal || typeof window === 'undefined') return
     autoSubmitted = false
+    let cancelled = false
+    let serverPollInFlight = false
     consumeOAuthCallback()
+
+    async function pollServerCallback() {
+      if (cancelled || serverPollInFlight || autoSubmitted || isConnecting || !showOAuthModal || providerId === 'codex') {
+        return
+      }
+      let pending
+      try {
+        pending = matchPending(loadPendings(window.localStorage), providerId, '')
+      } catch {
+        return
+      }
+      if (!pending?.state) return
+      serverPollInFlight = true
+      try {
+        const res = await api.getOAuthCallbackResult(pending.state)
+        if (!cancelled && res.found && (res.raw || res.error)) {
+          try {
+            writeCallback(window.localStorage, {
+              state: res.state || pending.state,
+              raw: res.raw || '',
+              error: res.error || '',
+              errorDesc: res.errorDesc || '',
+            })
+          } catch {
+            /* storage blocked */
+          }
+          consumeOAuthCallback()
+        }
+      } catch {
+        /* retry on next poll */
+      } finally {
+        serverPollInFlight = false
+      }
+    }
+
     const onStorage = (e: StorageEvent) => {
       if (e.key === OAUTH_CALLBACK_KEY || e.key === null) consumeOAuthCallback()
     }
     window.addEventListener('storage', onStorage)
     const onWindowMessage = (e: MessageEvent) => {
-      const trustedOrigin = e.origin === window.location.origin || e.origin === new URL(antigravityCallback()).origin
+      const trustedOrigin = e.origin === window.location.origin || e.origin === new URL(loopbackCallback()).origin
       if (!trustedOrigin) return
       if (e.data?.type === 'oauth_callback' && e.data?.data) {
         const data = e.data.data as {
           code?: string
           token?: string
+          raw?: string
           state?: string
           error?: string
           errorDescription?: string
@@ -703,7 +987,7 @@
           oauthError = `Login failed: ${data.error}${data.errorDescription ? ` — ${data.errorDescription}` : ''}`
           return
         }
-        const raw = data.code || data.token || ''
+        const raw = data.code || data.token || data.raw || ''
         if (raw) {
           try {
             writeCallback(window.localStorage, { state: data.state || '', raw, error: '', errorDesc: '' })
@@ -740,8 +1024,11 @@
     } catch {
       /* BroadcastChannel unavailable — poll covers it */
     }
-    const timer = setInterval(consumeOAuthCallback, 1500)
+    const timer = setInterval(() => {
+      if (!consumeOAuthCallback()) void pollServerCallback()
+    }, 1500)
     return () => {
+      cancelled = true
       window.removeEventListener('storage', onStorage)
       window.removeEventListener('message', onWindowMessage)
       try {
@@ -773,7 +1060,7 @@
     const q = proxyPoolSearch.trim().toLowerCase()
     if (!q) return proxyPools
     return proxyPools.filter(
-      (p) => p.name.toLowerCase().includes(q) || p.proxyUrl.toLowerCase().includes(q)
+      (p) => p.name.toLowerCase().includes(q) || (p.proxyUrl ?? '').toLowerCase().includes(q)
     )
   })
 
@@ -784,6 +1071,30 @@
   let showAddKeyModal = $state(false)
   let addConnectionError = $state('')
   let showAddCustomModelModal = $state(false)
+  let editingModel = $state<CustomModelData | null>(null)
+  // Per-model capability editor (the model editor): one modal, pointed at
+  // whichever row's tune button was pressed.
+  let showCapsEditor = $state(false)
+  let capsEditorProvider = $state('')
+  let capsEditorModel = $state('')
+
+  // After an edit the pinned fields outrank detection, so the row's capability
+  // chips are now stale. One read of the provider's capability map refreshes
+  // every row on this view, which is cheaper than a per-model endpoint and is
+  // the same call the initial load makes.
+  async function refreshModelCaps(provider: string) {
+    if (!provider) return
+    try {
+      const data = await api.getModelCaps(provider)
+      const next = data?.caps || {}
+      // Only overlay entries the server returned; a model absent from the map
+      // keeps its previous chips rather than blinking to all-false.
+      modelCaps = { ...modelCaps, ...next }
+    } catch {
+      // A failed refresh leaves the last known chips in place. The edit itself
+      // already succeeded, so a stale icon is better than an error state.
+    }
+  }
   let showEditNodeModal = $state(false)
   let showExportKeysModal = $state(false)
   let showShareProviderModal = $state(false)
@@ -833,7 +1144,6 @@
     }
     return providerConnections.find((c) => c.isActive === 1) ?? providerConnections[0]
   })
-  let freebuffConnection = $derived(targetFreebuffConn)
   let freebuffSession = $state<FreebuffSessionStatusResponse | null>(null)
   let isLoadingSession = $state(false)
   let isAuthorizingFreebuff = $state(false)
@@ -841,7 +1151,7 @@
   let currentFreebuffInit = $state<{
     fingerprintId: string
     fingerprintHash: string
-    expiresAt: number
+    expiresAt: string | number
     loginUrl: string
   } | null>(null)
 
@@ -964,10 +1274,11 @@
 
   // Load models, settings, proxy pools
   async function loadData() {
+    const pid = providerId
     try {
       const [modelsData, settingsData, poolsData, aliasesData, capsData] = await Promise.all([
         fetchProviderModelsData(providerId, storageAlias),
-        api.getSettings().catch(() => ({})),
+        api.getSettings().catch((): Settings => ({})),
         api.getProxyPools().catch(() => []),
         api.getModelAliases().catch(() => ({ aliases: {} })),
         // The caps endpoint answers for compatible nodes too: a node with
@@ -986,6 +1297,7 @@
           ? api.getModelCaps(providerId).catch(() => ({ caps: {} as Record<string, ModelCaps> }))
           : Promise.resolve({ caps: {} as Record<string, ModelCaps> }),
       ])
+      if (pid !== providerId) return
       const capsById = capsData?.caps || {}
       // Same guard as the call above: an alias equal to the id would spend a
       // second round trip on a map we already have.
@@ -994,6 +1306,7 @@
         const aliasCaps = await api
           .getModelCaps(storageAlias)
           .catch(() => ({ caps: {} as Record<string, ModelCaps> }))
+        if (pid !== providerId) return
         const aliasMap = aliasCaps?.caps || {}
         for (const [id, entry] of Object.entries(aliasMap)) {
           if (!capsMerged[id]) capsMerged[id] = entry
@@ -1194,6 +1507,7 @@
         if (lastLoadedProviderId !== pid) {
           lastLoadedProviderId = pid
           suggestedModels = []
+          thinkingLevel = 'auto'
         }
         loadData()
       })
@@ -1239,19 +1553,24 @@
   }
 
   async function handleThinkingChange(event: Event) {
-    const val = (event.target as HTMLSelectElement).value
+    const select = event.target as HTMLSelectElement
+    const prevLevel = thinkingLevel
+    const val = select.value
     thinkingLevel = val
+    const prevSettings = (settings as any)?.providerThinking
     try {
-      const current = (settings as any)?.providerThinking || {}
+      const current = prevSettings || {}
       const updated = { ...current }
       if (val && val !== 'auto') {
         updated[providerId] = { mode: val }
       } else {
         delete updated[providerId]
       }
-      if (settings) (settings as any).providerThinking = updated
       await api.updateSettings({ providerThinking: updated })
+      if (settings) (settings as any).providerThinking = updated
     } catch (err) {
+      thinkingLevel = prevLevel
+      if (settings) (settings as any).providerThinking = prevSettings
       console.error('Error saving provider thinking:', err)
     }
   }
@@ -1589,12 +1908,13 @@
   }
   // Add Connection Button flow
   async function handleAddConnectionClick() {
-    if (providerId === 'antigravity') {
-      const confirmed = typeof window !== 'undefined' && localStorage.getItem('ag_risk_confirmed') === 'true'
+    if (providerId === 'antigravity' || providerId === 'agy-acp') {
+      const riskKey = providerId === 'agy-acp' ? 'agcpy_risk_confirmed' : 'ag_risk_confirmed'
+      const confirmed = typeof window !== 'undefined' && localStorage.getItem(riskKey) === 'true'
       if (!confirmed) {
         showRiskNoticeModal = true
       } else {
-        openAntigravityOAuth()
+        openGoogleConsumerOAuth()
       }
     } else if (providerId === 'freebuff') {
       startFreebuffFlow()
@@ -1630,19 +1950,30 @@
 
   function confirmRiskAndProceed() {
     if (typeof window !== 'undefined') {
-      localStorage.setItem('ag_risk_confirmed', 'true')
+      localStorage.setItem(providerId === 'agy-acp' ? 'agcpy_risk_confirmed' : 'ag_risk_confirmed', 'true')
     }
     showRiskNoticeModal = false
-    openAntigravityOAuth()
+    openGoogleConsumerOAuth()
   }
 
-  async function openAntigravityOAuth() {
+  // antigravity and agy-acp share the Google consumer OAuth client; each
+  // exchanges into its own provider's connection rows.
+  async function openGoogleConsumerOAuth() {
     oauthError = null
     callbackInput = ''
     copiedAuthUrl = false
     try {
-      const redirectUri = antigravityCallback()
-      const res = await api.getAntigravityAuthorizeUrl(redirectUri)
+      const redirectUri = loopbackCallback()
+      // Behind a reverse proxy the dashboard origin carries no listener port,
+      // so the browser would send the code to localhost:80/443 where nothing
+      // listens. Ask the gateway to pin the loopback redirect to its own port;
+      // its /callback page records the code and the modal polls it back
+      // cross-origin through /api/oauth/callback-result.
+      const behindProxy = !['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+      const res =
+        providerId === 'agy-acp'
+          ? await api.getAGYACPAuthorizeUrl(redirectUri, behindProxy)
+          : await api.getAntigravityAuthorizeUrl(redirectUri, behindProxy)
       oauthAuthUrl = res.authUrl || res.url || res.redirectUrl
       if (res.state) {
         rememberPending({
@@ -1666,7 +1997,14 @@
     try {
       // Codex cannot use the dashboard callback: OpenAI only accepts the
       // redirect URI registered for the Codex CLI client.
-      const cb = providerId === 'codex' ? CODEX_REDIRECT_URI : dashboardCallback()
+      // Claude's public client only registers loopback callbacks, so a custom
+      // domain /callback is refused ("Redirect URI ... is not supported").
+      const cb =
+        providerId === 'codex'
+          ? CODEX_REDIRECT_URI
+          : providerId === 'claude'
+            ? loopbackCallback()
+            : dashboardCallback()
       const res = await api.pkceAuthorize(
         providerId,
         providerId === 'gitlab'
@@ -1761,6 +2099,7 @@
     showOAuthModal = false
     stopDevicePoll()
     stopCodexPoll()
+    kiroSocialCodeVerifier = ''
     if (providerId === 'codex') {
       void api.codexStopProxy().catch(() => {})
     }
@@ -1821,6 +2160,7 @@
     kiroRefreshToken = ''
     kiroCliProxyJson = ''
     kiroSocialAuthUrl = ''
+    kiroSocialCodeVerifier = ''
     kiroSocialCallback = ''
   }
 
@@ -1939,11 +2279,13 @@
   async function startKiroSocial(provider: 'google' | 'github') {
     oauthError = null
     kiroSocialAuthUrl = ''
+    kiroSocialCodeVerifier = ''
     kiroSocialCallback = ''
     isConnecting = true
     try {
       const res = await api.kiroSocialAuthorize(provider)
       kiroSocialAuthUrl = res.authUrl || res.url || ''
+      kiroSocialCodeVerifier = res.codeVerifier || ''
       if (typeof window !== 'undefined' && kiroSocialAuthUrl) {
         window.open(kiroSocialAuthUrl, '_blank', 'width=600,height=700')
       }
@@ -1981,7 +2323,7 @@
     oauthError = null
     isConnecting = true
     try {
-      await api.kiroSocialExchange(code)
+      await api.kiroSocialExchange(code, kiroSocialCodeVerifier, kiroMethod === 'social-github' ? 'github' : 'google')
       showOAuthModal = false
       resetKiroMethod()
       onRefresh()
@@ -2396,7 +2738,7 @@
         }
         return
       }
-      if (providerId !== 'antigravity') {
+      if (providerId !== 'antigravity' && providerId !== 'agy-acp') {
         if (raw.includes('code=') || raw.includes('http')) {
           oauthError = `Direct OAuth login is not supported for ${providerName}. Paste an access token / refresh token instead.`
           return
@@ -2420,8 +2762,11 @@
       } catch {
         pending = null
       }
-      const exchangeRedirectUri = redirectUri || pending?.redirectUri || antigravityCallback()
-      const res = await api.antigravityExchange(code, exchangeRedirectUri, pending?.state)
+      const exchangeRedirectUri = redirectUri || pending?.redirectUri || loopbackCallback()
+      const res =
+        providerId === 'agy-acp'
+          ? await api.agyACPExchange(code, exchangeRedirectUri, pending?.state)
+          : await api.antigravityExchange(code, exchangeRedirectUri, pending?.state)
       if (res?.success === false || (res as { error?: string })?.error) {
         oauthError = (res as { error?: string })?.error || 'Authorization failed'
       } else {
@@ -2438,7 +2783,7 @@
   // Model actions
   function copyModelId(modelId: string) {
     const level = resolveThinkingSuffix(modelId)
-    const full = `${storageAlias}/${modelId}${level ? `(${level})` : ''}`
+    const full = `${displayAlias()}/${modelId}${level ? `(${level})` : ''}`
     copyToClipboard(full)
     copiedModelId = modelId
     setTimeout(() => (copiedModelId = null), 2000)
@@ -2486,6 +2831,20 @@
     }
   }
 
+  // The delete endpoint parks the id in disabledModels; drop it so a deleted
+  // custom model does not show under "Disabled models".
+  async function pruneDeletedFromDisabled(deletedIds: string[]) {
+    const fresh = await fetchProviderModelsData(providerId, storageAlias)
+    customModels = fresh.customModels
+    const kept = pruneDisabledAfterDelete(
+      fresh.disabledModelIds,
+      deletedIds,
+      builtInModels.map((m) => m.id)
+    )
+    disabledModelIds = kept
+    if (kept.length !== fresh.disabledModelIds.length) await api.saveDisabledModels(storageAlias, kept)
+  }
+
   async function handleEnableModel(modelId: string) {
     const updated = disabledModelIds.filter((id) => id !== modelId)
     disabledModelIds = updated
@@ -2521,22 +2880,40 @@
     modelId: string,
     caps?: { vision?: boolean; reasoning?: boolean; jailbreak?: boolean },
     limits?: { contextWindow?: number; maxOutput?: number },
+    modelType?: CustomModelType,
+    extraBody?: Record<string, unknown>,
   ) {
+    // The modal picks the kind; the id is only consulted for a caller that adds
+    // a model without going through it.
+    const kind = modelType ?? inferModelKind(modelId)
     try {
-      await api.saveCustomModel(customModelKeyFor(storageAlias, modelId), {
+      if (editingModel) {
+        const stored = editingModel
+        await api.saveCustomModel(
+          customModelKeyFor(storageAlias, stored.id, stored.type),
+          buildEditedRow(stored, {
+            caps: { vision: false, reasoning: false, jailbreak: false, ...caps },
+            contextWindow: limits?.contextWindow ?? 0,
+            maxOutput: limits?.maxOutput ?? 0,
+            extraBody,
+          }),
+        )
+      } else await api.saveCustomModel(customModelKeyFor(storageAlias, modelId, kind), {
         id: modelId,
         providerAlias: storageAlias,
-        type: inferModelKind(modelId),
-        ...(caps ? { caps } : {}),
+        type: kind,
+        ...(kind !== 'llm' ? {} : caps ? { caps } : {}),
         ...(limits?.contextWindow ? { contextWindow: limits.contextWindow } : {}),
         ...(limits?.maxOutput ? { maxOutput: limits.maxOutput } : {}),
+        ...(extraBody ? { extraBody } : {}),
       })
       showAddCustomModelModal = false
+      editingModel = null
       const modelsData = await fetchProviderModelsData(providerId, storageAlias)
       customModels = modelsData.customModels
       notifyCustomModelsChanged()
     } catch (err) {
-      alert(`Failed to add custom model: ${err instanceof Error ? err.message : String(err)}`)
+      alert(`Failed to save custom model: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
 
@@ -2634,8 +3011,17 @@
   }
 
   // Compatible nodes: upstream CompatibleModelsSection handlers.
+  //
+  // The prefix a model id is published under, not the provider's internal id.
+  // Upstream (providers/[id]/page.js:217) resolves it as
+  // `isCompatible ? (providerNode?.prefix || providerId) : providerAlias`,
+  // where providerAlias is the registry alias ("oc" for opencode). Returning
+  // the raw id here published "opencode/nemotron-3-ultra-free" where the
+  // gateway serves "oc/nemotron-3-ultra-free", so the copy button handed out
+  // an id the router does not resolve. The published prefix is what
+  // /v1/models serves, so it is what a copied id has to be.
   function displayAlias(): string {
-    return selectedNode?.prefix || providerId
+    return providerDisplayPrefix(providerId, selectedNode, selectedCatalogItem?.modelPrefix)
   }
 
   async function refreshCompatibleModels() {
@@ -2816,7 +3202,8 @@
   let compatibleTestSummary = $derived(formatCheckAllSummary(compatibleTestResults))
 
   function copyCompatibleModel(modelId: string) {
-    copyToClipboard(`${displayAlias()}/${modelId}`)
+    const level = resolveThinkingSuffix(modelId)
+    copyToClipboard(`${displayAlias()}/${modelId}${level ? `(${level})` : ''}`)
     copiedModelId = modelId
     setTimeout(() => (copiedModelId = null), 2000)
   }
@@ -2826,48 +3213,16 @@
     return id.endsWith(':free') || id.endsWith('/free') || id.endsWith('-free')
   }
 
-  // The server names the occupant in the refusal body, so the summary can say
-  // what has to be renamed instead of only that the id was skipped.
-  function reportImportRefusals(outcome: CustomModelImportOutcome) {
-    if (outcome.refused.length === 0) return
-    const noun = outcome.refused.length === 1 ? 'model' : 'models'
-    alert(
-      `Imported ${outcome.imported} model${outcome.imported === 1 ? '' : 's'}. ` +
-        `${outcome.refused.length} ${noun} could not be registered:\n\n` +
-        outcome.refused.map((r) => `${r.id} — ${r.reason}`).join('\n'),
-    )
-  }
-
+  // The old import-all wrote every /models row at once; the panel stages them
+  // instead, so the operator filters and picks. "Import free only" keeps its
+  // meaning as the same fetch pre-filtered to free-tier ids.
   async function handleImportCompatibleModels(freeOnly = false) {
     if (isImportingCompatibleModels) return
     const active = providerConnections.find((c) => c.isActive !== 0)
     if (!active) return
     isImportingCompatibleModels = true
     try {
-      const res = await api.getConnectionModels(active.id)
-      const models = res.models || []
-      if (models.length === 0) {
-        alert('No models returned from /models.')
-        return
-      }
-      const pending: CustomModelWrite[] = []
-      for (const m of models) {
-        const modelId = typeof m === 'string' ? m : (m.id || m.name || m.model || '')
-        if (!modelId || compatibleRows.some((r) => r.id === modelId)) continue
-        if (freeOnly && !isFreeTierModelId(modelId)) continue
-        pending.push({
-          id: modelId,
-          key: customModelKeyFor(storageAlias, modelId),
-          value: { id: modelId, providerAlias: storageAlias, type: inferModelKind(modelId) },
-        })
-      }
-      const outcome = await importCustomModelsBestEffort(pending, api.saveCustomModel)
-      await refreshCompatibleModels()
-      if (outcome.imported > 0) notifyCustomModelsChanged()
-      else if (outcome.refused.length === 0 && freeOnly) alert('No free models found in /models.')
-      reportImportRefusals(outcome)
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to import models')
+      await openImportPreview(freeOnly)
     } finally {
       isImportingCompatibleModels = false
     }
@@ -2891,6 +3246,9 @@
     return ''
   }
 
+  // Live-catalog providers stage through the same panel: fetch first, add per
+  // chip. The per-model metadata (caps, context window, max output) travels
+  // with the add so a row keeps the limits the endpoint declared.
   async function handleImportLiveCatalogModels() {
     if (isImportingLiveCatalogModels) return
     const active = providerConnections.find((c) => c.isActive !== 0)
@@ -2900,58 +3258,7 @@
     }
     isImportingLiveCatalogModels = true
     try {
-      const res = await api.getConnectionModels(active.id)
-      const models = res.models || []
-      if (models.length === 0) {
-        alert('No models returned from /models.')
-        return
-      }
-      const pending: CustomModelWrite[] = []
-      for (const m of models) {
-        const modelId = typeof m === 'string' ? m : (m.id || m.name || m.model || '')
-        if (!modelId) continue
-        const alreadyBuiltin = builtInModels.some((b) => b.id === modelId)
-        const alreadyCustom = providerCustomModels.some((c) => c.id === modelId)
-        if (alreadyBuiltin || alreadyCustom) continue
-        const caps =
-          typeof m === 'object' &&
-          m !== null &&
-          'capabilities' in m &&
-          m.capabilities &&
-          typeof m.capabilities === 'object'
-            ? (m.capabilities as { vision?: boolean; reasoning?: boolean })
-            : undefined
-        // An endpoint that reports its own limits is the authoritative source;
-        // saving them means /v1/models keeps publishing them after the row
-        // outlives this import.
-        const declaredCtxLen =
-          typeof m === 'object' && m !== null && 'context_length' in m
-            ? Number(m.context_length) || 0
-            : 0
-        const declaredMaxOut =
-          typeof m === 'object' && m !== null && 'max_completion_tokens' in m
-            ? Number(m.max_completion_tokens) || 0
-            : 0
-        pending.push({
-          id: modelId,
-          key: customModelKeyFor(storageAlias, modelId),
-          value: {
-            id: modelId,
-            providerAlias: storageAlias,
-            type: inferModelKind(modelId),
-            ...(caps ? { caps } : {}),
-            ...(declaredCtxLen > 0 ? { contextWindow: declaredCtxLen } : {}),
-            ...(declaredMaxOut > 0 ? { maxOutput: declaredMaxOut } : {}),
-          },
-        })
-      }
-      const outcome = await importCustomModelsBestEffort(pending, api.saveCustomModel)
-      const modelsData = await fetchProviderModelsData(providerId, storageAlias)
-      customModels = modelsData.customModels
-      if (outcome.imported > 0) notifyCustomModelsChanged()
-      reportImportRefusals(outcome)
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to import models')
+      await openImportPreview(false)
     } finally {
       isImportingLiveCatalogModels = false
     }
@@ -2989,6 +3296,18 @@
     compatibleTestErrors = {}
     compatibleTestLatency = {}
     compatibleTestAllRunning = false
+    // The staging panel holds the previous provider's fetched catalog; on a
+    // switch it would list ids the new node does not serve. Reset the fields
+    // directly: calling closeImportPreview() here would read showImportPreview
+    // inside this effect, making the effect depend on it and re-run the moment
+    // the panel opens — closing it immediately after openImportPreview sets it.
+    showImportPreview = false
+    importPreviewSearch = ''
+    importPreviewModels = []
+    importPreviewTestStatuses = {}
+    importPreviewTestErrors = {}
+    importPreviewTestLatency = {}
+    isImportPreviewTesting = false
     // The toolbar's filter and selection describe the previous provider's
     // rows; carrying them over would select ids that do not exist here and
     // hide the new provider's models behind a stale chip set.
@@ -3310,6 +3629,7 @@
     if (!confirm(parts.join(' '))) return
 
     let deleted = 0
+    const deletedIds: string[] = []
     let disabledOnly = 0
     const failures: string[] = []
     for (const row of rows) {
@@ -3322,19 +3642,22 @@
           if (match?.alias) await api.deleteModelAlias(match.alias)
           else await api.deleteCustomModel(customModelKeyFor(storageAlias, row.id, match?.kind))
           deleted++
+          deletedIds.push(row.id)
         } else {
-          const stored = compatibleRows.find((r) => r.id === row.id)?.kind
+          const stored =
+            compatibleRows.find((r) => r.id === row.id)?.kind ??
+            providerCustomModels.find((m) => m.id === row.id)?.type
           await api.deleteCustomModel(customModelKeyFor(storageAlias, row.id, stored))
           deleted++
+          deletedIds.push(row.id)
         }
       } catch (err) {
         failures.push(`${row.id}: ${err instanceof Error ? err.message : String(err)}`)
       }
     }
     if (pid !== providerId) return
-    const modelsData = await fetchProviderModelsData(providerId, storageAlias)
-    customModels = modelsData.customModels
-    disabledModelIds = modelsData.disabledModelIds
+    await pruneDeletedFromDisabled(deletedIds).catch((err) => console.error('prune disabled failed:', err))
+    if (pid !== providerId) return
     notifyCustomModelsChanged()
     selectedModelIds = new Set()
     const summary = [`${deleted} deleted`]
@@ -3351,8 +3674,7 @@
       if (!confirm(`Delete custom model "${modelId}"?`)) return
       try {
         await api.deleteCustomModel(customModelKeyFor(storageAlias, modelId, custom.type))
-        const modelsData = await fetchProviderModelsData(providerId, storageAlias)
-        customModels = modelsData.customModels
+        await pruneDeletedFromDisabled([modelId])
         notifyCustomModelsChanged()
       } catch (err) {
         alert(`Failed to delete model: ${err instanceof Error ? err.message : String(err)}`)
@@ -3697,6 +4019,27 @@
           </p>
         {/if}
       </div>
+
+      <!-- A no-auth provider sends requests too, so its outbound headers are
+           just as fixable as an authenticated provider's. This is a deliberate
+           fork-side addition, not upstream parity: at decolua/9router
+           5ae63d22, CustomConfigCard.js returns null when the provider has no
+           registry builtins and no saved override, so a no-auth provider with
+           neither shows no card there. The free lanes are exactly where a
+           vendor's UA gate bites hardest, so the button is offered here. -->
+      <div class="flex items-center gap-2 border-t border-border-subtle pt-4">
+        <button
+          type="button"
+          onclick={() => (showHeaderOverrides = true)}
+          class="inline-flex h-7 items-center gap-1.5 rounded-[8px] px-3 text-xs font-medium text-text-muted transition-colors hover:bg-surface-2 hover:text-text-main"
+        >
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">tune</span>
+          Custom headers
+        </button>
+        <p class="text-xs text-text-muted">
+          Override headers this provider sends upstream.
+        </p>
+      </div>
     </div>
   {:else}
   <!-- 3. Connections Card -->
@@ -3906,7 +4249,7 @@
             <span class="material-symbols-outlined text-[18px]">vpn_key</span>
             {isAuthorizingFreebuff ? 'Polling Authorization...' : 'Authorize Freebuff CLI'}
           </button>
-        {:else if providerId === 'antigravity'}
+        {:else if providerId === 'antigravity' || providerId === 'agy-acp'}
           <button
             type="button"
             onclick={handleAddConnectionClick}
@@ -4454,6 +4797,24 @@
   {#if isCompatibleNode}
   <div class="bg-surface border border-border-subtle rounded-[14px] shadow-[var(--shadow-soft)] p-6">
     <div class="flex flex-col gap-4">
+      <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div class="flex flex-wrap items-center gap-3">
+          <h2 class="text-lg font-semibold">Available Models</h2>
+          {#if providerThinkingLevels}
+            <select
+              aria-label="Provider thinking mode"
+              title="Sets per-provider thinking override for requests routed to this provider"
+              value={thinkingLevel}
+              onchange={handleThinkingChange}
+              class="rounded-md border border-border bg-background px-2 py-1 text-xs focus:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 cursor-pointer"
+            >
+              {#each providerThinkingLevels as opt (opt)}
+                <option value={opt}>Thinking: {formatThinkingOptionLabel(opt)}</option>
+              {/each}
+            </select>
+          {/if}
+        </div>
+      </div>
       <p class="text-sm text-text-muted">
         Add {isAnthropicCompatibleNode ? 'Anthropic' : 'OpenAI'}-compatible models manually or import them from the /models endpoint.
       </p>
@@ -4503,17 +4864,17 @@
             type="button"
             onclick={() => handleImportCompatibleModels(false)}
             disabled={!canImportCompatible || isImportingCompatibleModels}
-            title="Fetch this endpoint's /models and add everything it lists"
+            title="Fetch this endpoint's /models into a preview panel; add models one by one from there"
             class="inline-flex h-8 items-center justify-center gap-1.5 rounded-[8px] border border-border bg-surface-2 px-3 text-xs font-medium text-text-main transition-colors hover:bg-surface-3 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
           >
             <span class="material-symbols-outlined text-[16px]">download</span>
-            {isImportingCompatibleModels ? 'Importing...' : 'Import from /models'}
+            {isImportingCompatibleModels ? 'Fetching...' : 'Import from /models'}
           </button>
           <button
             type="button"
             onclick={() => handleImportCompatibleModels(true)}
             disabled={!canImportCompatible || isImportingCompatibleModels}
-            title="Same as import, but skip anything that is not on the provider's free tier"
+            title="Same fetch as Import, but the preview panel only lists the provider's free-tier ids"
             class="inline-flex h-8 items-center justify-center gap-1.5 rounded-[8px] border border-border bg-surface-2 px-3 text-xs font-medium text-text-main transition-colors hover:bg-surface-3 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
           >
             <span class="material-symbols-outlined text-[16px]">savings</span>
@@ -4585,6 +4946,8 @@
       {#if compatibleRows.length > 0}
         <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
           {#each filteredRows as row (row.id)}
+            {@const level = resolveThinkingSuffix(row.id)}
+            {@const fullModelId = `${displayAlias()}/${row.id}${level ? `(${level})` : ''}`}
             {@const tStatus = compatibleTestResults[row.id]}
             {@const tError = compatibleTestErrors[row.id]}
             {@const isTestingRow = compatibleTesting[row.id]}
@@ -4606,7 +4969,7 @@
                       {row.id}
                     </code>
                     <div class="text-[10px] text-text-muted font-mono break-all mt-0.5">
-                      {displayAlias()}/{row.id}
+                      {fullModelId}
                     </div>
                   </div>
                 </div>
@@ -4718,13 +5081,14 @@
         {/if}
         {#if providerThinkingLevels}
         <select
-          title="Appends (level) suffix to copied model names"
+          aria-label="Provider thinking mode"
+          title="Sets per-provider thinking override (and appends (level) suffix to copied model names when supported)"
           value={thinkingLevel}
           onchange={handleThinkingChange}
-          class="rounded-md border border-border bg-background px-2 py-1 text-xs focus:border-primary focus:outline-none cursor-pointer"
+          class="rounded-md border border-border bg-background px-2 py-1 text-xs focus:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 cursor-pointer"
         >
           {#each providerThinkingLevels as opt (opt)}
-            <option value={opt}>Thinking: {opt.charAt(0).toUpperCase() + opt.slice(1)}</option>
+            <option value={opt}>Thinking: {formatThinkingOptionLabel(opt)}</option>
           {/each}
         </select>
         {/if}
@@ -4796,7 +5160,7 @@
           isLoading={isLoadingSession}
           expiresInMin={sessionExpiresInMin}
           onRefresh={loadFreebuffSession}
-          models={visibleModels.map((m) => ({ id: m.id, name: m.name }))}
+          models={visibleModels.map((m) => ({ id: m.id, name: m.name ?? m.id }))}
           onSwitch={switchFreebuffModel}
           connections={providerConnections.map((c) => {
             const specific = c.providerSpecificData as Record<string, any> | undefined
@@ -4840,7 +5204,7 @@
     <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
       {#each gridModels as model (model.id)}
         {@const level = resolveThinkingSuffix(model.id)}
-        {@const fullModelId = `${storageAlias}/${model.id}${level ? `(${level})` : ''}`}
+        {@const fullModelId = `${displayAlias()}/${model.id}${level ? `(${level})` : ''}`}
         {@const clientCaps = getModelCaps(model.id)}
         {@const baseCaps = modelCaps[model.id] ?? model.caps}
         {@const hasVision = Boolean(baseCaps?.vision || clientCaps.vision)}
@@ -4914,15 +5278,52 @@
                 </span>
               </button>
 
-              <!-- Disable button -->
+              {#if model.isCustom}
+                <button
+                  type="button"
+                  onclick={() => {
+                    editingModel = providerCustomModels.find((c) => c.id === model.id) ?? null
+                    showAddCustomModelModal = !!editingModel
+                  }}
+                  class="flex size-6 items-center justify-center rounded text-text-muted hover:bg-surface-3 hover:text-text-main transition-colors cursor-pointer"
+                  title="Edit model"
+                >
+                  <span class="material-symbols-outlined notranslate text-[14px]" translate="no">edit</span>
+                </button>
+              {/if}
+
               <button
                 type="button"
-                onclick={() => handleDisableModel(model.id)}
-                class="flex size-6 items-center justify-center rounded text-text-muted hover:bg-rose-500/10 hover:text-rose-500 transition-colors cursor-pointer"
-                title="Disable this model"
+                onclick={() => {
+                  capsEditorProvider = providerId
+                  capsEditorModel = model.id
+                  showCapsEditor = true
+                }}
+                class="flex size-6 items-center justify-center rounded text-text-muted hover:bg-surface-3 hover:text-text-main transition-colors cursor-pointer"
+                title="Edit capabilities"
               >
-                <span class="material-symbols-outlined notranslate text-[14px]" translate="no">visibility_off</span>
+                <span class="material-symbols-outlined notranslate text-[14px]" translate="no">tune</span>
               </button>
+
+              {#if model.isCustom}
+                <button
+                  type="button"
+                  onclick={() => handleDeleteModel(model.id)}
+                  class="flex size-6 items-center justify-center rounded text-text-muted hover:bg-rose-500/10 hover:text-rose-500 transition-colors cursor-pointer"
+                  title="Delete this custom model"
+                >
+                  <span class="material-symbols-outlined notranslate text-[14px]" translate="no">delete</span>
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  onclick={() => handleDisableModel(model.id)}
+                  class="flex size-6 items-center justify-center rounded text-text-muted hover:bg-rose-500/10 hover:text-rose-500 transition-colors cursor-pointer"
+                  title="Disable this model"
+                >
+                  <span class="material-symbols-outlined notranslate text-[14px]" translate="no">visibility_off</span>
+                </button>
+              {/if}
 
               {#if testStatus === 'error'}
                 <button
@@ -4984,7 +5385,10 @@
       <!-- Add Model button inside the same flex-wrap -->
       <button
         type="button"
-        onclick={() => (showAddCustomModelModal = true)}
+        onclick={() => {
+          editingModel = null
+          showAddCustomModelModal = true
+        }}
         class="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-primary/40 px-3 py-2 text-xs text-primary transition-colors hover:border-primary hover:bg-primary/5 sm:w-auto cursor-pointer"
       >
         <span class="material-symbols-outlined text-sm">add</span>
@@ -5130,6 +5534,29 @@
 </div>
 
 <!-- Modals -->
+
+<!-- Import from /models staging panel: the fetched catalog lives only here
+     until the operator adds a chip; nothing is written on open. -->
+{#if showImportPreview}
+  <ModelImportPreview
+    models={importPreviewModels}
+    activeIds={importPreviewActiveIds}
+    search={importPreviewSearch}
+    busy={isImportPreviewLoading}
+    testStatuses={importPreviewTestStatuses}
+    testErrors={importPreviewTestErrors}
+    testLatency={importPreviewTestLatency}
+    onSearch={(q) => (importPreviewSearch = q)}
+    onAdd={handlePreviewAdd}
+    onRemove={handlePreviewRemove}
+    onTest={handlePreviewTest}
+    onAddAll={handlePreviewAddAll}
+    onRemoveAll={handlePreviewRemoveAll}
+    onTestSelected={handlePreviewTestSelected}
+    testing={isImportPreviewTesting}
+    onClose={closeImportPreview}
+  />
+{/if}
 
 <!-- 1. Risk Notice Modal -->
 {#if showRiskNoticeModal}
@@ -5295,7 +5722,7 @@
           {/if}
           <input bind:value={kiroSocialCallback} placeholder="kiro://kiro.kiroAgent/authenticate-success?code=…" class="w-full px-2.5 py-1.5 text-xs border border-border rounded-md bg-background focus:outline-none focus:border-primary font-mono" />
           <div class="flex gap-2">
-            <button type="button" onclick={() => { kiroMethod = null; kiroSocialAuthUrl = '' }} class="px-3 py-1.5 text-xs rounded-md border border-border bg-surface-2 hover:bg-surface-3 cursor-pointer">Back</button>
+            <button type="button" onclick={() => { kiroMethod = null; kiroSocialAuthUrl = ''; kiroSocialCodeVerifier = '' }} class="px-3 py-1.5 text-xs rounded-md border border-border bg-surface-2 hover:bg-surface-3 cursor-pointer">Back</button>
             <button type="button" onclick={submitKiroSocialCallback} disabled={isConnecting} class="px-3 py-1.5 text-xs font-semibold rounded-md bg-primary text-white disabled:opacity-50 cursor-pointer">{isConnecting ? 'Exchanging…' : 'Exchange code'}</button>
           </div>
         </div>
@@ -5625,7 +6052,11 @@
 <AddCustomModelModal
   isOpen={showAddCustomModelModal}
   providerAlias={storageAlias}
-  onClose={() => (showAddCustomModelModal = false)}
+  editing={editingModel}
+  onClose={() => {
+    showAddCustomModelModal = false
+    editingModel = null
+  }}
   onSave={submitAddCustomModel}
   onBulkSaved={handleBulkModelsSaved}
 />
@@ -5636,6 +6067,14 @@
   isOpen={showHeaderOverrides}
   providerId={providerId}
   onClose={() => (showHeaderOverrides = false)}
+/>
+
+<ModelCapsEditorModal
+  isOpen={showCapsEditor}
+  providerId={capsEditorProvider}
+  model={capsEditorModel}
+  onClose={() => (showCapsEditor = false)}
+  onSaved={() => refreshModelCaps(providerId)}
 />
 
 <FreePiConnectModal

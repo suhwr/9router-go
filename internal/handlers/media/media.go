@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	jsonv1 "encoding/json"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -41,19 +43,19 @@ type MediaHandler struct {
 
 // NewMediaHandler creates a MediaHandler instance.
 func NewMediaHandler(repo *db.Repo, ts *shared.TokenSaverConfig, chatH *chat.ChatHandler) *MediaHandler {
-	var transport http.RoundTripper
-	if origTransport, ok := http.DefaultTransport.(*http.Transport); ok {
-		t := origTransport.Clone()
-		t.ResponseHeaderTimeout = 2 * time.Minute
-		transport = proxy.NewFallbackTransport(t)
-	} else if fb, ok := http.DefaultTransport.(*proxy.FallbackTransport); ok {
-		transport = fb
-	} else {
-		transport = proxy.NewFallbackTransport(http.DefaultTransport)
-	}
+	// Base is the guarded transport, not a clone of http.DefaultTransport: that
+	// clone has no socket-level check at all, so the hostname pre-flight and the
+	// redirect policy were the entire SSRF surface, and a name that resolves
+	// public at check time and private at dial time walked straight through.
+	// The guarded dialer judges the address it is about to connect to and still
+	// honours ALLOW_PRIVATE_NETWORKING and the per-connection opt-in, so a LAN
+	// provider keeps working.
+	base := proxy.NewSafeTransport()
+	base.ResponseHeaderTimeout = 2 * time.Minute
+	transport := proxy.NewFallbackTransport(base)
 	return &MediaHandler{
 		Repo:       repo,
-		Client:     &http.Client{Transport: transport, Timeout: 0},
+		Client:     &http.Client{Transport: transport, Timeout: 0, CheckRedirect: checkRedirectPublic},
 		TokenSaver: ts,
 		ChatH:      chatH,
 	}
@@ -123,70 +125,123 @@ func (h *MediaHandler) SelectMediaConnections(provider string, serviceKind ...st
 	return eligible, nil
 }
 
-// HandleEmbeddings forwards /v1/embeddings requests to upstream providers.
-func (h *MediaHandler) HandleEmbeddings(w http.ResponseWriter, r *http.Request) {
-	r = r.WithContext(handlerutil.WithServiceKind(r.Context(), "embedding"))
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, "failed to read request body")
-		return
-	}
-	defer r.Body.Close()
+type jsonMediaAttemptErr struct {
+	status    int
+	rawBody   []byte
+	jsonMsg   string
+	retryable bool
+}
 
-	var reqBody struct {
-		Model string `json:"model"`
-	}
-	if err := json.Unmarshal(body, &reqBody); err != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid JSON body")
+func (e *jsonMediaAttemptErr) write(w http.ResponseWriter) {
+	if e.rawBody != nil {
+		w.Header().Set(constants.HeaderContentType, constants.ContentTypeJSON)
+		w.WriteHeader(e.status)
+		_, _ = w.Write(e.rawBody)
 		return
 	}
-	if reqBody.Model == "" {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, "missing model")
-		return
-	}
+	handlerutil.WriteJSONError(w, e.status, e.jsonMsg)
+}
 
-	if !h.ChatH.EnforceModelAccess(w, r, reqBody.Model) {
-		return
+func (h *MediaHandler) forwardJSONMediaLane(
+	w http.ResponseWriter,
+	r *http.Request,
+	rawBody []byte,
+	finalBody []byte,
+	modelInfo *chat.ModelInfo,
+	endpoint string,
+	applyCopilotToken bool,
+	buildURL func(string) string,
+) {
+	pinned := modelInfo.ConnectionID
+	if pinned == "" {
+		pinned = imagePinnedConnectionID(r)
 	}
-	modelInfo, err := h.ChatH.ResolveModel(reqBody.Model)
-	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
+	usePinned := pinned != ""
+	excludeIDs := []string{}
+	tried := make(map[string]struct{})
+	var lastErr *jsonMediaAttemptErr
+	for {
+		if r.Context().Err() != nil {
+			if lastErr != nil {
+				lastErr.write(w)
+				return
+			}
+			handlerutil.WriteJSONError(w, http.StatusBadGateway, r.Context().Err().Error())
+			return
+		}
+		conn, connData, err := h.ChatH.GetBestConnectionWithContext(r.Context(), modelInfo.Provider, pinned, excludeIDs, modelInfo.Model)
+		if err != nil || conn == nil || connData == nil {
+			if lastErr != nil {
+				lastErr.write(w)
+				return
+			}
+			handlerutil.WriteJSONError(w, http.StatusNotFound, mediaConnectionError(err, modelInfo.Provider))
+			return
+		}
+		if _, seen := tried[conn.ID]; seen {
+			if lastErr != nil {
+				lastErr.write(w)
+				return
+			}
+			handlerutil.WriteJSONError(w, http.StatusNotFound, mediaConnectionError(nil, modelInfo.Provider))
+			return
+		}
+		tried[conn.ID] = struct{}{}
 
-	conn, connData, err := h.ChatH.GetBestConnectionWithContext(r.Context(), modelInfo.Provider, modelInfo.ConnectionID, nil, modelInfo.Model)
-	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusNotFound, err.Error())
-		return
+		attemptErr := h.tryJSONMediaLaneConn(w, r, rawBody, finalBody, modelInfo, endpoint, applyCopilotToken, buildURL, conn, connData)
+		if attemptErr == nil {
+			return
+		}
+		lastErr = attemptErr
+		if usePinned || !attemptErr.retryable || r.Context().Err() != nil {
+			lastErr.write(w)
+			return
+		}
+		excludeIDs = append(excludeIDs, conn.ID)
 	}
+}
 
+func (h *MediaHandler) tryJSONMediaLaneConn(
+	w http.ResponseWriter,
+	r *http.Request,
+	rawBody []byte,
+	finalBody []byte,
+	modelInfo *chat.ModelInfo,
+	endpoint string,
+	applyCopilotToken bool,
+	buildURL func(string) string,
+	conn *models.ProviderConnection,
+	connData *chat.ConnectionData,
+) *jsonMediaAttemptErr {
 	providerCfg, err := h.ChatH.GetProviderConfig(modelInfo.Provider, connData)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
-		return
+		return &jsonMediaAttemptErr{status: http.StatusInternalServerError, jsonMsg: err.Error(), retryable: false}
 	}
 
 	apiKey := chat.ExtractAPIKey(connData)
 	if apiKey == "" {
-		handlerutil.WriteJSONError(w, http.StatusUnauthorized, "no API key found")
-		return
+		return &jsonMediaAttemptErr{status: http.StatusUnauthorized, jsonMsg: "no API key found", retryable: true}
 	}
 
-	embeddingsURL := buildEmbeddingsURL(providerCfg.BaseURL)
-	finalBody := handlerutil.UpdateModelInBody(body, modelInfo.Model)
-
-	// Google Gemini embeddings forward dimensions as outputDimensionality (upstream #1366).
-	if providers.ResolveAlias(modelInfo.Provider) == "gemini" {
-		finalBody = forwardGeminiEmbeddingDimensions(finalBody)
+	targetURL := buildURL(providerCfg.BaseURL)
+	// Cloudflare System One embeds the account and the (full) model id in the
+	// path, and forwards a short selector in the body (see finalBody above).
+	if strings.Contains(targetURL, "{accountId}") {
+		accountID := ""
+		if connData != nil {
+			if aid, ok := connData.ProviderSpecificData["accountId"].(string); ok && aid != "" {
+				accountID = aid
+			}
+		}
+		if accountID == "" {
+			accountID = strings.TrimSpace(os.Getenv("CLOUDFLARE_ACCOUNT_ID"))
+		}
+		targetURL = strings.Replace(targetURL, "{accountId}", accountID, 1)
 	}
-
-	if isGitHubCopilotProvider(modelInfo.Provider) {
-		finalBody = wrapCopilotEmbeddingInput(finalBody)
-	}
-	req, err := http.NewRequestWithContext(r.Context(), "POST", embeddingsURL, strings.NewReader(string(finalBody)))
+	targetURL = strings.ReplaceAll(targetURL, "{model}", modelInfo.Model)
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, targetURL, bytes.NewReader(finalBody))
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, fmt.Sprintf("create request: %v", err))
-		return
+		return &jsonMediaAttemptErr{status: http.StatusInternalServerError, jsonMsg: fmt.Sprintf("create request: %v", err), retryable: false}
 	}
 
 	req.Header.Set(constants.HeaderContentType, constants.ContentTypeJSON)
@@ -196,18 +251,18 @@ func (h *MediaHandler) HandleEmbeddings(w http.ResponseWriter, r *http.Request) 
 			req.Header.Set(k, v)
 		}
 	}
-	// GitHub Copilot hands out a short-lived token alongside the OAuth
-	// credential, and the embeddings endpoint is authenticated by that token
-	// rather than by the stored one. It is set after the static-header loop
-	// because it replaces the Authorization header on purpose.
-	//
-	// The override is scoped to the GitHub provider: the token is a GitHub
-	// credential, and upstream sends it only from the GitHub embeddings
-	// adapter (open-sse/handlers/embeddingProviders/github.js). Without the
-	// scope check the token was applied to whichever upstream the connection
-	// pointed at, so a connection for any other provider that happened to
-	// carry the key had its own key replaced and leaked the GitHub credential.
-	if connData != nil && providers.ResolveAlias(modelInfo.Provider) == "github" {
+	if applyCopilotToken && providers.ResolveAlias(modelInfo.Provider) == "github" {
+		// GitHub Copilot hands out a short-lived token alongside the OAuth
+		// credential, and the embeddings endpoint is authenticated by that token
+		// rather than by the stored one. It is set after the static-header loop
+		// because it replaces the Authorization header on purpose.
+		//
+		// The override is scoped to the GitHub provider: the token is a GitHub
+		// credential, and upstream sends it only from the GitHub embeddings
+		// adapter (open-sse/handlers/embeddingProviders/github.js). Without the
+		// scope check the token was applied to whichever upstream the connection
+		// pointed at, so a connection for any other provider that happened to
+		// carry the key had its own key replaced and leaked the GitHub credential.
 		if copilotToken, ok := connData.ProviderSpecificData["copilotToken"].(string); ok && copilotToken != "" {
 			req.Header.Set("Authorization", "Bearer "+copilotToken)
 		}
@@ -218,44 +273,118 @@ func (h *MediaHandler) HandleEmbeddings(w http.ResponseWriter, r *http.Request) 
 	// lane used to skip it entirely and answer from the host's real IP.
 	client, clientErr := h.ChatH.GetClientForConnection(connData)
 	if clientErr != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadGateway, clientErr.Error())
-		return
+		return &jsonMediaAttemptErr{status: http.StatusBadGateway, jsonMsg: clientErr.Error(), retryable: true}
 	}
 
 	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadGateway, fmt.Sprintf("upstream error: %v", err))
-		return
+		return &jsonMediaAttemptErr{
+			status:    http.StatusBadGateway,
+			jsonMsg:   fmt.Sprintf("upstream error: %v", err),
+			retryable: r.Context().Err() == nil,
+		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if errBody == nil {
+			errBody = []byte{}
+		}
+		snippet := string(errBody[:min(500, len(errBody))])
+		backoff := 0
+		if h.Repo != nil {
+			backoff = h.Repo.GetConnectionBackoffLevel(r.Context(), conn.ID)
+		}
+		classification := providers.ClassifyErrorForProvider(resp.StatusCode, snippet, backoff, modelInfo.Provider, errBody)
+		if classification.ShouldFallback && h.Repo != nil && !handlerutil.IsProbeContext(r.Context()) {
+			cooldownSec := max(classification.CooldownMs/1000, 1)
+			_ = h.Repo.LockConnectionModel(r.Context(), conn.ID, modelInfo.Model, cooldownSec, classification.NewBackoffLevel)
+		}
+		return &jsonMediaAttemptErr{
+			status:    resp.StatusCode,
+			rawBody:   errBody,
+			retryable: classification.ShouldFallback,
+		}
+	}
 
 	w.Header().Set(constants.HeaderContentType, constants.ContentTypeJSON)
 	w.WriteHeader(resp.StatusCode)
-	io.Copy(w, resp.Body)
+	_, _ = io.Copy(w, resp.Body)
 
-	if resp.StatusCode == http.StatusOK {
-		h.Repo.UpdateConnectionLastUsed(conn.ID)
-		latencyMs := time.Since(start).Milliseconds()
-		logInfo := &shared.UsageLogInfo{
-			Provider:     modelInfo.Provider,
-			Model:        modelInfo.Model,
-			ConnectionID: conn.ID,
-			APIKey:       apiKey,
-			Endpoint:     "/embeddings",
+	if h.Repo != nil {
+		_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
+		if !handlerutil.IsProbeContext(r.Context()) {
+			_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, modelInfo.Model)
 		}
-		h.ChatH.LogUsage(r.Context(), logInfo, nil, latencyMs, body, nil)
 	}
+	latencyMs := time.Since(start).Milliseconds()
+	logInfo := &shared.UsageLogInfo{
+		Provider:     modelInfo.Provider,
+		Model:        modelInfo.Model,
+		ConnectionID: conn.ID,
+		APIKey:       apiKey,
+		Endpoint:     endpoint,
+	}
+	h.ChatH.LogUsage(r.Context(), logInfo, nil, latencyMs, rawBody, nil)
+	return nil
+}
+
+// HandleEmbeddings forwards /v1/embeddings requests to upstream providers.
+func (h *MediaHandler) HandleEmbeddings(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(handlerutil.WithServiceKind(r.Context(), "embedding"))
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "failed to read request body")
+		return
+	}
+	defer func() { _ = r.Body.Close() }()
+
+	var reqBody struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(body, &reqBody); err != nil {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if reqBody.Model == "" {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "missing model")
+		return
+	}
+
+	if !h.ChatH.EnforceModelAccess(w, r, reqBody.Model) {
+		return
+	}
+	modelInfo, err := h.ChatH.ResolveModel(reqBody.Model)
+	if err != nil {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	finalBody := handlerutil.UpdateModelInBody(body, modelInfo.Model)
+	// Google Gemini embeddings forward dimensions as outputDimensionality (upstream #1366).
+	if providers.ResolveAlias(modelInfo.Provider) == "gemini" {
+		finalBody = forwardGeminiEmbeddingDimensions(finalBody)
+	}
+	if isGitHubCopilotProvider(modelInfo.Provider) {
+		finalBody = wrapCopilotEmbeddingInput(finalBody)
+	}
+	// NVIDIA asymmetric embedding models require an input_type hint; symmetric
+	// ones (nvclip) and non-embedding models (parakeet-ctc-1.1b-asr) must not
+	// receive it. Gate on the exact registry set, not a suffix.
+	if providers.ResolveAlias(modelInfo.Provider) == "nvidia" && nvidiaAsymmetricEmbeddingModels[modelInfo.Model] {
+		finalBody = forwardNvidiaEmbeddingInputType(finalBody)
+	}
+
+	h.forwardJSONMediaLane(w, r, body, finalBody, modelInfo, "/embeddings", true, buildEmbeddingsURL)
 }
 
 // HandleRerank forwards /v1/rerank requests to upstream providers.
 //
 // Rerank is the same shape as embeddings — a model in, a JSON body out, no
-// streaming — so it follows the embeddings handler's structure exactly: resolve
-// the model, pick a connection, forward with the provider's auth and static
-// headers, and log the usage. The URL is derived from the provider's base the
-// same way buildEmbeddingsURL does, because a rerank lane lives on the same
-// OpenAI-compatible host as the embeddings one.
+// streaming — so it shares forwardJSONMediaLane with HandleEmbeddings and derives
+// its /rerank endpoint via buildRerankURL.
 func (h *MediaHandler) HandleRerank(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(handlerutil.WithServiceKind(r.Context(), "embedding"))
 	body, err := io.ReadAll(r.Body)
@@ -264,6 +393,7 @@ func (h *MediaHandler) HandleRerank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = r.Body.Close() }()
+
 	var reqBody struct {
 		Model string `json:"model"`
 	}
@@ -283,64 +413,9 @@ func (h *MediaHandler) HandleRerank(w http.ResponseWriter, r *http.Request) {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	conn, connData, err := h.ChatH.GetBestConnectionWithContext(r.Context(), modelInfo.Provider, modelInfo.ConnectionID, nil, modelInfo.Model)
-	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusNotFound, err.Error())
-		return
-	}
-	providerCfg, err := h.ChatH.GetProviderConfig(modelInfo.Provider, connData)
-	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	apiKey := chat.ExtractAPIKey(connData)
-	if apiKey == "" {
-		handlerutil.WriteJSONError(w, http.StatusUnauthorized, "no API key found")
-		return
-	}
-	rerankURL := buildRerankURL(providerCfg.BaseURL)
+
 	finalBody := handlerutil.UpdateModelInBody(body, modelInfo.Model)
-	req, err := http.NewRequestWithContext(r.Context(), "POST", rerankURL, strings.NewReader(string(finalBody)))
-	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, fmt.Sprintf("create request: %v", err))
-		return
-	}
-	req.Header.Set(constants.HeaderContentType, constants.ContentTypeJSON)
-	handlerutil.SetAuthHeader(req, apiKey, providerCfg.AuthHeader, providerCfg.AuthScheme)
-	for k, v := range providerCfg.StaticHeaders {
-		if req.Header.Get(k) == "" {
-			req.Header.Set(k, v)
-		}
-	}
-	// The connection's own client, not h.Client: an assigned proxy pool is the
-	// operator's egress choice, and this lane must not bypass it.
-	client, clientErr := h.ChatH.GetClientForConnection(connData)
-	if clientErr != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadGateway, clientErr.Error())
-		return
-	}
-	start := time.Now()
-	resp, err := client.Do(req)
-	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadGateway, fmt.Sprintf("upstream error: %v", err))
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-	w.Header().Set(constants.HeaderContentType, constants.ContentTypeJSON)
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
-	if resp.StatusCode == http.StatusOK {
-		_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
-		latencyMs := time.Since(start).Milliseconds()
-		logInfo := &shared.UsageLogInfo{
-			Provider:     modelInfo.Provider,
-			Model:        modelInfo.Model,
-			ConnectionID: conn.ID,
-			APIKey:       apiKey,
-			Endpoint:     "/v1/rerank",
-		}
-		h.ChatH.LogUsage(r.Context(), logInfo, nil, latencyMs, body, nil)
-	}
+	h.forwardJSONMediaLane(w, r, body, finalBody, modelInfo, "/v1/rerank", false, buildRerankURL)
 }
 
 // buildRerankURL derives the rerank lane from a provider's base URL. A base
@@ -430,13 +505,42 @@ func (h *MediaHandler) HandleSystemone(w http.ResponseWriter, r *http.Request) {
 	}
 	defer r.Body.Close()
 	var reqBody struct {
-		Model string `json:"model"`
+		Model     string         `json:"model"`
+		State     any            `json:"state"`
+		Questions map[string]any `json:"questions"`
+		Fields    map[string]any `json:"fields"`
 	}
 	if err := json.Unmarshal(body, &reqBody); err != nil || reqBody.Model == "" {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "missing model")
 		return
 	}
-	if !h.ChatH.EnforceModelAccess(w, r, reqBody.Model) {
+	provider := ""
+	modelID := reqBody.Model
+	if idx := strings.Index(reqBody.Model, "/"); idx >= 0 {
+		provider = reqBody.Model[:idx]
+		modelID = reqBody.Model[idx+1:]
+	}
+	shape := providers.GetProviderModelPayloadShape(provider, modelID)
+	switch shape {
+	case "fields":
+		if reqBody.Fields == nil {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "Missing required field: fields")
+			return
+		}
+	case "questions":
+		if reqBody.Questions == nil {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "Missing required field: questions")
+			return
+		}
+	default:
+		if reqBody.Questions == nil {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "Missing required field: questions")
+			return
+		}
+	}
+	model := reqBody.Model
+	// fields-only payloads (extraction models) do not require questions.
+	if !h.ChatH.EnforceModelAccess(w, r, model) {
 		return
 	}
 	// SystemOne forwards on its own path rather than through
@@ -447,50 +551,121 @@ func (h *MediaHandler) HandleSystemone(w http.ResponseWriter, r *http.Request) {
 	if _, refused := guardMediaInput(w, r.Header.Get("Content-Type"), body); refused {
 		return
 	}
-	h.forwardSystemoneRequest(w, r, body, reqBody.Model)
+	h.forwardSystemoneRequest(w, r, body, model)
 }
 
-// forwardSystemoneRequest resolves model, connection, config and forwards
-// the raw body to the provider systemone endpoint with auth + static headers.
+// forwardSystemoneRequest resolves model, rotates across candidate connections on
+// retryable failures, and forwards the body to the provider systemone endpoint.
 func (h *MediaHandler) forwardSystemoneRequest(w http.ResponseWriter, r *http.Request, body []byte, model string) {
 	modelInfo, err := h.ChatH.ResolveModel(model)
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	conn, connData, err := h.ChatH.GetBestConnectionWithContext(r.Context(), modelInfo.Provider, modelInfo.ConnectionID, nil, modelInfo.Model)
-	if err != nil || connData == nil {
-		if cfg, ok := providers.KnownProviders[modelInfo.Provider]; ok && (cfg.NoAuth || cfg.DefaultAPIKey != "") {
-			apiKey := cfg.DefaultAPIKey
-			if apiKey == "" {
-				apiKey = "public"
+
+	preferredConnID := preferredMediaConnID(r, modelInfo)
+	usePinned := preferredConnID != ""
+	finalModel := ""
+	if h.Repo != nil {
+		if customs, err := h.Repo.GetCustomModels(); err == nil {
+			for _, cm := range customs {
+				if cm != nil && (cm.ProviderAlias == modelInfo.Provider || providers.ResolveAlias(cm.ProviderAlias) == providers.ResolveAlias(modelInfo.Provider)) && cm.ID == modelInfo.Model && cm.UpstreamModelID != "" {
+					finalModel = cm.UpstreamModelID
+					break
+				}
 			}
-			connData = &chat.ConnectionData{
-				APIKey:      apiKey,
-				ProxyPoolID: h.ChatH.ResolveProviderProxyPoolID(modelInfo.Provider),
-			}
-		} else {
-			// The selector's own error says whether the provider is simply
-			// parked in cooldown and when it frees up. Substituting a generic
-			// "no active connections" here throws that away, and the
-			// dashboard's model sweep then cannot tell a cooldown from a
-			// broken account.
-			handlerutil.WriteJSONError(w, http.StatusNotFound, mediaConnectionError(err, modelInfo.Provider))
-			return
 		}
 	}
+	if finalModel == "" {
+		finalModel = providers.GetProviderModelUpstreamID(modelInfo.Provider, modelInfo.Model)
+	}
+	finalBody := handlerutil.UpdateModelInBody(body, finalModel)
+
+	excludeIDs := []string{}
+	tried := make(map[string]struct{})
+	var lastErr *mediaForwardAttemptErr
+
+	for {
+		if r.Context().Err() != nil {
+			if lastErr != nil {
+				lastErr.write(w)
+				return
+			}
+			handlerutil.WriteJSONError(w, http.StatusBadGateway, r.Context().Err().Error())
+			return
+		}
+		conn, connData, err := h.ChatH.GetBestConnectionWithContext(r.Context(), modelInfo.Provider, preferredConnID, excludeIDs, modelInfo.Model)
+		if err != nil || connData == nil {
+			if len(excludeIDs) == 0 {
+				if cfg, ok := providers.KnownProviders[modelInfo.Provider]; ok && (cfg.NoAuth || cfg.DefaultAPIKey != "") {
+					apiKey := cfg.DefaultAPIKey
+					if apiKey == "" {
+						apiKey = "public"
+					}
+					conn = nil
+					connData = &chat.ConnectionData{
+						APIKey:      apiKey,
+						ProxyPoolID: h.ChatH.ResolveProviderProxyPoolID(modelInfo.Provider),
+					}
+				}
+			}
+			if connData == nil {
+				if lastErr != nil {
+					lastErr.write(w)
+					return
+				}
+				// The selector's own error says whether the provider is simply
+				// parked in cooldown and when it frees up. Substituting a generic
+				// "no active connections" here throws that away, and the
+				// dashboard's model sweep then cannot tell a cooldown from a
+				// broken account.
+				handlerutil.WriteJSONError(w, http.StatusNotFound, mediaConnectionError(err, modelInfo.Provider))
+				return
+			}
+		}
+		if conn != nil {
+			if _, seen := tried[conn.ID]; seen {
+				if lastErr != nil {
+					lastErr.write(w)
+					return
+				}
+				handlerutil.WriteJSONError(w, http.StatusNotFound, mediaConnectionError(nil, modelInfo.Provider))
+				return
+			}
+			tried[conn.ID] = struct{}{}
+		}
+
+		attemptErr := h.trySystemoneConn(w, r, finalBody, modelInfo, conn, connData)
+		if attemptErr == nil {
+			return
+		}
+		lastErr = attemptErr
+		if conn == nil || usePinned || !attemptErr.retryable || r.Context().Err() != nil {
+			lastErr.write(w)
+			return
+		}
+		excludeIDs = append(excludeIDs, conn.ID)
+	}
+}
+
+func (h *MediaHandler) trySystemoneConn(
+	w http.ResponseWriter,
+	r *http.Request,
+	finalBody []byte,
+	modelInfo *chat.ModelInfo,
+	conn *models.ProviderConnection,
+	connData *chat.ConnectionData,
+) *mediaForwardAttemptErr {
 	providerCfg, err := h.ChatH.GetProviderConfig(modelInfo.Provider, connData)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
-		return
+		return &mediaForwardAttemptErr{status: http.StatusInternalServerError, jsonMsg: err.Error(), retryable: false}
 	}
 	apiKey := chat.ExtractAPIKey(connData)
 	if apiKey == "" {
 		if providerCfg != nil && providerCfg.DefaultAPIKey != "" {
 			apiKey = providerCfg.DefaultAPIKey
 		} else {
-			handlerutil.WriteJSONError(w, http.StatusUnauthorized, "no API key found")
-			return
+			return &mediaForwardAttemptErr{status: http.StatusUnauthorized, jsonMsg: "no API key found", retryable: conn != nil}
 		}
 	}
 	override := ""
@@ -513,11 +688,24 @@ func (h *MediaHandler) forwardSystemoneRequest(w http.ResponseWriter, r *http.Re
 			targetURL = baseURL + "/systemone"
 		}
 	}
-	finalBody := handlerutil.UpdateModelInBody(body, modelInfo.Model)
+	// Cloudflare System One embeds the account and the (full) model id in the
+	// path, and forwards a short selector in the body (see finalBody above).
+	if strings.Contains(targetURL, "{accountId}") {
+		accountID := ""
+		if connData != nil {
+			if aid, ok := connData.ProviderSpecificData["accountId"].(string); ok && aid != "" {
+				accountID = aid
+			}
+		}
+		if accountID == "" {
+			accountID = strings.TrimSpace(os.Getenv("CLOUDFLARE_ACCOUNT_ID"))
+		}
+		targetURL = strings.Replace(targetURL, "{accountId}", accountID, 1)
+	}
+	targetURL = strings.ReplaceAll(targetURL, "{model}", modelInfo.Model)
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, targetURL, bytes.NewReader(finalBody))
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "failed to create request")
-		return
+		return &mediaForwardAttemptErr{status: http.StatusInternalServerError, jsonMsg: "failed to create request", retryable: false}
 	}
 	req.Header.Set(constants.HeaderContentType, constants.ContentTypeJSON)
 	handlerutil.SetAuthHeader(req, apiKey, providerCfg.AuthHeader, providerCfg.AuthScheme)
@@ -535,13 +723,14 @@ func (h *MediaHandler) forwardSystemoneRequest(w http.ResponseWriter, r *http.Re
 		mediaSessionKey := "media:" + modelInfo.Provider
 		if modelInfo.ConnectionID != "" {
 			mediaSessionKey += ":conn:" + modelInfo.ConnectionID
+		} else if conn != nil {
+			mediaSessionKey += ":conn:" + conn.ID
 		}
 		req.Header.Set("x-opencode-session", proxy.StableOpenCodeSessionID(mediaSessionKey))
 	}
 	client, clientErr := h.ChatH.GetClientForConnection(connData)
 	if clientErr != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadGateway, clientErr.Error())
-		return
+		return &mediaForwardAttemptErr{status: http.StatusBadGateway, jsonMsg: clientErr.Error(), retryable: true}
 	}
 	resp, err := client.Do(req)
 	if err != nil && r.Context().Err() == nil {
@@ -556,7 +745,7 @@ func (h *MediaHandler) forwardSystemoneRequest(w http.ResponseWriter, r *http.Re
 			resp2, err3 := directHTTPClient.Do(directReq)
 			if err3 == nil {
 				if resp != nil {
-					resp.Body.Close()
+					_ = resp.Body.Close()
 				}
 				resp = resp2
 				err = nil
@@ -564,16 +753,76 @@ func (h *MediaHandler) forwardSystemoneRequest(w http.ResponseWriter, r *http.Re
 		}
 	}
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadGateway, "upstream request failed: "+err.Error())
-		return
+		return &mediaForwardAttemptErr{
+			status:    http.StatusBadGateway,
+			jsonMsg:   "upstream request failed: " + err.Error(),
+			retryable: r.Context().Err() == nil,
+		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode >= 400 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if errBody == nil {
+			errBody = []byte{}
+		}
+		backoff := 0
+		if conn != nil && h.Repo != nil {
+			backoff = h.Repo.GetConnectionBackoffLevel(r.Context(), conn.ID)
+		}
+		snippet := string(errBody[:min(500, len(errBody))])
+		classification := providers.ClassifyErrorForProvider(resp.StatusCode, snippet, backoff, modelInfo.Provider, errBody)
+		if classification.ShouldFallback && conn != nil && h.Repo != nil && !handlerutil.IsProbeContext(r.Context()) {
+			cooldownSec := max(classification.CooldownMs/1000, 1)
+			_ = h.Repo.LockConnectionModel(r.Context(), conn.ID, modelInfo.Model, cooldownSec, classification.NewBackoffLevel)
+		}
+		return &mediaForwardAttemptErr{
+			status:    resp.StatusCode,
+			headers:   resp.Header.Clone(),
+			rawBody:   errBody,
+			retryable: classification.ShouldFallback,
+		}
+	}
+
 	copyUpstreamHeaders(w.Header(), resp.Header)
-	w.WriteHeader(resp.StatusCode)
-	io.Copy(w, resp.Body)
-	if resp.StatusCode == http.StatusOK && conn != nil {
-		h.Repo.UpdateConnectionLastUsed(conn.ID)
+	const maxSystemoneBody = 16 << 20
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxSystemoneBody))
+	if err != nil {
+		return &mediaForwardAttemptErr{status: http.StatusBadGateway, jsonMsg: err.Error(), retryable: r.Context().Err() == nil}
 	}
+	outBody := respBody
+	// Only attempt Cloudflare envelope unwrap when the body fit within the cap;
+	// an oversized/truncated body falls back to passthrough without unwrapping.
+	if len(respBody) < maxSystemoneBody && resp.StatusCode == http.StatusOK {
+		var env struct {
+			Result  jsonv1.RawMessage `json:"result"`
+			Answers jsonv1.RawMessage `json:"answers"`
+		}
+		if err := json.Unmarshal(respBody, &env); err == nil && len(env.Result) > 0 {
+			topHasAnswers := len(bytes.TrimSpace(env.Answers)) > 0 && string(bytes.TrimSpace(env.Answers)) != "null"
+			if !topHasAnswers {
+				var result struct {
+					Answers jsonv1.RawMessage `json:"answers"`
+				}
+				if err := json.Unmarshal(env.Result, &result); err == nil {
+					resHasAnswers := len(bytes.TrimSpace(result.Answers)) > 0 && string(bytes.TrimSpace(result.Answers)) != "null"
+					if resHasAnswers {
+						outBody = env.Result
+						w.Header().Set("Content-Length", strconv.Itoa(len(outBody)))
+					}
+				}
+			}
+		}
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(outBody)
+	if resp.StatusCode == http.StatusOK && conn != nil && h.Repo != nil {
+		_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
+		if !handlerutil.IsProbeContext(r.Context()) {
+			_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, modelInfo.Model)
+		}
+	}
+	return nil
 }
 
 // isMiMoSpeech reports whether body.model resolves to the xiaomi-mimo provider.
@@ -637,21 +886,6 @@ func (h *MediaHandler) forwardMiMoSpeech(w http.ResponseWriter, r *http.Request,
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	_, connData, err := h.ChatH.GetBestConnectionWithContext(r.Context(), modelInfo.Provider, modelInfo.ConnectionID, nil, modelInfo.Model)
-	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusNotFound, err.Error())
-		return
-	}
-	providerCfg, err := h.ChatH.GetProviderConfig(modelInfo.Provider, connData)
-	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	apiKey := chat.ExtractAPIKey(connData)
-	if apiKey == "" {
-		handlerutil.WriteJSONError(w, http.StatusUnauthorized, "no API key found")
-		return
-	}
 
 	modelID, voiceID := parseMiMoModelVoice(modelInfo.Model)
 
@@ -680,24 +914,100 @@ func (h *MediaHandler) forwardMiMoSpeech(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	preferredConnID := preferredMediaConnID(r, modelInfo)
+	usePinned := preferredConnID != ""
+	excludeIDs := []string{}
+	tried := make(map[string]struct{})
+	var lastErr *mediaForwardAttemptErr
+
+	for {
+		if r.Context().Err() != nil {
+			if lastErr != nil {
+				lastErr.write(w)
+				return
+			}
+			handlerutil.WriteJSONError(w, http.StatusBadGateway, r.Context().Err().Error())
+			return
+		}
+		conn, connData, err := h.ChatH.GetBestConnectionWithContext(r.Context(), modelInfo.Provider, preferredConnID, excludeIDs, modelInfo.Model)
+		if err != nil || connData == nil {
+			if lastErr != nil {
+				lastErr.write(w)
+				return
+			}
+			handlerutil.WriteJSONError(w, http.StatusNotFound, mediaConnectionError(err, modelInfo.Provider))
+			return
+		}
+		if conn != nil {
+			if _, seen := tried[conn.ID]; seen {
+				if lastErr != nil {
+					lastErr.write(w)
+					return
+				}
+				handlerutil.WriteJSONError(w, http.StatusNotFound, mediaConnectionError(nil, modelInfo.Provider))
+				return
+			}
+			tried[conn.ID] = struct{}{}
+		}
+
+		attemptErr := h.tryMiMoSpeechConn(w, r, payload, req.ResponseFmt, modelInfo, conn, connData)
+		if attemptErr == nil {
+			return
+		}
+		lastErr = attemptErr
+		if conn == nil || usePinned || !attemptErr.retryable || r.Context().Err() != nil {
+			lastErr.write(w)
+			return
+		}
+		excludeIDs = append(excludeIDs, conn.ID)
+	}
+}
+
+func (h *MediaHandler) tryMiMoSpeechConn(
+	w http.ResponseWriter,
+	r *http.Request,
+	payload []byte,
+	responseFmt string,
+	modelInfo *chat.ModelInfo,
+	conn *models.ProviderConnection,
+	connData *chat.ConnectionData,
+) *mediaForwardAttemptErr {
+	providerCfg, err := h.ChatH.GetProviderConfig(modelInfo.Provider, connData)
+	if err != nil {
+		return &mediaForwardAttemptErr{status: http.StatusInternalServerError, jsonMsg: err.Error(), retryable: false}
+	}
+	apiKey := chat.ExtractAPIKey(connData)
+	if apiKey == "" {
+		return &mediaForwardAttemptErr{status: http.StatusUnauthorized, jsonMsg: "no API key found", retryable: conn != nil}
+	}
+
+	client, clientErr := h.ChatH.GetClientForConnection(connData)
+	if clientErr != nil {
+		return &mediaForwardAttemptErr{status: http.StatusBadGateway, jsonMsg: clientErr.Error(), retryable: true}
+	}
+	if client == nil {
+		client = h.Client
+	}
+
 	upstreamReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, providerCfg.BaseURL, bytes.NewReader(payload))
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, fmt.Sprintf("create request: %v", err))
-		return
+		return &mediaForwardAttemptErr{status: http.StatusInternalServerError, jsonMsg: fmt.Sprintf("create request: %v", err), retryable: false}
 	}
 	upstreamReq.Header.Set(constants.HeaderContentType, constants.ContentTypeJSON)
 	upstreamReq.Header.Set(constants.HeaderAuthorization, "Bearer "+apiKey)
 
-	resp, err := h.Client.Do(upstreamReq)
+	resp, err := client.Do(upstreamReq)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadGateway, fmt.Sprintf("upstream error: %v", err))
-		return
+		return &mediaForwardAttemptErr{
+			status:    http.StatusBadGateway,
+			jsonMsg:   fmt.Sprintf("upstream error: %v", err),
+			retryable: r.Context().Err() == nil,
+		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
-		return
+		return &mediaForwardAttemptErr{status: http.StatusBadGateway, jsonMsg: err.Error(), retryable: r.Context().Err() == nil}
 	}
 
 	var data struct {
@@ -724,8 +1034,17 @@ func (h *MediaHandler) forwardMiMoSpeech(w http.ResponseWriter, r *http.Request,
 		case len(bytes.TrimSpace(respBody)) > 0:
 			msg = string(bytes.TrimSpace(respBody))
 		}
-		handlerutil.WriteJSONError(w, http.StatusBadGateway, msg)
-		return
+		backoff := 0
+		if conn != nil && h.Repo != nil {
+			backoff = h.Repo.GetConnectionBackoffLevel(r.Context(), conn.ID)
+		}
+		snippet := string(respBody[:min(500, len(respBody))])
+		classification := providers.ClassifyErrorForProvider(resp.StatusCode, snippet, backoff, modelInfo.Provider, respBody)
+		if classification.ShouldFallback && conn != nil && h.Repo != nil && !handlerutil.IsProbeContext(r.Context()) {
+			cooldownSec := max(classification.CooldownMs/1000, 1)
+			_ = h.Repo.LockConnectionModel(r.Context(), conn.ID, modelInfo.Model, cooldownSec, classification.NewBackoffLevel)
+		}
+		return &mediaForwardAttemptErr{status: http.StatusBadGateway, jsonMsg: msg, retryable: classification.ShouldFallback}
 	}
 
 	audio, format := "", "wav"
@@ -740,24 +1059,35 @@ func (h *MediaHandler) forwardMiMoSpeech(w http.ResponseWriter, r *http.Request,
 		if data.Error != nil && data.Error.Message != "" {
 			msg = data.Error.Message
 		}
-		handlerutil.WriteJSONError(w, http.StatusBadGateway, msg)
-		return
+		return &mediaForwardAttemptErr{status: http.StatusBadGateway, jsonMsg: msg, retryable: false}
 	}
 
 	// response_format=json returns {audio, format}; default returns raw audio bytes.
-	if req.ResponseFmt == "json" {
+	if responseFmt == "json" {
+		if conn != nil && h.Repo != nil {
+			_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
+			if !handlerutil.IsProbeContext(r.Context()) {
+				_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, modelInfo.Model)
+			}
+		}
 		handlerutil.WriteJSON(w, http.StatusOK, map[string]string{"audio": audio, "format": format})
-		return
+		return nil
 	}
 	raw, err := base64.StdEncoding.DecodeString(audio)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadGateway, "MiMo TTS returned invalid audio")
-		return
+		return &mediaForwardAttemptErr{status: http.StatusBadGateway, jsonMsg: "MiMo TTS returned invalid audio", retryable: false}
+	}
+	if conn != nil && h.Repo != nil {
+		_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
+		if !handlerutil.IsProbeContext(r.Context()) {
+			_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, modelInfo.Model)
+		}
 	}
 	w.Header().Set("Content-Type", "audio/"+format)
 	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
+	return nil
 }
 
 // HandleAudioTranscriptions handles /v1/audio/transcriptions.
@@ -770,6 +1100,18 @@ func (h *MediaHandler) HandleAudioTranscriptions(w http.ResponseWriter, r *http.
 	}
 	defer r.Body.Close()
 	h.forwardMediaRequest(w, r, body, "whisper-1", "/v1/audio/transcriptions")
+}
+
+// HandleAudioTranslations handles /v1/audio/translations.
+func (h *MediaHandler) HandleAudioTranslations(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(handlerutil.WithServiceKind(r.Context(), "stt"))
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		middleware.WriteBodyReadError(w, r, err)
+		return
+	}
+	defer func() { _ = r.Body.Close() }()
+	h.forwardMediaRequest(w, r, body, "whisper-1", "/v1/audio/translations")
 }
 
 // HandleVideoGenerations handles /v1/videos/generations.
@@ -1101,6 +1443,90 @@ func targetPrivate(ctx context.Context, host string) bool {
 	return false
 }
 
+// maxRedirectHops restates net/http's default ceiling: CheckRedirect replaces
+// the stdlib policy, so a chain that would have been cut at ten hops would
+// otherwise loop until the request context died.
+const maxRedirectHops = 10
+
+// checkRedirectPublic is the CheckRedirect policy for every media client. A
+// public entry point must not be able to walk the gateway into a private
+// address with a 302: resolveSearchURL refuses a private search base URL before
+// the first request, but the host it dialled can answer with a redirect to
+// 127.0.0.1, 169.254.169.254 or an RFC1918 address, and with
+// ALLOW_PRIVATE_NETWORKING on (the default) the dialer's socket-level guard is
+// skipped, so this hop is the only refusal. Every hop is checked, not just the
+// first: a chain of public hosts ending in loopback is the same fetch.
+func checkRedirectPublic(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxRedirectHops {
+		return fmt.Errorf("stopped after %d redirects", maxRedirectHops)
+	}
+	if err := handlerutil.AssertPublicURL(req.URL.String()); err != nil {
+		return fmt.Errorf("redirect refused: %s: %w", req.URL.Redacted(), err)
+	}
+	return nil
+}
+
+// guardMediaRedirects returns a copy of client that refuses a redirect hop
+// landing on an internal address. A copy, because the client the chat handler
+// hands out is shared by every lane, and one lane may not change the policy
+// the others dial with.
+func guardMediaRedirects(client *http.Client) *http.Client {
+	clone := *client
+	clone.CheckRedirect = checkRedirectPublic
+	return &clone
+}
+
+// resolveSearchURL picks the search endpoint a provider dials. The provider's
+// own configured base URL (registry default) is trusted as admin-controlled;
+// anything else — a per-connection override stored by the dashboard, or a
+// client-supplied baseUrl — is client-controlled and must be public http(s)
+// only, otherwise a custom SearXNG (or any web search) base URL is an SSRF
+// primitive: an attacker points it at 127.0.0.1:11434, 169.254.169.254 or a
+// LAN host and the gateway fetches it on their behalf.
+//
+// Matches upstream resolveBaseUrl / assertPublicUrl: invalid URL, non-http(s)
+// scheme, internal/private/loopback/link-local/metadata addresses are all
+// refused. The guard runs here so a rejected override answers with a clear
+// error instead of reaching the dialer (which under ALLOW_PRIVATE_NETWORKING=1
+// — the default — lets every address class through).
+func resolveSearchURL(cfg *providers.ProviderConfig, psd map[string]any, targetURL string) (string, error) {
+	override := psdStr(psd, "baseUrl")
+	if override != "" {
+		u, err := url.Parse(override)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+			return "", fmt.Errorf("invalid search base URL: %q", override)
+		}
+		if u.Hostname() == "" {
+			return "", fmt.Errorf("invalid search base URL: empty host")
+		}
+		if handlerutil.AssertPublicURL(override) != nil {
+			return "", fmt.Errorf("search base URL is not allowed: %q", override)
+		}
+		return strings.TrimRight(override, "/"), nil
+	}
+	if cfg.SearchURL != "" {
+		return cfg.SearchURL, nil
+	}
+	// No override and no configured search lane: keep the derived
+	// targetURL (baseURL + endpoint) so generic search providers still
+	// reach baseURL + /v1/search instead of an empty string.
+	return targetURL, nil
+}
+
+// psdStr reads a string field from provider-specific data, mirroring the
+// dashboard's copy so the media handler does not import the dashboard package.
+func psdStr(psd map[string]any, keys ...string) string {
+	if psd == nil {
+		return ""
+	}
+	for _, k := range keys {
+		if v, ok := psd[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
 func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Request, body []byte, defaultModel, endpoint string) {
 	if handlerutil.GetServiceKind(r.Context()) == "" {
 		r = r.WithContext(handlerutil.WithServiceKind(r.Context(), kindFromEndpoint(endpoint)))
@@ -1330,9 +1756,24 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			targetURL := cleanBase + normEndpoint
 			method := r.Method
 			var extraHeaders map[string]string
+			if endpoint == "/v1/search" {
+				resolvedURL, err := resolveSearchURL(providerCfg, connData.ProviderSpecificData, targetURL)
+				if err != nil {
+					lastErr = err.Error()
+					lastStatus = http.StatusBadRequest
+					continue
+				}
+				targetURL = resolvedURL
+				if providerCfg.SearchMethod != "" {
+					method = strings.ToUpper(providerCfg.SearchMethod)
+				} else {
+					method = http.MethodPost
+				}
+			}
 			if endpoint == "/v1/search" || endpoint == "/v1/web/fetch" {
+				hasSearchOverride := connData != nil && psdStr(connData.ProviderSpecificData, "baseUrl") != ""
 				var prepErr error
-				targetURL, method, finalBody, extraHeaders, prepErr = prepareWebMediaForwardRequest(endpoint, subInfo.Provider, targetURL, method, body, finalBody, providerCfg, false)
+				targetURL, method, finalBody, extraHeaders, prepErr = prepareWebMediaForwardRequest(endpoint, subInfo.Provider, targetURL, method, body, finalBody, providerCfg, hasSearchOverride)
 				if prepErr != nil {
 					lastErr = prepErr.Error()
 					lastStatus = http.StatusBadRequest
@@ -1369,6 +1810,10 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			if conn != nil {
 				connIDShort = conn.ID[:min(8, len(conn.ID))]
 			}
+			// The client is the chat handler's shared one; guard its redirects
+			// so a combo search that answers 302 to a private address is
+			// refused rather than followed.
+			client = guardMediaRedirects(client)
 			resp, err := client.Do(req)
 			if err != nil {
 				log.Warn("media", "upstream combo request failed", "endpoint", endpoint, "provider", subInfo.Provider, "model", subInfo.Model, "conn", connIDShort, "error", err)
@@ -1548,7 +1993,7 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 		}
 		return
 	}
-	if (endpoint == "/v1/audio/transcriptions" || endpoint == "/audio/transcriptions") && (modelInfo.Provider == "antigravity" || modelInfo.Provider == "ag") {
+	if isTranscriptionEndpoint(endpoint) && (modelInfo.Provider == "antigravity" || modelInfo.Provider == "ag") {
 		if err := h.handleAntigravitySTT(w, r, body, modelInfo); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
 		}
@@ -1557,7 +2002,7 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 
 	// ElevenLabs Scribe: the vendor rejects the generic OpenAI-compatible
 	// multipart body (model_id / language_code / xi-api-key).
-	if (endpoint == "/v1/audio/transcriptions" || endpoint == "/audio/transcriptions") && (modelInfo.Provider == "elevenlabs" || modelInfo.Provider == "el") {
+	if isTranscriptionEndpoint(endpoint) && (modelInfo.Provider == "elevenlabs" || modelInfo.Provider == "el") {
 		if err := h.handleElevenLabsSTT(w, r, body, modelInfo); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
 		}
@@ -1593,42 +2038,140 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	preferredConnID := r.Header.Get("x-connection-id")
-	if preferredConnID == "" {
-		preferredConnID = r.Header.Get("x-provider-connection-id")
-	}
-	if preferredConnID == "" {
-		preferredConnID = modelInfo.ConnectionID
-	}
-	conn, connData, err := h.ChatH.GetBestConnectionWithContext(r.Context(), modelInfo.Provider, preferredConnID, nil, modelInfo.Model)
-	noAuthKeyless := false
-	if err != nil || connData == nil {
-		if cfg, ok := providers.KnownProviders[modelInfo.Provider]; ok && (cfg.NoAuth || cfg.DefaultAPIKey != "") {
-			apiKey := cfg.DefaultAPIKey
-			if apiKey == "" {
-				noAuthKeyless = true
-			}
-			connData = &chat.ConnectionData{
-				APIKey:      apiKey,
-				ProxyPoolID: h.ChatH.ResolveProviderProxyPoolID(modelInfo.Provider),
-			}
+	preferredConnID := preferredMediaConnID(r, modelInfo)
+
+	baseFinalBody := body
+	if !isMultipartRequest(r) {
+		baseFinalBody = handlerutil.UpdateModelInBody(body, modelInfo.Model)
+	} else if model != "" && model != modelInfo.Model {
+		// Upstream parity (videoGeneration byte-exact multipart): never
+		// rewrite inside the binary payload — a byte.Replace could corrupt
+		// file bytes that happen to match. Rebuild only the model part.
+		if rebuilt, err := rewriteMultipartModelPart(body, r.Header.Get("Content-Type"), model, modelInfo.Model); err == nil {
+			baseFinalBody = rebuilt
 		} else {
-			log.Warn("media", "no connection", "endpoint", endpoint, "provider", modelInfo.Provider, "model", modelInfo.Model, "error", err)
-			handlerutil.WriteJSONError(w, http.StatusNotFound, mediaConnectionError(err, modelInfo.Provider))
-			return
+			log.Warn("media", "multipart model rewrite skipped", "endpoint", endpoint, "error", err)
 		}
 	}
+	if isVideoCreateEndpoint(endpoint) && isXAIVideoProvider(modelInfo.Provider) && !isMultipartRequest(r) {
+		baseFinalBody = formatXAIVideoPayload(baseFinalBody)
+	}
 
+	usePinned := preferredConnID != ""
+	excludeIDs := []string{}
+	tried := make(map[string]struct{})
+	var lastErr *mediaForwardAttemptErr
+
+	for {
+		if r.Context().Err() != nil {
+			if lastErr != nil {
+				lastErr.write(w)
+				return
+			}
+			handlerutil.WriteJSONError(w, http.StatusBadGateway, r.Context().Err().Error())
+			return
+		}
+		conn, connData, err := h.ChatH.GetBestConnectionWithContext(r.Context(), modelInfo.Provider, preferredConnID, excludeIDs, modelInfo.Model)
+		if err != nil || connData == nil {
+			if len(excludeIDs) == 0 {
+				if cfg, ok := providers.KnownProviders[modelInfo.Provider]; ok && (cfg.NoAuth || cfg.DefaultAPIKey != "") {
+					apiKey := cfg.DefaultAPIKey
+					if apiKey == "" {
+						apiKey = "public"
+					}
+					conn = nil
+					connData = &chat.ConnectionData{
+						APIKey:      apiKey,
+						ProxyPoolID: h.ChatH.ResolveProviderProxyPoolID(modelInfo.Provider),
+					}
+				}
+			}
+			if connData == nil {
+				if lastErr != nil {
+					lastErr.write(w)
+					return
+				}
+				log.Warn("media", "no connection", "endpoint", endpoint, "provider", modelInfo.Provider, "model", modelInfo.Model, "error", err)
+				handlerutil.WriteJSONError(w, http.StatusNotFound, mediaConnectionError(err, modelInfo.Provider))
+				return
+			}
+		}
+		if conn != nil {
+			if _, seen := tried[conn.ID]; seen {
+				if lastErr != nil {
+					lastErr.write(w)
+					return
+				}
+				handlerutil.WriteJSONError(w, http.StatusNotFound, mediaConnectionError(nil, modelInfo.Provider))
+				return
+			}
+			tried[conn.ID] = struct{}{}
+		}
+
+		attemptErr := h.tryMediaForwardConn(w, r, body, baseFinalBody, modelInfo, endpoint, conn, connData)
+		if attemptErr == nil {
+			return
+		}
+		lastErr = attemptErr
+		if conn == nil || usePinned || !attemptErr.retryable || r.Context().Err() != nil {
+			lastErr.write(w)
+			return
+		}
+		excludeIDs = append(excludeIDs, conn.ID)
+	}
+}
+
+func preferredMediaConnID(r *http.Request, modelInfo *chat.ModelInfo) string {
+	if id := r.Header.Get("x-connection-id"); id != "" {
+		return id
+	}
+	if id := r.Header.Get("x-provider-connection-id"); id != "" {
+		return id
+	}
+	return modelInfo.ConnectionID
+}
+
+type mediaForwardAttemptErr struct {
+	status    int
+	headers   http.Header
+	rawBody   []byte
+	jsonMsg   string
+	retryable bool
+}
+
+func (e *mediaForwardAttemptErr) write(w http.ResponseWriter) {
+	if e.rawBody != nil {
+		if e.headers != nil {
+			copyUpstreamHeaders(w.Header(), e.headers)
+		}
+		w.WriteHeader(e.status)
+		_, _ = w.Write(e.rawBody)
+		return
+	}
+	handlerutil.WriteJSONError(w, e.status, e.jsonMsg)
+}
+
+func (h *MediaHandler) tryMediaForwardConn(
+	w http.ResponseWriter,
+	r *http.Request,
+	body []byte,
+	baseFinalBody []byte,
+	modelInfo *chat.ModelInfo,
+	endpoint string,
+	conn *models.ProviderConnection,
+	connData *chat.ConnectionData,
+) (attemptErr *mediaForwardAttemptErr) {
 	providerCfg, err := h.ChatH.GetProviderConfig(modelInfo.Provider, connData)
 	if err != nil {
 		log.Error("media", "get provider config failed", "endpoint", endpoint, "provider", modelInfo.Provider, "error", err)
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if (conn == nil || conn.ID == "noauth") && providerCfg != nil && providerCfg.NoAuth && providerCfg.DefaultAPIKey == "" {
-		noAuthKeyless = true
+		return &mediaForwardAttemptErr{status: http.StatusInternalServerError, jsonMsg: err.Error(), retryable: false}
 	}
 
+	connIDStr := ""
+	if conn != nil {
+		connIDStr = conn.ID[:min(8, len(conn.ID))]
+	}
+	noAuthKeyless := (conn == nil || conn.ID == "noauth") && providerCfg != nil && providerCfg.NoAuth && providerCfg.DefaultAPIKey == ""
 	apiKey := chat.ExtractAPIKey(connData)
 	if apiKey == "" && !noAuthKeyless {
 		if providerCfg != nil && providerCfg.DefaultAPIKey != "" {
@@ -1636,47 +2179,26 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 		} else if providerCfg != nil && providerCfg.NoAuth {
 			noAuthKeyless = true
 		} else {
-			connIDStr := ""
-			if conn != nil {
-				connIDStr = conn.ID[:min(8, len(conn.ID))]
-			}
 			log.Warn("media", "no api key", "endpoint", endpoint, "provider", modelInfo.Provider, "conn", connIDStr)
-			handlerutil.WriteJSONError(w, http.StatusUnauthorized, "no API key found")
-			return
+			return &mediaForwardAttemptErr{status: http.StatusUnauthorized, jsonMsg: "no API key found", retryable: conn != nil}
 		}
 	}
 
-	finalBody := body
-	if !isMultipartRequest(r) {
-		finalBody = handlerutil.UpdateModelInBody(body, modelInfo.Model)
-	} else if model != "" && model != modelInfo.Model {
-		// Upstream parity (videoGeneration byte-exact multipart): never
-		// rewrite inside the binary payload — a byte.Replace could corrupt
-		// file bytes that happen to match. Rebuild only the model part.
-		if rebuilt, err := rewriteMultipartModelPart(body, r.Header.Get("Content-Type"), model, modelInfo.Model); err == nil {
-			finalBody = rebuilt
-		} else {
-			log.Warn("media", "multipart model rewrite skipped", "endpoint", endpoint, "error", err)
-		}
-	}
-	if isVideoCreateEndpoint(endpoint) && isXAIVideoProvider(modelInfo.Provider) && !isMultipartRequest(r) {
-		finalBody = formatXAIVideoPayload(finalBody)
-	}
 	client, clientErr := h.ChatH.GetClientForConnection(connData)
 	if clientErr != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadGateway, clientErr.Error())
-		return
+		return &mediaForwardAttemptErr{status: http.StatusBadGateway, jsonMsg: clientErr.Error(), retryable: true}
 	}
+	// The client is the chat handler's shared one; the guard rides on a copy
+	// so a redirect on this fetch cannot walk into a private address.
+	client = guardMediaRedirects(client)
 
 	connID := ""
 	if conn != nil {
 		connID = conn.ID
 	}
-	var fwdErr error
 	usagetracker.GetTracker().TrackPending(modelInfo.Model, modelInfo.Provider, connID, true, false)
 	defer func() {
-		hasErr := fwdErr != nil
-		usagetracker.GetTracker().TrackPending(modelInfo.Model, modelInfo.Provider, connID, false, hasErr)
+		usagetracker.GetTracker().TrackPending(modelInfo.Model, modelInfo.Provider, connID, false, attemptErr != nil)
 	}()
 
 	baseURL := strings.TrimRight(providerCfg.BaseURL, "/")
@@ -1738,26 +2260,41 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	}
 	method := r.Method
 	var extraHeaders map[string]string
+	attemptBody := baseFinalBody
+	if endpoint == "/v1/search" {
+		searchURL, err := resolveSearchURL(providerCfg, connData.ProviderSpecificData, targetURL)
+		if err != nil {
+			return &mediaForwardAttemptErr{status: http.StatusBadRequest, jsonMsg: err.Error(), retryable: false}
+		}
+		targetURL = searchURL
+		if providerCfg.SearchMethod != "" {
+			method = strings.ToUpper(providerCfg.SearchMethod)
+		} else {
+			method = http.MethodPost
+		}
+	}
 	if endpoint == "/v1/search" || endpoint == "/v1/web/fetch" {
+		hasSearchOverride := connData != nil && psdStr(connData.ProviderSpecificData, "baseUrl") != ""
 		var prepErr error
-		targetURL, method, finalBody, extraHeaders, prepErr = prepareWebMediaForwardRequest(endpoint, modelInfo.Provider, targetURL, method, body, finalBody, providerCfg, hasCustomBaseURL)
+		targetURL, method, attemptBody, extraHeaders, prepErr = prepareWebMediaForwardRequest(endpoint, modelInfo.Provider, targetURL, method, body, attemptBody, providerCfg, hasCustomBaseURL || hasSearchOverride)
 		if prepErr != nil {
-			handlerutil.WriteJSON(w, http.StatusBadRequest, map[string]any{
-				"error": prepErr.Error(),
-			})
-			return
+			rawErr, _ := json.Marshal(map[string]any{"error": prepErr.Error()})
+			return &mediaForwardAttemptErr{
+				status:    http.StatusBadRequest,
+				headers:   http.Header{constants.HeaderContentType: {constants.ContentTypeJSON}},
+				rawBody:   rawErr,
+				retryable: false,
+			}
 		}
 	}
 
-	req, err := http.NewRequestWithContext(r.Context(), method, targetURL, bytes.NewReader(finalBody))
+	req, err := http.NewRequestWithContext(r.Context(), method, targetURL, bytes.NewReader(attemptBody))
 	if err != nil {
 		log.Error("media", "create request failed", "endpoint", endpoint, "error", err)
-		return
+		return &mediaForwardAttemptErr{status: http.StatusInternalServerError, jsonMsg: "failed to create request", retryable: false}
 	}
 
-	for k, v := range r.Header {
-		req.Header[k] = v
-	}
+	req.Header = r.Header.Clone()
 	req.Header.Del("Host")
 	req.Header.Del("Content-Length")
 	if endpoint == "/v1/search" || endpoint == "/v1/web/fetch" || endpoint == "/v1/scrape" {
@@ -1772,10 +2309,6 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	}
 	if apiKey != "" && !noAuthKeyless {
 		handlerutil.SetAuthHeader(req, apiKey, providerCfg.AuthHeader, providerCfg.AuthScheme)
-	}
-	connIDStr := ""
-	if conn != nil {
-		connIDStr = conn.ID[:min(8, len(conn.ID))]
 	}
 	// Log search query for observability (was "nebak" before)
 	if endpoint == "/v1/search" {
@@ -1796,16 +2329,40 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	resp, err := doDirectOrClient(r.Context(), client, req)
 	if err != nil {
 		log.Error("media", "upstream request failed", "endpoint", endpoint, "provider", modelInfo.Provider, "model", modelInfo.Model, "conn", connIDStr, "error", err)
-		handlerutil.WriteJSONError(w, http.StatusBadGateway, "upstream request failed")
-		return
+		return &mediaForwardAttemptErr{
+			status:    http.StatusBadGateway,
+			jsonMsg:   "upstream request failed",
+			retryable: r.Context().Err() == nil && !isVideoCreateEndpoint(endpoint),
+		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1*1024))
-		log.Warn("media", "upstream error", "endpoint", endpoint, "provider", modelInfo.Provider, "model", modelInfo.Model, "conn", connIDStr, "status", resp.StatusCode, "body", string(errBody))
-		// Need to re-create body for copying
-		resp.Body = io.NopCloser(bytes.NewReader(errBody))
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if errBody == nil {
+			errBody = []byte{}
+		}
+		log.Warn("media", "upstream error", "endpoint", endpoint, "provider", modelInfo.Provider, "model", modelInfo.Model, "conn", connIDStr, "status", resp.StatusCode, "body", string(errBody[:min(1024, len(errBody))]))
+		backoff := 0
+		if conn != nil && h.Repo != nil {
+			backoff = h.Repo.GetConnectionBackoffLevel(r.Context(), conn.ID)
+		}
+		snippet := string(errBody[:min(500, len(errBody))])
+		classification := providers.ClassifyErrorForProvider(resp.StatusCode, snippet, backoff, modelInfo.Provider, errBody)
+		shouldRotate := classification.ShouldFallback
+		if isVideoCreateEndpoint(endpoint) && resp.StatusCode >= 500 {
+			shouldRotate = false
+		}
+		if shouldRotate && conn != nil && h.Repo != nil && !handlerutil.IsProbeContext(r.Context()) {
+			cooldownSec := max(classification.CooldownMs/1000, 1)
+			_ = h.Repo.LockConnectionModel(r.Context(), conn.ID, modelInfo.Model, cooldownSec, classification.NewBackoffLevel)
+		}
+		return &mediaForwardAttemptErr{
+			status:    resp.StatusCode,
+			headers:   resp.Header.Clone(),
+			rawBody:   errBody,
+			retryable: shouldRotate,
+		}
 	}
 
 	if isImageEndpoint(endpoint) && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusAccepted) && r.Header.Get("X-Async") != "true" && !strings.Contains(r.Header.Get("Prefer"), "respond-async") {
@@ -1816,8 +2373,7 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 				polledBytes, polledStatus, pollErr := h.pollAsyncImageJob(r.Context(), client, jobURL, providerCfg.AuthHeader, providerCfg.AuthScheme, apiKey)
 				if pollErr != nil {
 					log.Error("media", "image job poll failed", "endpoint", endpoint, "provider", modelInfo.Provider, "job", jobID, "error", pollErr)
-					handlerutil.WriteJSONError(w, polledStatus, pollErr.Error())
-					return
+					return &mediaForwardAttemptErr{status: polledStatus, jsonMsg: pollErr.Error(), retryable: false}
 				}
 				copyUpstreamHeaders(w.Header(), resp.Header)
 				w.Header().Del("Content-Length")
@@ -1825,7 +2381,12 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 				w.WriteHeader(polledStatus)
 				w.Write(polledBytes)
 				if conn != nil {
-					_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
+					if h.Repo != nil {
+						_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
+						if !handlerutil.IsProbeContext(r.Context()) {
+							_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, modelInfo.Model)
+						}
+					}
 					latencyMs := time.Since(start).Milliseconds()
 					logInfo := &shared.UsageLogInfo{
 						Provider:     modelInfo.Provider,
@@ -1836,14 +2397,19 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 					}
 					h.ChatH.LogUsage(r.Context(), logInfo, nil, latencyMs, body, nil)
 				}
-				return
+				return nil
 			}
 			copyUpstreamHeaders(w.Header(), resp.Header)
 			w.Header().Del("Content-Length")
 			w.WriteHeader(resp.StatusCode)
 			w.Write(respBytes)
 			if conn != nil {
-				_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
+				if h.Repo != nil {
+					_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
+					if !handlerutil.IsProbeContext(r.Context()) {
+						_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, modelInfo.Model)
+					}
+				}
 				latencyMs := time.Since(start).Milliseconds()
 				logInfo := &shared.UsageLogInfo{
 					Provider:     modelInfo.Provider,
@@ -1854,16 +2420,21 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 				}
 				h.ChatH.LogUsage(r.Context(), logInfo, nil, latencyMs, body, nil)
 			}
-			return
+			return nil
 		}
 	}
 
 	copyUpstreamHeaders(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
-	io.Copy(w, resp.Body)
+	_, _ = io.Copy(w, resp.Body)
 
 	if resp.StatusCode == http.StatusOK && conn != nil {
-		_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
+		if h.Repo != nil {
+			_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
+			if !handlerutil.IsProbeContext(r.Context()) {
+				_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, modelInfo.Model)
+			}
+		}
 		latencyMs := time.Since(start).Milliseconds()
 		logInfo := &shared.UsageLogInfo{
 			Provider:     modelInfo.Provider,
@@ -1874,6 +2445,7 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 		}
 		h.ChatH.LogUsage(r.Context(), logInfo, nil, latencyMs, body, nil)
 	}
+	return nil
 }
 
 // rewriteMultipartModelPart rebuilds a multipart body with only the "model"
@@ -2104,6 +2676,47 @@ func wrapCopilotEmbeddingInput(body []byte) []byte {
 		return body
 	}
 	payload["input"] = []any{input}
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+// nvidiaAsymmetricEmbeddingModels lists NVIDIA embedding models that require an
+// input_type hint (asymmetric query/passage). Symmetric models (nvclip) and
+// non-embedding models (parakeet-ctc-1.1b-asr) are intentionally excluded.
+var nvidiaAsymmetricEmbeddingModels = map[string]bool{
+	"nvidia/nemotron-3.5-embed-8b":                   true,
+	"nemotron-3.5-embed-8b":                          true,
+	"nvidia/nemotron-3.5-embed-1b":                   true,
+	"nemotron-3.5-embed-1b":                          true,
+	"nvidia/nemotron-3-embed-1b":                     true,
+	"nemotron-3-embed-1b":                            true,
+	"nvidia/nv-embedqa-mistral-7b-v2":                true,
+	"nv-embedqa-mistral-7b-v2":                       true,
+	"nvidia/embed-qa-4":                              true,
+	"embed-qa-4":                                     true,
+	"nvidia/llama-3.2-nemoretriever-1b-vlm-embed-v1": true,
+	"llama-3.2-nemoretriever-1b-vlm-embed-v1":        true,
+	"nvidia/llama-3.2-nv-embedqa-1b-v1":              true,
+	"llama-3.2-nv-embedqa-1b-v1":                     true,
+}
+
+// forwardNvidiaEmbeddingInputType injects input_type for NVIDIA's asymmetric
+// embedding models: preserve a client-supplied "query"/"passage", otherwise
+// default to "query" (upstream decolua/9router@a851a89c4).
+func forwardNvidiaEmbeddingInputType(body []byte) []byte {
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil || payload == nil {
+		return body
+	}
+	raw, _ := payload["input_type"].(string)
+	val := strings.TrimSpace(strings.ToLower(raw))
+	if val != "query" && val != "passage" {
+		val = "query"
+	}
+	payload["input_type"] = val
 	out, err := json.Marshal(payload)
 	if err != nil {
 		return body

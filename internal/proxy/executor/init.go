@@ -12,6 +12,7 @@ func RegisterAll() {
 	Register("agnes", func() Executor { return ForwardOpenAI })
 	Register("deepseek", func() Executor { return ForwardOpenAI })
 	Register("sumopod", func() Executor { return ForwardOpenAI })
+	Register("deeprelay", func() Executor { return ForwardOpenAI })
 	Register("groq", func() Executor { return ForwardOpenAI })
 	Register("nvidia", func() Executor { return ForwardNvidia })
 	Register("openrouter", func() Executor { return ForwardOpenAI })
@@ -21,7 +22,7 @@ func RegisterAll() {
 	Register("opencode", func() Executor { return ForwardOpencode })
 	Register("gemini", func() Executor { return ForwardOpenAI })
 	Register("github", func() Executor { return ForwardGithub })
-	Register("mistral", func() Executor { return ForwardOpenAI })
+	Register("mistral", func() Executor { return ForwardMistral })
 	Register("perplexity", func() Executor { return ForwardOpenAI })
 	Register("xai", func() Executor { return ForwardOpenAI })
 	Register("cohere", func() Executor { return ForwardOpenAI })
@@ -96,6 +97,9 @@ func RegisterAll() {
 	Register("bazaarlink", func() Executor { return ForwardOpenAI })
 	Register("bluesminds", func() Executor { return ForwardOpenAI })
 	Register("devin-cli", func() Executor { return ForwardOpenAI })
+	// agy-acp drives the official agy CLI over Agent Client Protocol (stdio
+	// JSON-RPC). It is distinct from the HTTP antigravity provider.
+	Register("agy-acp", func() Executor { return ForwardAGYACP })
 	// Vertex AI: the registry entries carried no executor, so every request
 	// POSTed an OpenAI body at aiplatform.googleapis.com, which serves neither
 	// lane. Both provider ids share one implementation — the difference is the

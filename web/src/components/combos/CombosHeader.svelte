@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Layers, Plus, HelpCircle, ChevronDown, ChevronUp } from 'lucide-svelte'
+  import { Layers, HelpCircle } from 'lucide-svelte'
   import Button from '../../lib/ui/Button.svelte'
 
   interface Props {

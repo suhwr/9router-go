@@ -1,5 +1,4 @@
 <script lang="ts">
-  import Badge from '../../lib/ui/Badge.svelte'
   import Button from '../../lib/ui/Button.svelte'
   import Modal from '../../lib/ui/Modal.svelte'
   import { api, type ProviderNode, type ProviderNodeLimits, type ProviderNodeLimitsPatch } from '../../api/client'
@@ -67,9 +66,7 @@
     limitsAfterReset = null
   })
 
-  let saveDisabled = $derived(
-    saving || !formName.trim() || !formPrefix.trim() || !formBaseUrl.trim()
-  )
+  let saveDisabled = $derived(saving || !formName.trim() || !formBaseUrl.trim())
 
   async function handleValidate() {
     if (!formBaseUrl.trim()) return

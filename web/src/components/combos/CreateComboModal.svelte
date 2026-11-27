@@ -23,7 +23,6 @@
     graceMsToSeconds,
     graceSecondsToMs,
     MAX_FIRST_TOKEN_TIMEOUT_SECONDS,
-    RESPONSE_TIMEOUT_HELP,
     secondsToTimeoutMs,
     timeoutMsToSeconds,
     parseSmartRules,
@@ -738,7 +737,13 @@
                   : 'Already synchronized'}
               </span>
             {/if}
+            {#if loadError}
+              <span class="text-xs text-red-500">{loadError}</span>
+            {/if}
           </div>
+        {/if}
+        {#if rulePreviewError}
+          <p class="text-xs text-red-500">{rulePreviewError}</p>
         {/if}
 
         {#if previewMembers.length > 0}

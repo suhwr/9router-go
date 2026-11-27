@@ -30,7 +30,7 @@
     pulseProvider = '',
     lastProvider = '',
     errorProvider = '',
-    onRefresh
+    onRefresh,
   }: Props = $props()
 
   // Displayed providers sorted deterministically ONCE so positions NEVER jump or shuffle

@@ -1,13 +1,24 @@
 import assert from 'node:assert'
-import { describe, it } from 'node:test'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { beforeEach, describe, it } from 'node:test'
 import type { Combo, ProviderConnection, ProviderNode } from '../../api/client'
+import { __setProviderCatalogForTest } from '../../lib/providers'
+import { parseProviderRegistry } from '../../lib/providers.registry-test'
 import {
   resolveFilteredCombos,
   resolveFilteredGroups,
   resolveModelPickerGroups,
 } from './pickerData'
 
+const registryItems = parseProviderRegistry(
+  readFileSync(resolve(import.meta.dirname, '../../../../internal/providers/provider_registry.go'), 'utf8'),
+)
+
 describe('pickerData', () => {
+  beforeEach(() => {
+    __setProviderCatalogForTest(registryItems)
+  })
   it('includes connected providers and no-auth providers regardless of isActive', () => {
     const connections: ProviderConnection[] = [
       {
@@ -420,5 +431,13 @@ describe('pickerData', () => {
     // Verify no connection-specific duplicate groups exist
     const accountGroups = groups.filter((g) => g.id.startsWith('openai-'))
     assert.strictEqual(accountGroups.length, 0, 'No account-specific groups should be generated')
+  })
+  it('includes SearXNG as a no-auth web search provider in picker groups', () => {
+    const groups = resolveModelPickerGroups([], [])
+    const sxGroup = groups.find((g) => g.id === 'searxng')
+    assert.ok(sxGroup, 'SearXNG should appear in picker groups (noAuth webSearch provider)')
+    assert.ok(sxGroup.models.length > 0)
+    assert.strictEqual(sxGroup.models[0].id, 'search')
+    assert.ok(sxGroup.models[0].value.startsWith('searxng/'))
   })
 })

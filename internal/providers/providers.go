@@ -9,6 +9,7 @@ import (
 // ProviderConfig describes how to reach an upstream provider.
 type ProviderConfig struct {
 	BaseURL       string
+	ValidateURL   string            // endpoint used to validate credentials/models
 	AuthHeader    string            // "Authorization" or "x-api-key"
 	AuthScheme    string            // "bearer" or "raw"
 	NoAuth        bool              // true = no API key required
@@ -55,6 +56,13 @@ type ProviderConfig struct {
 	// LocalByDesign marks a provider whose upstream endpoint is intended to run on the
 	// local host or loopback network (e.g. ollama-local on localhost:11434).
 	LocalByDesign bool
+
+	// BindsConversations marks a provider that ties a conversation to the
+	// ACCOUNT that opened it and refuses a later turn arriving from a different
+	// one. The gateway must then keep a conversation on one connection: a
+	// mid-conversation account switch is rejected upstream no matter which
+	// session id is presented, because the verdict is about the account.
+	BindsConversations bool
 
 	// Hidden keeps a provider out of the lists a person scans — the provider
 	// pickers, the quota page — while leaving it fully reachable: connections
@@ -701,6 +709,7 @@ var KnownProviders = map[string]ProviderConfig{
 		AuthHeader:     "Authorization",
 		AuthScheme:     "bearer",
 		ThinkingFormat: "openai",
+		SystemoneURL:   "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/run/{model}",
 	},
 	"mimo-free": {
 		BaseURL:       "https://api.xiaomimimimo.com/api/free-ai/openai/chat",
@@ -887,6 +896,14 @@ var KnownProviders = map[string]ProviderConfig{
 		AuthScheme:           "bearer",
 		PreserveCacheControl: true,
 	},
+	"qwencloud": {
+		BaseURL:              "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/chat/completions",
+		ValidateURL:          "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/models",
+		AuthHeader:           "Authorization",
+		AuthScheme:           "bearer",
+		Format:               "openai",
+		PreserveCacheControl: true,
+	},
 	"fish-audio": {
 		BaseURL:    "https://api.fish.audio/v1/tts",
 		AuthHeader: "Authorization",
@@ -959,7 +976,11 @@ var KnownProviders = map[string]ProviderConfig{
 		AuthHeader:    "Authorization",
 		AuthScheme:    "bearer",
 		LocalByDesign: true,
-		SystemoneURL:  "http://localhost:11434/v1/systemone",
+		// Phonon speech synthesis: the OpenAI-compatible /v1/audio/speech
+		// endpoint on the local daemon (upstream ollama-local.js ttsConfig,
+		// commit 31a9d262). Used when the connection has no custom base URL.
+		TTSURL:       "http://localhost:11434/v1/audio/speech",
+		SystemoneURL: "http://localhost:11434/v1/systemone",
 		// Saved host (providerSpecificData.baseUrl) is joined with this path.
 		SystemonePath: "/v1/systemone",
 	},
@@ -1475,6 +1496,13 @@ var KnownProviders = map[string]ProviderConfig{
 		AuthHeader: "Authorization",
 		AuthScheme: "bearer",
 	},
+	// agy-acp: no HTTP endpoint — the executor spawns the official agy CLI
+	// and speaks ACP over stdio. Kept separate from antigravity (HTTP).
+	"agy-acp": {
+		BaseURL:    "agy-acp://acp/stdio",
+		AuthHeader: "Authorization",
+		AuthScheme: "bearer",
+	},
 	"kilo-gateway": {
 		BaseURL:    "https://api.kilo.ai/api/gateway/chat/completions",
 		AuthHeader: "Authorization",
@@ -1572,6 +1600,11 @@ var KnownProviders = map[string]ProviderConfig{
 		BaseURL:    "https://api.freepi.ai/v1/chat/completions",
 		AuthHeader: "Authorization",
 		AuthScheme: "bearer",
+		// free-pi binds a conversation to the account that opened it: a later
+		// turn from another account is refused with "This conversation belongs
+		// to another free-pi account." Rotating the session id cannot help —
+		// the account itself is what is different.
+		BindsConversations: true,
 	},
 	"atmorouter": {
 		BaseURL:    "https://atmorouter.dev/v1/chat/completions",
@@ -1580,6 +1613,15 @@ var KnownProviders = map[string]ProviderConfig{
 	},
 	"runcrate": {
 		BaseURL:    "https://api.runcrate.ai/v1/chat/completions",
+		AuthHeader: "Authorization",
+		AuthScheme: "bearer",
+	},
+	// DeepRelay — pay-per-token serverless inference (api.deeprelay.ai/v1).
+	// Chat completions, embeddings, image and video are all OpenAI-shaped on
+	// /v1, so ForwardOpenAI serves them. The wallet sits on
+	// GET /v1/billing/balance (used by the usage fetcher and the key probe).
+	"deeprelay": {
+		BaseURL:    "https://api.deeprelay.ai/v1/chat/completions",
 		AuthHeader: "Authorization",
 		AuthScheme: "bearer",
 	},
@@ -1594,6 +1636,19 @@ var RetryableStatusCodes = map[int]bool{
 	http.StatusBadGateway:         true, // 502
 	http.StatusServiceUnavailable: true, // 503
 	http.StatusGatewayTimeout:     true, // 504
+}
+
+// RetryModelScopedError reports whether a failure outside
+// RetryableStatusCodes still carries a model-scoped verdict that the caller
+// must act on: lock this provider/model pair and leave the credential alone.
+// NVIDIA NIM answers 400 "degraded" for an unhealthy cluster behind one model
+// (upstream decolua@2275bc0d) — a 400 is otherwise request-scoped, so without
+// this the degraded model is re-dialled on every request and the account is
+// never told the cluster is sick. Keyed off the rule table, not off a
+// provider literal, so any provider-scoped modelScoped rule gets the same
+// handling.
+func RetryModelScopedError(statusCode int, errorText, provider string) bool {
+	return ClassifyErrorForProvider(statusCode, errorText, 0, provider).ModelScoped
 }
 
 // PreservesCacheControl reports whether a provider keeps the cache_control
@@ -1614,6 +1669,16 @@ func StrictReasoningRemoving(provider string) bool {
 	switch provider {
 	case "groq", "mistral", "cerebras":
 		return true
+	}
+	return false
+}
+
+// BindsConversations reports whether a provider ties a conversation to the
+// account that opened it, so routing must not move a live conversation to a
+// different connection.
+func BindsConversations(provider string) bool {
+	if cfg, ok := KnownProviders[provider]; ok {
+		return cfg.BindsConversations
 	}
 	return false
 }

@@ -555,7 +555,7 @@
 
     // 4. All providers with requests in the 3-day context from usage3d
     for (const [provId, usage] of Object.entries(usage3d)) {
-      if (usage && usage.requests > 0) {
+      if (usage && (usage.requests ?? 0) > 0) {
         addProvider(provId, 'stats')
       }
     }

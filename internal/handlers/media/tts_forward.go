@@ -103,6 +103,15 @@ func (h *MediaHandler) forwardTTSRequest(w http.ResponseWriter, r *http.Request,
 		h.forwardNvidiaTTS(w, r, body, modelInfo, req.Input, req.Voice, req.ResponseFormat)
 		return
 	}
+	// 4. ollama-local (phonon): OpenAI-compatible /v1/audio/speech on the
+	// local daemon. The body is forwarded verbatim to the configured Ollama
+	// host; the registry kind (ProviderModelKinds) keeps the phonon ids out of
+	// the LLM list and publishes AudioOutput (upstream ollama-local.js
+	// ttsConfig, commit 31a9d262).
+	if modelInfo.Provider == "ollama-local" {
+		h.forwardMediaRequest(w, r, body, "phonon", "/v1/audio/speech")
+		return
+	}
 
 	// 4. gemini / antigravity native audio TTS
 	if modelInfo.Provider == "gemini" || modelInfo.Provider == "gm" || modelInfo.Provider == "antigravity" || modelInfo.Provider == "ag" || strings.HasPrefix(modelInfo.Model, "gemini") {
@@ -110,7 +119,13 @@ func (h *MediaHandler) forwardTTSRequest(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	// 5. Default OpenAI-compatible TTS
+	// 5. elevenlabs TTS (native adapter, voice in model or OpenAI voice field)
+	if modelInfo.Provider == "elevenlabs" || modelInfo.Provider == "el" {
+		h.forwardElevenLabsTTS(w, r, body, modelInfo, req.Input, req.Voice, req.ResponseFormat)
+		return
+	}
+
+	// 6. Default OpenAI-compatible TTS
 	h.forwardMediaRequest(w, r, body, "tts-1", "/v1/audio/speech")
 }
 
@@ -233,11 +248,11 @@ func (h *MediaHandler) tryNvidiaTTSConn(w http.ResponseWriter, r *http.Request, 
 		}
 		log.Warn("media", "nvidia tts upstream error", "status", resp.StatusCode, "body", errText)
 		if h.Repo != nil {
-			backoff := h.Repo.GetConnectionBackoffLevel(conn.ID)
-			if classification := providers.ClassifyError(resp.StatusCode, errText, backoff); classification.ShouldFallback {
+			backoff := h.Repo.GetConnectionBackoffLevel(r.Context(), conn.ID)
+			if classification := providers.ClassifyError(resp.StatusCode, errText, backoff, errBytes); classification.ShouldFallback {
 				cooldownSec := max(classification.CooldownMs/1000, 1)
 				if !handlerutil.IsProbeContext(r.Context()) {
-					_ = h.Repo.LockConnectionModel(conn.ID, modelInfo.Model, cooldownSec, classification.NewBackoffLevel)
+					_ = h.Repo.LockConnectionModel(r.Context(), conn.ID, modelInfo.Model, cooldownSec, classification.NewBackoffLevel)
 				}
 				return resp.StatusCode, errText, true
 			}
@@ -257,7 +272,7 @@ func (h *MediaHandler) tryNvidiaTTSConn(w http.ResponseWriter, r *http.Request, 
 		// operator is relying on. UpdateConnectionLastUsed still runs — the
 		// probe really did reach the provider.
 		if !handlerutil.IsProbeContext(r.Context()) {
-			_ = h.Repo.UnlockConnectionModel(conn.ID, modelInfo.Model)
+			_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, modelInfo.Model)
 		}
 	}
 	h.trackTTSUsage("nvidia", modelInfo.Model)
@@ -426,16 +441,16 @@ func (h *MediaHandler) tryGeminiTTSConn(w http.ResponseWriter, r *http.Request, 
 		errText := string(respBody[:min(500, len(respBody))])
 		log.Warn("media", "gemini tts upstream error", "conn", conn.Name, "status", resp.StatusCode, "body", errText)
 		if h.Repo != nil {
-			backoff := h.Repo.GetConnectionBackoffLevel(conn.ID)
+			backoff := h.Repo.GetConnectionBackoffLevel(r.Context(), conn.ID)
 			classification := providers.ClassifyError(resp.StatusCode, errText, backoff)
 			cooldownSec := max(classification.CooldownMs/1000, 1)
 			if resetSec, ok := geminiQuotaResetSeconds(respBody); ok {
 				cooldownSec = int(resetSec)
 			}
 			if !handlerutil.IsProbeContext(r.Context()) {
-				_ = h.Repo.LockConnectionModel(conn.ID, modelInfo.Model, cooldownSec, classification.NewBackoffLevel)
+				_ = h.Repo.LockConnectionModel(r.Context(), conn.ID, modelInfo.Model, cooldownSec, classification.NewBackoffLevel)
 				if cleanModel != modelInfo.Model {
-					_ = h.Repo.LockConnectionModel(conn.ID, cleanModel, cooldownSec, classification.NewBackoffLevel)
+					_ = h.Repo.LockConnectionModel(r.Context(), conn.ID, cleanModel, cooldownSec, classification.NewBackoffLevel)
 				}
 			}
 		}
@@ -509,9 +524,9 @@ func (h *MediaHandler) tryGeminiTTSConn(w http.ResponseWriter, r *http.Request, 
 	if h.Repo != nil {
 		h.Repo.UpdateConnectionLastUsed(conn.ID)
 		if !handlerutil.IsProbeContext(r.Context()) {
-			_ = h.Repo.UnlockConnectionModel(conn.ID, modelInfo.Model)
+			_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, modelInfo.Model)
 			if cleanModel != modelInfo.Model {
-				_ = h.Repo.UnlockConnectionModel(conn.ID, cleanModel)
+				_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, cleanModel)
 			}
 		}
 	}

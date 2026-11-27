@@ -5,7 +5,10 @@
   import Modal from '../../lib/ui/Modal.svelte'
   import ProviderNodeLimitsField from './ProviderNodeLimitsField.svelte'
   import { EMPTY_NODE_LIMITS, nodeLimitsPatchOf, type NodeLimitsDraft } from '../../lib/node-limits'
+  import { getReservedPrefixes } from '../../lib/providers'
+  import { suggestPrefixFromName, suggestUrlSuffixFromName } from '../../lib/provider-name-slug'
   import type { ProviderNodeLimitsPatch } from '../../api/client'
+  import { untrack } from 'svelte'
 
   export type CompatibleNodeType = 'openai-compatible' | 'anthropic-compatible' | 'custom-embedding'
 
@@ -51,6 +54,71 @@
     { label: 'OpenRouter', name: 'OpenRouter', type: 'openai-compatible', url: 'https://openrouter.ai/api/v1' },
   ]
 
+  const VARIANT_CONFIG: Record<CompatibleNodeType, {
+    label: string
+    summary: string
+    title: string
+    defaultBaseUrl: string
+    namePlaceholder: string
+    prefixPlaceholder: string
+    baseUrlHint: string
+    modelIdPlaceholder: string
+    nameHint: string
+    prefixHint: string
+    /** A blank prefix is legal for chat providers, not for embeddings. */
+    prefixRequired: boolean
+    modelIdHint: string
+    hasApiType: boolean
+  }> = {
+    'openai-compatible': {
+      label: 'OpenAI Compatible',
+      summary: 'Chat Completions or Responses endpoints',
+      title: 'Add Custom Provider',
+      defaultBaseUrl: 'https://api.openai.com/v1',
+      namePlaceholder: 'OpenAI Compatible (Prod)',
+      prefixPlaceholder: 'oc-prod',
+      baseUrlHint: 'Use the base URL (ending in /v1) for your OpenAI-compatible API.',
+      modelIdPlaceholder: 'e.g. gpt-4, claude-3-opus',
+      nameHint: 'Required. A friendly label for this node.',
+      prefixHint:
+        'Optional. Follows the name you type (spaces become dashes, capitals lowercase) until you edit it. Left blank it reuses this provider’s URL suffix, or a short token when the suffix is generated.',
+      prefixRequired: false,
+      modelIdHint: 'If provider lacks /models endpoint, enter a model ID to validate via chat/completions instead.',
+      hasApiType: true,
+    },
+    'anthropic-compatible': {
+      label: 'Anthropic Compatible',
+      summary: 'Endpoints speaking the Anthropic Messages API',
+      title: 'Add Custom Provider',
+      defaultBaseUrl: 'https://api.anthropic.com/v1',
+      namePlaceholder: 'Anthropic Compatible (Prod)',
+      prefixPlaceholder: 'ac-prod',
+      baseUrlHint: 'Use the base URL (ending in /v1) for your Anthropic-compatible API. The system will append /messages.',
+      modelIdPlaceholder: 'e.g. claude-3-opus',
+      nameHint: 'Required. A friendly label for this node.',
+      prefixHint:
+        'Optional. Follows the name you type (spaces become dashes, capitals lowercase) until you edit it. Left blank it reuses this provider’s URL suffix, or a short token when the suffix is generated.',
+      prefixRequired: false,
+      modelIdHint: 'If provider lacks /models endpoint, enter a model ID to validate via messages instead.',
+      hasApiType: false,
+    },
+    'custom-embedding': {
+      label: 'Custom Embedding',
+      summary: 'OpenAI-compatible /embeddings endpoints',
+      title: 'Add Custom Embedding',
+      defaultBaseUrl: 'https://api.openai.com/v1',
+      namePlaceholder: 'Voyage AI',
+      prefixPlaceholder: 'voyage',
+      baseUrlHint: 'Most embedding APIs are OpenAI-compatible: Voyage, Cohere, Jina, Mistral, Together...',
+      modelIdPlaceholder: 'e.g. voyage-3, embed-english-v3.0, text-embedding-3-small',
+      nameHint: 'Required. A friendly label for this embedding provider.',
+      prefixHint: 'Required. Used as the provider prefix for model IDs (e.g. voyage/voyage-3).',
+      prefixRequired: true,
+      modelIdHint: 'Required for validation. Will send a test embeddings request.',
+      hasApiType: false,
+    },
+  }
+
   let selectedType = $state<CompatibleNodeType>('openai-compatible')
   let formName = $state('')
   let formPrefix = $state('')
@@ -89,6 +157,40 @@
     validationResult = null
   }
 
+  // Both fields follow the Name until the operator types in them, then stop.
+  let prefixTouched = $state(false)
+  let suffixTouched = $state(false)
+
+  function takeOverPrefix() {
+    prefixTouched = true
+  }
+  function takeOverSuffix() {
+    suffixTouched = true
+  }
+  let availability = $state<import('../../api/client').ProviderNodeAvailability | null>(null)
+  let availabilityError = $state('')
+  let availabilityLoading = $state(false)
+  let availabilitySequence = 0
+
+  let config = $derived(VARIANT_CONFIG[selectedType])
+
+  // One rule for the button and the submit handler: a blank prefix blocks the
+  // create only for the node types that still require one.
+  let canSubmit = $derived(
+    !!formName.trim() && !(config.prefixRequired && !formPrefix.trim()) && !!formBaseUrl.trim()
+  )
+
+  // The literal the backend pins in front of the suffix, so the field can show
+  // the provider id the user is about to create instead of a bare "suffix".
+  let idLiteral = $derived(
+    selectedType === 'anthropic-compatible'
+      ? 'anthropic-compatible'
+      : selectedType === 'custom-embedding'
+        ? 'custom-embedding'
+        : `openai-compatible-${formApiType}`
+  )
+  let composedID = $derived(formUrlSuffix.trim() ? `${idLiteral}-${formUrlSuffix.trim()}` : '')
+
   function selectType(next: CompatibleNodeType) {
     if (next === selectedType) return
     selectedType = next
@@ -108,6 +210,8 @@
       formPrefix = ''
       userEditedPrefix = false
       formUrlSuffix = ''
+      prefixTouched = false
+      suffixTouched = false
       formApiType = 'chat'
       checkKey = ''
       checkModelId = ''
@@ -116,6 +220,49 @@
       showAdvanced = false
       formBaseUrl = type === 'anthropic-compatible' ? 'https://api.anthropic.com/v1' : 'https://api.openai.com/v1'
     }
+  })
+
+  $effect(() => {
+    if (!isOpen) return
+    const name = formName
+    if (selectedType === 'custom-embedding') return
+    untrack(() => {
+      if (!prefixTouched) formPrefix = suggestPrefixFromName(name, getReservedPrefixes())
+      if (!suffixTouched) formUrlSuffix = suggestUrlSuffixFromName(name)
+    })
+  })
+
+  $effect(() => {
+    if (!isOpen || selectedType === 'custom-embedding') return
+    const prefix = formPrefix.trim()
+    const urlSuffix = formUrlSuffix.trim()
+    const nodeType = selectedType
+    const apiType = formApiType
+    const sequence = ++availabilitySequence
+    availability = null
+    availabilityError = ''
+    if (!prefix && !urlSuffix) {
+      availabilityLoading = false
+      return
+    }
+    availabilityLoading = true
+    const timer = setTimeout(() => {
+      void api.checkProviderNodeAvailability({ prefix, urlSuffix, type: nodeType, apiType })
+        .then((result) => {
+          if (sequence !== availabilitySequence) return
+          availability = result
+          availabilityError = ''
+        })
+        .catch((err) => {
+          if (sequence !== availabilitySequence) return
+          availability = null
+          availabilityError = err instanceof Error ? err.message : String(err)
+        })
+        .finally(() => {
+          if (sequence === availabilitySequence) availabilityLoading = false
+        })
+    }, 250)
+    return () => clearTimeout(timer)
   })
 
   async function handleCheck() {
@@ -138,9 +285,8 @@
     }
   }
 
-  function handleSubmit(e?: SubmitEvent) {
-    e?.preventDefault()
-    if (!formName.trim() || !formPrefix.trim() || !formBaseUrl.trim() || submitting) return
+  function handleSubmit() {
+    if (!canSubmit || submitting) return
     submitting = true
     Promise.resolve(onSubmit({
       name: formName.trim(),
@@ -164,47 +310,74 @@
         API Protocol Format
       </label>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        <button
-          type="button"
-          onclick={() => selectType('openai-compatible')}
-          class="flex items-center gap-3 p-3 rounded-xl border text-left transition-all cursor-pointer {selectedType === 'openai-compatible'
-            ? 'border-emerald-500 bg-emerald-500/10 shadow-xs'
-            : 'border-border bg-surface hover:bg-surface-2'}"
-        >
-          <div class="size-8 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-            <span class="material-symbols-outlined text-[18px]">neurology</span>
-          </div>
-          <div class="min-w-0 flex-1">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-bold text-text-main">OpenAI Compatible</span>
-              {#if selectedType === 'openai-compatible'}
-                <span class="material-symbols-outlined text-[16px] text-emerald-500">check_circle</span>
-              {/if}
+        {#if allowedTypes.includes('openai-compatible')}
+          <button
+            type="button"
+            onclick={() => selectType('openai-compatible')}
+            class="flex items-center gap-3 p-3 rounded-xl border text-left transition-all cursor-pointer {selectedType === 'openai-compatible'
+              ? 'border-emerald-500 bg-emerald-500/10 shadow-xs'
+              : 'border-border bg-surface hover:bg-surface-2'}"
+          >
+            <div class="size-8 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-[18px]">neurology</span>
             </div>
-            <p class="text-[11px] text-text-muted truncate">OpenAI, DeepSeek, vLLM, Ollama, Groq</p>
-          </div>
-        </button>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-text-main">OpenAI Compatible</span>
+                {#if selectedType === 'openai-compatible'}
+                  <span class="material-symbols-outlined text-[16px] text-emerald-500">check_circle</span>
+                {/if}
+              </div>
+              <p class="text-[11px] text-text-muted truncate">OpenAI, DeepSeek, vLLM, Ollama, Groq</p>
+            </div>
+          </button>
+        {/if}
 
-        <button
-          type="button"
-          onclick={() => selectType('anthropic-compatible')}
-          class="flex items-center gap-3 p-3 rounded-xl border text-left transition-all cursor-pointer {selectedType === 'anthropic-compatible'
-            ? 'border-purple-500 bg-purple-500/10 shadow-xs'
-            : 'border-border bg-surface hover:bg-surface-2'}"
-        >
-          <div class="size-8 rounded-lg bg-purple-500/15 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
-            <span class="material-symbols-outlined text-[18px]">psychology</span>
-          </div>
-          <div class="min-w-0 flex-1">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-bold text-text-main">Anthropic Compatible</span>
-              {#if selectedType === 'anthropic-compatible'}
-                <span class="material-symbols-outlined text-[16px] text-purple-500">check_circle</span>
-              {/if}
+        {#if allowedTypes.includes('anthropic-compatible')}
+          <button
+            type="button"
+            onclick={() => selectType('anthropic-compatible')}
+            class="flex items-center gap-3 p-3 rounded-xl border text-left transition-all cursor-pointer {selectedType === 'anthropic-compatible'
+              ? 'border-purple-500 bg-purple-500/10 shadow-xs'
+              : 'border-border bg-surface hover:bg-surface-2'}"
+          >
+            <div class="size-8 rounded-lg bg-purple-500/15 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-[18px]">psychology</span>
             </div>
-            <p class="text-[11px] text-text-muted truncate">Claude, Anthropic Messages API</p>
-          </div>
-        </button>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-text-main">Anthropic Compatible</span>
+                {#if selectedType === 'anthropic-compatible'}
+                  <span class="material-symbols-outlined text-[16px] text-purple-500">check_circle</span>
+                {/if}
+              </div>
+              <p class="text-[11px] text-text-muted truncate">Claude, Anthropic Messages API</p>
+            </div>
+          </button>
+        {/if}
+
+        {#if allowedTypes.includes('custom-embedding')}
+          <button
+            type="button"
+            onclick={() => selectType('custom-embedding')}
+            class="flex items-center gap-3 p-3 rounded-xl border text-left transition-all cursor-pointer {selectedType === 'custom-embedding'
+              ? 'border-brand-500 bg-brand-500/10 shadow-xs'
+              : 'border-border bg-surface hover:bg-surface-2'}"
+          >
+            <div class="size-8 rounded-lg bg-brand-500/15 text-brand-500 flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-[18px]">hub</span>
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-text-main">Custom Embedding</span>
+                {#if selectedType === 'custom-embedding'}
+                  <span class="material-symbols-outlined text-[16px] text-brand-500">check_circle</span>
+                {/if}
+              </div>
+              <p class="text-[11px] text-text-muted truncate">OpenAI-compatible /embeddings endpoints</p>
+            </div>
+          </button>
+        {/if}
       </div>
     </div>
 
@@ -239,8 +412,54 @@
           class="w-full px-3 py-2 text-xs rounded-lg border border-border bg-surface text-text-main placeholder:text-text-muted focus:outline-none focus:border-brand-500 transition-colors"
           required
         />
-        <p class="text-[10px] text-text-muted mt-0.5">A clear name for this provider endpoint in your dashboard.</p>
+        <p class="text-[10px] text-text-muted mt-0.5">{config.nameHint}</p>
       </div>
+
+      {#if config.prefixRequired}
+        <div>
+          <label for="compat-node-required-prefix" class="block text-xs font-semibold text-text-main mb-1">
+            Prefix <span class="text-red-500">*</span>
+          </label>
+          <input
+            id="compat-node-required-prefix"
+            type="text"
+            bind:value={formPrefix}
+            oninput={() => { userEditedPrefix = true; takeOverPrefix() }}
+            placeholder={config.prefixPlaceholder}
+            class="w-full px-3 py-2 text-xs rounded-lg border border-border bg-surface font-mono text-text-main placeholder:text-text-muted focus:outline-none focus:border-brand-500 transition-colors"
+            required
+          />
+          <p class="text-[10px] text-text-muted mt-0.5">{config.prefixHint}</p>
+        </div>
+      {/if}
+
+      {#if selectedType !== 'custom-embedding' && (availabilityLoading || availabilityError || availability)}
+        <div>
+          {#if availabilityLoading}
+            <p class="text-[11px] text-text-muted" role="status">Checking availability…</p>
+          {:else if availabilityError}
+            <p class="text-[11px] text-error" role="alert">{availabilityError}</p>
+          {:else if availability}
+            <ul class="flex flex-wrap gap-2 text-[11px]" aria-label="Name availability">
+              {#each [availability.prefix, availability.urlSuffix] as field, i (i)}
+                {#if field.value !== '' || field.status === 'automatic' || field.status === 'random'}
+                  <li class="flex items-center gap-1.5">
+                    {#if field.status === 'available'}
+                      <Badge tone="success">{field.value}</Badge>
+                      <span class="text-text-muted">available</span>
+                    {:else if field.status === 'taken' || field.status === 'invalid'}
+                      <Badge tone="error">{field.value}</Badge>
+                      <span class="text-text-muted">{field.reason}</span>
+                    {:else if field.status === 'automatic' || field.status === 'random'}
+                      <span class="text-text-muted">{field.reason}</span>
+                    {/if}
+                  </li>
+                {/if}
+              {/each}
+            </ul>
+          {/if}
+        </div>
+      {/if}
 
       <div>
         <label for="compat-node-url" class="block text-xs font-semibold text-text-main mb-1">
@@ -343,7 +562,7 @@
               id="compat-node-prefix"
               type="text"
               bind:value={formPrefix}
-              oninput={() => (userEditedPrefix = true)}
+              oninput={() => { userEditedPrefix = true; takeOverPrefix() }}
               placeholder="e.g. openai, deepseek"
               class="w-full px-3 py-2 text-xs rounded-lg border border-border bg-surface font-mono text-text-main focus:outline-none focus:border-brand-500"
             />
@@ -360,9 +579,15 @@
               id="compat-node-suffix"
               type="text"
               bind:value={formUrlSuffix}
+              oninput={takeOverSuffix}
               placeholder="e.g. prod, backup"
               class="w-full px-3 py-2 text-xs rounded-lg border border-border bg-surface font-mono text-text-main focus:outline-none focus:border-brand-500"
             />
+            <p class="text-[10px] text-text-muted mt-0.5">
+              {composedID
+                ? `Provider ID preview: ${composedID}`
+                : `Optional. Leave blank to keep a randomized suffix for '${idLiteral}-<suffix>'.`}
+            </p>
           </div>
 
           {#if selectedType === 'openai-compatible'}
@@ -394,7 +619,7 @@
       <Button
         type="button"
         onclick={handleSubmit}
-        disabled={!formName.trim() || !formPrefix.trim() || !formBaseUrl.trim() || submitting}
+        disabled={!canSubmit || submitting}
       >
         {submitting ? 'Creating Endpoint...' : 'Create Endpoint'}
       </Button>

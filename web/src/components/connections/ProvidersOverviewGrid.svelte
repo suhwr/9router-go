@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Download, Play, Plus, Search, Server } from 'lucide-svelte'
+  import { Download, Plus, Search, Server } from 'lucide-svelte'
   import type { ProviderConnection, ProviderNode } from '../../api/client'
   import Button from '../../lib/ui/Button.svelte'
   import { PROVIDER_CATALOG, isChatProvider } from '../../lib/providers'

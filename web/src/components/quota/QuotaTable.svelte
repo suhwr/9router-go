@@ -4,8 +4,6 @@
     formatResetTime,
     formatResetTimeDisplay,
     getRemainingPercentage,
-    getStatusColor,
-    getStatusEmoji,
     type NormalizedQuota,
   } from './types'
 
@@ -20,7 +18,6 @@
 
   let {
     quotas = [],
-    compact = false,
     layoutMode = 'circle',
     sortMode = 'default',
     showSortLabel = false,
@@ -124,11 +121,6 @@
       iconColor: 'text-rose-500',
     }
   }
-
-  const cellPad = $derived(compact ? 'py-1 px-1.5' : 'py-2 px-3')
-  const nameText = $derived(compact ? 'text-[11px]' : 'text-sm')
-  const resetPrimary = $derived(compact ? 'text-[11px]' : 'text-sm')
-  const resetSecondary = $derived(compact ? 'text-[10px] leading-tight' : 'text-xs')
 
   function fmtNum(n?: number): string {
     return (n || 0).toLocaleString()

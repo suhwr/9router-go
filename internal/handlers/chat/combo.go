@@ -2,6 +2,8 @@ package chat
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
@@ -28,10 +30,52 @@ func isRetryableComboError(ue *upstreamError) bool {
 	if ue == nil {
 		return false
 	}
-	// In combo fallback, allow trying the next model on upstream rejections
-	// (404 model not found, 400 format/capability mismatch, 422 unprocessable entity, 429 rate limit, 5xx server errors)
-	// so the user gets an answer from subsequent providers instead of an instant fail.
+	if ue.StatusCode >= 400 && ue.StatusCode < 500 &&
+		ue.StatusCode != http.StatusTooManyRequests &&
+		!providers.FreePiIsConcurrentSessionCode(ue.Body) {
+		return false
+	}
 	return true
+}
+
+// isRequestScopedComboError reports whether the failure is about the request
+// rather than about the account. Advancing to the next member is still worth
+// trying — another provider may accept what this one rejected — but when every
+// member refuses, the first such refusal is the only failure that tells the
+// client what to change, so it is the one to return.
+//
+// The carve-outs are the statuses whose verdict is about the credential or the
+// quota, not the request: 401/402/403 and 429 are in
+// providers.RetryableStatusCodes, so the remaining connections of that account
+// must still be tried, and a later member's 5xx must stay the answer when none
+// of them can serve. Re-sending a true request-scoped 4xx to those connections
+// cannot help: the request is what was rejected.
+func isRequestScopedComboError(ue *upstreamError) bool {
+	if ue == nil || ue.StatusCode < 400 || ue.StatusCode >= 500 {
+		return false
+	}
+	// free-pi's `concurrent_session` is a 409 whose verdict is about the
+	// ACCOUNT'S capacity, not about the request: the account already holds its
+	// maximum number of live sessions, so another account can serve this exact
+	// request unchanged. Treating it as request-scoped ended the pass and
+	// returned the conflict to the client, which is why a second free-pi account
+	// never picked up a mid-conversation switch. Keyed on the envelope `code`
+	// rather than the status: 409 is a generic conflict and only this provider's
+	// session code means "try another account".
+	if ue.StatusCode == http.StatusConflict && providers.FreePiIsConcurrentSessionCode(ue.Body) {
+		return false
+	}
+	return !providers.RetryableStatusCodes[ue.StatusCode]
+}
+
+// noteRequestScoped records the pass's first request-scoped refusal when ue is
+// one and none was recorded yet. The first wins: later members are a different
+// provider's opinion about the same request, and a 5xx from one of them says
+// nothing a client could act on.
+func noteRequestScoped(slot **upstreamError, ue *upstreamError) {
+	if *slot == nil && isRequestScopedComboError(ue) {
+		*slot = ue
+	}
 }
 
 func (h *ChatHandler) comboFallbackCombos(comboName string) []string {
@@ -723,6 +767,53 @@ func (h *ChatHandler) applyComboStrategy(strategy string, models []string, combo
 }
 
 func (h *ChatHandler) applyComboStrategyWithSeats(strategy string, models []string, comboName string, stickyLimit int, newTurn bool, comboOwnModels []string, explicitWeights ...map[string]int) []string {
+	return h.applyComboStrategyForConversation(strategy, models, comboName, stickyLimit, newTurn, "", comboOwnModels, explicitWeights...)
+}
+
+// conversationFingerprint identifies a conversation across its turns.
+//
+// The FIRST user message is the anchor: it is written once when the conversation
+// starts and never changes as the history grows, whereas hashing the whole
+// message list would produce a new key on every turn. Providers that bind a
+// conversation to the account that opened it refuse a later turn arriving from a
+// different account, so the rotation state has to be keyed by something stable
+// for the conversation's life.
+//
+// Returns "" when the body carries no user message, which leaves the caller on
+// the per-combo key rather than inventing an identity.
+func conversationFingerprint(body []byte) string {
+	if len(body) == 0 {
+		return ""
+	}
+	var req struct {
+		Messages []struct {
+			Role    string         `json:"role"`
+			Content jsontext.Value `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return ""
+	}
+	for _, m := range req.Messages {
+		if m.Role != "user" || len(m.Content) == 0 {
+			continue
+		}
+		sum := sha256.Sum256(m.Content)
+		return hex.EncodeToString(sum[:16])
+	}
+	return ""
+}
+
+// applyComboStrategyForConversation is applyComboStrategyWithSeats with the
+// rotation state scoped to one conversation.
+//
+// convKey "" keeps the per-combo behaviour the callers had before; a non-empty
+// key gives each conversation its own rotation cursor, so a conversation stays
+// on the seat that opened it while round-robin still spreads NEW conversations
+// across seats. Without that, sticky=1 advances on every request and turn 2 of a
+// conversation lands on a different account — which a provider that binds
+// conversations to accounts rejects outright.
+func (h *ChatHandler) applyComboStrategyForConversation(strategy string, models []string, comboName string, stickyLimit int, newTurn bool, convKey string, comboOwnModels []string, explicitWeights ...map[string]int) []string {
 	if len(models) <= 1 {
 		return models
 	}
@@ -747,10 +838,25 @@ func (h *ChatHandler) applyComboStrategyWithSeats(strategy string, models []stri
 		if key == "" {
 			key = "__default__"
 		}
+		if convKey != "" {
+			key += "\x00" + convKey
+		}
 		state, exists := h.stickyState[key]
 		if !exists {
+			h.pruneComboStickyLocked()
 			state = &comboStickyState{Index: 0, ConsecutiveUseCount: 0}
 			h.stickyState[key] = state
+		}
+		state.LastUsed = time.Now()
+
+		// A conversation-bound provider refuses a later turn arriving from a
+		// different account, so the conversation's seat is PINNED rather than
+		// counted: every request of this conversation reuses the seat that
+		// opened it, and round-robin still spreads new conversations across
+		// seats. Without this, sticky=1 advances on the next request and turn 2
+		// lands on another account — which is exactly what upstream refuses.
+		if convKey != "" && comboBindsConversations(models) {
+			newTurn = false
 		}
 
 		resolvedWeights := h.resolveComboWeights(comboName, explicitWeights...)
@@ -769,21 +875,54 @@ func (h *ChatHandler) applyComboStrategyWithSeats(strategy string, models []stri
 		// The model owning this turn. A new turn starts from the rotation
 		// pointer; a mid-turn request reuses the model serving the turn even
 		// after the pointer has advanced for the next turn.
-		servingIndex := state.Index % len(models)
-		if newTurn {
-			// Advance the rotation pointer at the turn boundary.
-			state.ConsecutiveUseCount++
-			if state.ConsecutiveUseCount >= stickyLimit {
-				state.Index = (servingIndex + 1) % len(models)
-				state.ConsecutiveUseCount = 0
-			}
-			state.ServingIndex = servingIndex
-		} else {
-			servingIndex = state.ServingIndex
+		//
+		// The pointer lives in the combo's initial configured target space, not
+		// in the list this turn can serve: a seat that capability or affinity
+		// filtering dropped still occupies its rotation slot, so filtering a
+		// seat out for one turn no longer skips it for good.
+		if len(state.Space) == 0 {
+			state.Space = slices.Clone(comboOwnModels)
 		}
+		if len(state.Space) == 0 {
+			state.Space = slices.Clone(models)
+		}
+		// Advance the pointer at the turn boundary, then read it: `Index` is
+		// always the seat the next turn starts from.
+		if !newTurn && slices.Equal(state.Models, models) && state.ServingIndex < len(models) {
+			rotated := make([]string, len(models))
+			for i := range models {
+				rotated[i] = models[(state.ServingIndex+i)%len(models)]
+			}
+			return rotated
+		}
+		state.Models = slices.Clone(models)
+
+		// Sticky serves the scheduled seat for stickyLimit turns, then
+		// advances. True round-robin (stickyLimit<=1) advances every turn.
+		if newTurn {
+			state.ConsecutiveUseCount++
+			if state.ConsecutiveUseCount > stickyLimit {
+				state.Index = (state.Index + 1) % len(state.Space)
+				state.ConsecutiveUseCount = 1
+			}
+		}
+		scheduled := state.Index % len(state.Space)
+
+		// Map the scheduled seat onto this turn's list: the seat itself, or the
+		// first seat after it when a filter dropped it.
+		servingIndex := slices.Index(models, state.Space[scheduled])
+		if servingIndex < 0 {
+			for at := scheduled + 1; servingIndex < 0 && at < scheduled+len(state.Space); at++ {
+				servingIndex = slices.Index(models, state.Space[at%len(state.Space)])
+			}
+		}
+		if servingIndex < 0 {
+			servingIndex = 0
+		}
+		state.ServingIndex = servingIndex
 
 		rotated := make([]string, len(models))
-		for i := 0; i < len(models); i++ {
+		for i := range models {
 			rotated[i] = models[(servingIndex+i)%len(models)]
 		}
 
@@ -976,6 +1115,10 @@ func (h *ChatHandler) handleComboFallback(ctx context.Context, w http.ResponseWr
 
 func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *committedResponseWriter, body []byte, comboModels []string, strategy string, isStream bool, translateResponse bool, comboName string, stickyLimit int, visited map[string]bool, isRoot bool, adapterModels ...string) {
 	var lastErr *upstreamError
+	// firstRequestScoped is the first member failure that names the request
+	// rather than the account. When every member refuses, that refusal is the
+	// one the client can act on (#5057).
+	var firstRequestScoped *upstreamError
 	// noReplay ends the turn after a custom JSON business attempt, whose
 	// operation must never be repeated against another connection or model.
 	var noReplay bool
@@ -992,49 +1135,54 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 
 	var settings, _ = h.Repo.GetSettings()
 
-	// 1. Apply combo rotation strategy first. The smart strategy orders the
-	// models itself (System One evaluation + session stickiness) and carries
-	// its routing state on the context for the failure loop below.
-	//
-	// RespectStoredOrder skips the rotation and walks the stored list as-is,
-	// so the order the operator arranged in the editor is the fallback chain.
-	// The smart, tokenmaxxing, and cascade strategies are exempt: they compute
-	// dynamic ranking (by task suitability, quota allowance, and unit price
-	// respectively), so honoring stored order would defeat the evaluation they
-	// exist to perform.
 	var models []string
-	if strategy == "smart" {
-		ctx, models = h.applySmartRouting(ctx, body, comboModels, comboName)
-	} else if strategy == "tokenmaxxing" {
-		models = h.applyTokenmaxxingRouting(ctx, comboModels)
-	} else if strategy == "cascade" {
-		models = OrderModelsByCascade(comboModels)
-	} else if h.comboRespectsStoredOrder(comboName) {
-		models = slices.Clone(comboModels)
+	comboModels, adapterModels = h.filterAvailableComboModels(ctx, comboModels, adapterModels)
+	if len(comboModels) == 0 {
+		lastErr = allComboModelsUnavailableError()
 	} else {
-		var comboOwn []string
-		if len(adapterModels) > 0 && len(comboModels) >= len(adapterModels) {
-			comboOwn = comboModels[len(adapterModels):]
+		// 1. Apply combo rotation strategy first. The smart strategy orders the
+		// models itself (System One evaluation + session stickiness) and carries
+		// its routing state on the context for the failure loop below.
+		//
+		// RespectStoredOrder skips the rotation and walks the stored list as-is,
+		// so the order the operator arranged in the editor is the fallback chain.
+		// The smart, tokenmaxxing, and cascade strategies are exempt: they compute
+		// dynamic ranking (by task suitability, quota allowance, and unit price
+		// respectively), so honoring stored order would defeat the evaluation they
+		// exist to perform.
+		if strategy == "smart" {
+			ctx, models = h.applySmartRouting(ctx, body, comboModels, comboName)
+		} else if strategy == "tokenmaxxing" {
+			models = h.applyTokenmaxxingRouting(ctx, comboModels)
+		} else if strategy == "cascade" {
+			models = OrderModelsByCascade(comboModels)
+		} else if h.comboRespectsStoredOrder(comboName) {
+			models = slices.Clone(comboModels)
+		} else {
+			var comboOwn []string
+			if len(adapterModels) > 0 && len(comboModels) >= len(adapterModels) {
+				comboOwn = comboModels[len(adapterModels):]
+			}
+			models = h.applyComboStrategyForConversation(strategy, comboModels, comboName, stickyLimit, detectNewTurn(body), conversationFingerprint(body), comboOwn)
 		}
-		models = h.applyComboStrategyWithSeats(strategy, comboModels, comboName, stickyLimit, detectNewTurn(body), comboOwn)
-	}
 
-	// 2. Auto-capability-switch: float models that satisfy the request's required capabilities to the front.
-	// This ensures that if the rotated model lacks required capabilities (e.g., vision), a capable model overrides it.
-	if required := DetectRequiredCapabilities(body); len(required) > 0 {
-		reordered := ReorderByCapabilities(models, required)
-		if len(reordered) > 0 && len(models) > 0 && reordered[0] != models[0] {
-			log.Info("combo", "auto-switch", "caps", keysString(required), "model", reordered[0])
+		// 2. Auto-capability-switch: float models that satisfy the request's required capabilities to the front.
+		// This ensures that if the rotated model lacks required capabilities (e.g., vision), a capable model overrides it.
+		if required := DetectRequiredCapabilities(body); len(required) > 0 && len(models) > 0 {
+			reordered := ReorderByCapabilities(models, required)
+			if len(reordered) > 0 && reordered[0] != models[0] {
+				log.Info("combo", "auto-switch", "caps", keysString(required), "model", reordered[0])
+			}
+			models = reordered
 		}
-		models = reordered
+		// A model that recently timed out sits out its grace period.
+		models = h.withoutBenchedModels(comboName, models, timeoutGrace)
 	}
-	// A model that recently timed out sits out its grace period.
-	models = h.withoutBenchedModels(comboName, models, timeoutGrace)
 
 	// If every model fails, retry the whole pass once after a bounded
 	// Retry-After wait so a transient provider blip doesn't surface as a hard
 	// 429 to the client.
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < 2 && len(models) > 0; attempt++ {
 		if attempt > 0 {
 			wait := retry.wait()
 			if wait == 0 {
@@ -1048,6 +1196,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 			// Fresh pass: re-allow connections locked by the previous attempt
 			// (their cooldown has elapsed) and clear the error state.
 			lastErr = nil
+			firstRequestScoped = nil
 			retry.reset()
 			excludeIDs = nil
 		}
@@ -1105,8 +1254,22 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 			// left it selectable, so without this the next connection attempt
 			// picked the same account and resent the same request.
 			var tried []string
+			// memberCap bounds the failed accounts this entry may spend before
+			// the combo moves on; 0 keeps the exhaustive ten-connection walk.
+			memberCap := db.ComboMemberAttemptCapFor(settings, modelInfo.Provider)
 			// Try up to 10 connections for this model entry
 			for connAttempt := 0; connAttempt < 10; connAttempt++ {
+				// The cap counts failed accounts, not iterations: a connection
+				// skipped as locked or unavailable costs no attempt, so only
+				// `tried` is compared against it. Breaking here leaves the
+				// entry to the next combo member, which is the whole point of
+				// the setting.
+				if memberCap > 0 && len(tried) >= memberCap {
+					log.Warn("combo", "member attempt cap reached, next member",
+						"provider", modelInfo.Provider, "model", modelInfo.Model,
+						"failed", len(tried), "cap", memberCap)
+					break
+				}
 				var connID string
 				var picked *ProviderConnection
 				var connData *ConnectionData
@@ -1115,6 +1278,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 					isKnownNoAuth = true
 					connData = &ConnectionData{
 						APIKey:      cfg.DefaultAPIKey,
+						Provider:    modelInfo.Provider,
 						ProxyPoolID: h.ResolveProviderProxyPoolID(modelInfo.Provider),
 					}
 				} else {
@@ -1206,14 +1370,18 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 					upstreamJSON = clampMimoFreeReasoning(upstreamJSON, modelInfo.Model)
 					fwdErr = h.MimoFreeChat(fwdCtx, targetWriter, upstreamJSON, isStream, comboMetrics)
 				} else {
-					fwdErr = h.tryForwardWithConnection(forwardRequestParams{
+					comboParams := forwardRequestParams{
 						Ctx: fwdCtx, W: targetWriter, Provider: modelInfo.Provider, Model: modelInfo.Model,
 						RequestedModel: comboName, ComboName: comboName, Attempts: attemptCount(ctx),
 						ConnectionID: connID, ConnName: connObjName(picked), ConnEmail: connObjEmail(picked),
 						ConnData: connData, Body: upstreamJSON,
 						IsStream: isStream, TranslateResponse: translateResponse,
 						Endpoint: forwardEndpoint(ctx, "/v1/chat/completions"),
-					})
+					}
+					fwdErr = h.tryForwardWithConnection(comboParams)
+					if fwdErr != nil && (timeoutGate == nil || !timeoutGate.timedOut()) {
+						fwdErr = h.walkPoolOnFreeTierRefusalFor(comboParams, connID, connObjName(picked), connObjEmail(picked), fwdErr)
+					}
 				}
 				if timeoutGate != nil && timeoutGate.timedOut() && ctx.Err() == nil {
 					fwdErr = context.DeadlineExceeded
@@ -1271,6 +1439,15 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 						break
 					}
 					if ctx.Err() != nil {
+						// The gateway's own bound expiring is a 504, not a 499:
+						// the client is still there and needs to know the cut
+						// was policy, not a hangup.
+						if isRequestDeadline(ctx) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+							// Local: the account was never exercised, so the 504
+							// must not cool it (see the same branch in fallback.go).
+							lastErr = &upstreamError{StatusCode: http.StatusGatewayTimeout, Body: requestDeadlineBody(), Local: true}
+							break
+						}
 						lastErr = &upstreamError{StatusCode: StatusClientClosedRequest, Body: []byte(clientClosedBody)}
 						break
 					}
@@ -1359,6 +1536,19 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 						if providers.IsModelFitError(ue.StatusCode, ue.Body) {
 							log.Info("combo", "model too small for request, next member",
 								"provider", modelInfo.Provider, "model", modelInfo.Model)
+							retry.note(ue)
+							lastErr = ue
+							break
+						}
+						// A 4xx outside 429 rejects the request itself, so the
+						// account's other connections answer the same way:
+						// advance to the next combo member instead of re-sending
+						// here, and keep the first such refusal as the terminal
+						// error — it is the only one that names what to change.
+						if isRequestScopedComboError(ue) {
+							noteRequestScoped(&firstRequestScoped, ue)
+							log.Info("combo", "request-scoped rejection, next member",
+								"status", ue.StatusCode, "provider", modelInfo.Provider, "model", modelInfo.Model)
 							retry.note(ue)
 							lastErr = ue
 							break
@@ -1494,12 +1684,21 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 	if cw.IsCommitted() {
 		return
 	}
-	if lastErr != nil {
+	// The pass is over with nothing committed. The terminal error is the first
+	// member that rejected the request itself — a 400/404/422 — and not the
+	// last failure: a later member failing with a 5xx says nothing the client
+	// can act on, while the 4xx names the parameter or the model to change
+	// (#5057).
+	terminal := firstRequestScoped
+	if terminal == nil {
+		terminal = lastErr
+	}
+	if terminal != nil {
 		if cw.IsCommitted() {
-			log.Error("combo", "upstream error after headers committed", "error", lastErr)
+			log.Error("combo", "upstream error after headers committed", "error", terminal)
 			return
 		}
-		retry.writeError(cw, lastErr)
+		retry.writeError(cw, terminal)
 		return
 	}
 	if cw.IsCommitted() {
@@ -1542,6 +1741,10 @@ func (h *ChatHandler) handleMessagesComboFallback(ctx context.Context, w http.Re
 
 func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context, cw *committedResponseWriter, translatedReq map[string]any, comboModels []string, strategy string, isStream bool, comboName string, stickyLimit int, visited map[string]bool, isRoot bool, adapterModels ...string) {
 	var lastErr *upstreamError
+	// firstRequestScoped is the first member failure that names the request
+	// rather than the account. When every member refuses, that refusal is the
+	// one the client can act on (#5057).
+	var firstRequestScoped *upstreamError
 	// noReplay ends the turn after a custom JSON business attempt, whose
 	// operation must never be repeated against another connection or model.
 	var noReplay bool
@@ -1552,6 +1755,9 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 	var retry passRetry
 	responseTimeout, timeoutGrace := h.comboTimeoutPolicy(comboName)
 	modelTimedOut := false
+	// Read once per request, like the chat loop: the member attempt cap is
+	// resolved per provider inside the entry loop.
+	settings, _ := h.Repo.GetSettings()
 
 	// Auto-capability-switch: convert body to JSON for detection
 	bodyJSON, _ := json.Marshal(translatedReq)
@@ -1559,33 +1765,38 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 	// combo models must not re-select them (same account = same 429 quota).
 	var excludeIDs []string
 	var models []string
-	// smart, tokenmaxxing, and cascade compute dynamic rankings and override stored order.
-	if strategy == "smart" {
-		ctx, models = h.applySmartRouting(ctx, bodyJSON, comboModels, comboName)
-	} else if strategy == "tokenmaxxing" {
-		models = h.applyTokenmaxxingRouting(ctx, comboModels)
-	} else if strategy == "cascade" {
-		models = OrderModelsByCascade(comboModels)
-	} else if h.comboRespectsStoredOrder(comboName) {
-		models = slices.Clone(comboModels)
+	comboModels, adapterModels = h.filterAvailableComboModels(ctx, comboModels, adapterModels)
+	if len(comboModels) == 0 {
+		lastErr = allComboModelsUnavailableError()
 	} else {
-		var comboOwn []string
-		if len(adapterModels) > 0 && len(comboModels) >= len(adapterModels) {
-			comboOwn = comboModels[len(adapterModels):]
+		// smart, tokenmaxxing, and cascade compute dynamic rankings and override stored order.
+		if strategy == "smart" {
+			ctx, models = h.applySmartRouting(ctx, bodyJSON, comboModels, comboName)
+		} else if strategy == "tokenmaxxing" {
+			models = h.applyTokenmaxxingRouting(ctx, comboModels)
+		} else if strategy == "cascade" {
+			models = OrderModelsByCascade(comboModels)
+		} else if h.comboRespectsStoredOrder(comboName) {
+			models = slices.Clone(comboModels)
+		} else {
+			var comboOwn []string
+			if len(adapterModels) > 0 && len(comboModels) >= len(adapterModels) {
+				comboOwn = comboModels[len(adapterModels):]
+			}
+			models = h.applyComboStrategyForConversation(strategy, comboModels, comboName, stickyLimit, detectNewTurn(bodyJSON), conversationFingerprint(bodyJSON), comboOwn)
 		}
-		models = h.applyComboStrategyWithSeats(strategy, comboModels, comboName, stickyLimit, detectNewTurn(bodyJSON), comboOwn)
+		if required := DetectRequiredCapabilities(bodyJSON); len(required) > 0 && len(models) > 0 {
+			reordered := ReorderByCapabilities(models, required)
+			models = reordered
+		}
+		// A model that recently timed out sits out its grace period.
+		models = h.withoutBenchedModels(comboName, models, timeoutGrace)
 	}
-	if required := DetectRequiredCapabilities(bodyJSON); len(required) > 0 {
-		reordered := ReorderByCapabilities(models, required)
-		models = reordered
-	}
-	// A model that recently timed out sits out its grace period.
-	models = h.withoutBenchedModels(comboName, models, timeoutGrace)
 
 	// If every model fails, retry the whole pass once after a bounded
 	// Retry-After wait so a transient provider blip doesn't surface as a hard
 	// 429 to the client.
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < 2 && len(models) > 0; attempt++ {
 		if attempt > 0 {
 			wait := retry.wait()
 			if wait == 0 {
@@ -1599,6 +1810,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 			// Fresh pass: re-allow connections locked by the previous attempt
 			// (their cooldown has elapsed) and clear the error state.
 			lastErr = nil
+			firstRequestScoped = nil
 			retry.reset()
 			excludeIDs = nil
 		}
@@ -1637,8 +1849,19 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 			// See the chat loop: never resend this entry to a connection it
 			// already tried.
 			var tried []string
+			// See the chat loop: the same cap, resolved from the same settings
+			// row, so a business request and a chat request agree on how long a
+			// member may grind its pool.
+			memberCap := db.ComboMemberAttemptCapFor(settings, modelInfo.Provider)
 			// Try up to 10 connections for this model entry
 			for connAttempt := 0; connAttempt < 10; connAttempt++ {
+				// See the chat loop: only failed accounts count toward the cap.
+				if memberCap > 0 && len(tried) >= memberCap {
+					log.Warn("combo", "member attempt cap reached, next member",
+						"provider", modelInfo.Provider, "model", modelInfo.Model,
+						"failed", len(tried), "cap", memberCap)
+					break
+				}
 				var connID string
 				var picked *ProviderConnection
 				var connData *ConnectionData
@@ -1647,6 +1870,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 					isKnownNoAuth = true
 					connData = &ConnectionData{
 						APIKey:      cfg.DefaultAPIKey,
+						Provider:    modelInfo.Provider,
 						ProxyPoolID: h.ResolveProviderProxyPoolID(modelInfo.Provider),
 					}
 				} else {
@@ -1731,14 +1955,18 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 					"provider", modelInfo.Provider,
 					"conn", connObjName(picked),
 				)
-				fwdErr := h.tryForwardWithConnection(forwardRequestParams{
+				msgComboParams := forwardRequestParams{
 					Ctx: fwdCtx, W: targetWriter, Provider: modelInfo.Provider, Model: modelInfo.Model,
 					RequestedModel: comboName, ComboName: comboName, Attempts: attemptCount(ctx),
 					ConnectionID: connID, ConnName: connObjName(picked), ConnEmail: connObjEmail(picked),
 					ConnData: connData, Body: upstreamJSON,
 					IsStream: isStream, TranslateResponse: translateResp,
 					Endpoint: forwardEndpoint(ctx, "/v1/messages"),
-				})
+				}
+				fwdErr := h.tryForwardWithConnection(msgComboParams)
+				if fwdErr != nil && (timeoutGate == nil || !timeoutGate.timedOut()) {
+					fwdErr = h.walkPoolOnFreeTierRefusalFor(msgComboParams, connID, connObjName(picked), connObjEmail(picked), fwdErr)
+				}
 				if timeoutGate != nil && timeoutGate.timedOut() && ctx.Err() == nil {
 					fwdErr = context.DeadlineExceeded
 				}
@@ -1795,6 +2023,15 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 						break
 					}
 					if ctx.Err() != nil {
+						// The gateway's own bound expiring is a 504, not a 499:
+						// the client is still there and needs to know the cut
+						// was policy, not a hangup.
+						if isRequestDeadline(ctx) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+							// Local: the account was never exercised, so the 504
+							// must not cool it (see the same branch in fallback.go).
+							lastErr = &upstreamError{StatusCode: http.StatusGatewayTimeout, Body: requestDeadlineBody(), Local: true}
+							break
+						}
 						lastErr = &upstreamError{StatusCode: StatusClientClosedRequest, Body: []byte(clientClosedBody)}
 						break
 					}
@@ -1874,6 +2111,20 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 						if providers.IsModelFitError(ue.StatusCode, ue.Body) {
 							log.Info("combo", "model too small for request, next member",
 								"provider", modelInfo.Provider, "model", modelInfo.Model)
+							retry.note(ue)
+							lastErr = ue
+							break
+						}
+						// Same contract as the chat loop: a 4xx outside 429
+						// rejects the request itself, so the account's other
+						// connections answer the same way. Advance to the next
+						// combo member and keep the first such refusal as the
+						// terminal error — it is the only one that names what
+						// to change (#5057).
+						if isRequestScopedComboError(ue) {
+							noteRequestScoped(&firstRequestScoped, ue)
+							log.Info("combo", "request-scoped rejection, next member",
+								"status", ue.StatusCode, "provider", modelInfo.Provider, "model", modelInfo.Model)
 							retry.note(ue)
 							lastErr = ue
 							break
@@ -2007,12 +2258,19 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 	if cw.IsCommitted() {
 		return
 	}
-	if lastErr != nil {
+	// Same terminal rule as the chat loop: the first member that rejected the
+	// request itself outranks a later member's 5xx, which names nothing the
+	// client can fix (#5057).
+	terminal := firstRequestScoped
+	if terminal == nil {
+		terminal = lastErr
+	}
+	if terminal != nil {
 		if cw.IsCommitted() {
-			log.Error("combo", "upstream error after headers committed", "error", lastErr)
+			log.Error("combo", "upstream error after headers committed", "error", terminal)
 			return
 		}
-		retry.writeError(cw, lastErr)
+		retry.writeError(cw, terminal)
 		return
 	}
 	if cw.IsCommitted() {
@@ -2041,6 +2299,17 @@ func entryExcludes(excludeIDs, tried []string) []string {
 // combo models on the same account, and Google rate-limited it forever. The
 // connection is also appended to excludeIDs so the remaining combo models in
 // this request skip it instead of re-hitting the same quota bucket.
+// isLocalQueueRefusal reports a refusal our own admission control produced. It
+// says nothing about the account or the model, so cooling either on it parks a
+// healthy connection because our queue was busy.
+//
+// The verdict comes from UpstreamError.Local, which only admitAntigravity sets.
+// Reading it out of the body would let an upstream that echoes a queue_full
+// payload dodge its own cooldown.
+func isLocalQueueRefusal(ue *upstreamError) bool {
+	return ue != nil && ue.Local
+}
+
 func (h *ChatHandler) comboLockRetryable(ctx context.Context, excludeIDs *[]string, connID, provider, model string, ue *upstreamError) {
 	if handlerutil.IsProbeContext(ctx) {
 		*excludeIDs = append(*excludeIDs, connID)
@@ -2060,8 +2329,16 @@ func (h *ChatHandler) comboLockRetryable(ctx context.Context, excludeIDs *[]stri
 			"provider", provider, "model", model, "conn", connID, "status", ue.StatusCode)
 		return
 	}
-	currentLevel := h.Repo.GetConnectionBackoffLevel(connID)
-	cls := providers.ClassifyErrorForProvider(ue.StatusCode, extractErrorText(ue.Body), currentLevel, provider)
+	// Our own queue was full: exclude the connection for this pass and try the
+	// next entry, but leave its cooldown and backoff alone.
+	if isLocalQueueRefusal(ue) {
+		*excludeIDs = append(*excludeIDs, connID)
+		log.Warn("combo", "local queue full, not locking the account",
+			"provider", provider, "model", model, "conn", connID)
+		return
+	}
+	currentLevel := h.Repo.GetConnectionBackoffLevel(ctx, connID)
+	cls := providers.ClassifyErrorForProvider(ue.StatusCode, extractErrorText(ue.Body), currentLevel, provider, ue.Body)
 	// Upstream parity (checkFallbackError): request-scoped 4xx (400/404/405/
 	// 409/422/...) must not lock the account — the bug is in the request,
 	// not the credential. Only lock when ShouldFallback is set.
@@ -2070,23 +2347,24 @@ func (h *ChatHandler) comboLockRetryable(ctx context.Context, excludeIDs *[]stri
 	}
 	cooldownSec := retryableCooldownSec(ue.StatusCode, time.Duration(cls.CooldownMs)*time.Millisecond, ue, provider)
 	lockKey := canonicalLockModel(provider, model)
-	if err := h.Repo.LockConnectionModel(connID, lockKey, cooldownSec, cls.NewBackoffLevel); err != nil {
+	if err := h.Repo.LockConnectionModel(ctx, connID, lockKey, cooldownSec, cls.NewBackoffLevel); err != nil {
 		log.Warn("combo", "lock failed", "conn", connID, "provider", provider, "model", lockKey, "error", err)
 	}
 	if lockKey != model {
-		_ = h.Repo.LockConnectionModel(connID, model, cooldownSec, cls.NewBackoffLevel)
+		_ = h.Repo.LockConnectionModel(ctx, connID, model, cooldownSec, cls.NewBackoffLevel)
 	}
 	// Account-scoped cooldown alongside the per-model locks, so the selector
 	// can skip this account before spending a request (upstream applyErrorState).
-	// Only lock if error is account-scoped, not model-scoped (e.g. 401 auth issues),
-	// so unrelated models stay available.
-	if isModelScopedError(ue.StatusCode, extractErrorText(ue.Body), model, ue.Body) {
-		if recErr := h.Repo.RecordConnectionScopedError(connID, model, "chat", ue.StatusCode, extractErrorText(ue.Body), cls.NewBackoffLevel); recErr != nil {
+	// Only lock if error is account-scoped, not model-scoped (e.g. 401 auth
+	// issues, or a rule that declared itself model-scoped such as an NVIDIA
+	// NIM degraded cluster), so unrelated models stay available.
+	if cls.ModelScoped || isModelScopedError(ue.StatusCode, extractErrorText(ue.Body), model, ue.Body) {
+		if recErr := h.Repo.RecordConnectionScopedError(ctx, connID, model, "chat", ue.StatusCode, extractErrorText(ue.Body), cls.NewBackoffLevel); recErr != nil {
 			log.Warn("combo", "record connection error failed", "conn", connID, "error", recErr)
 		}
 	} else {
 		until := time.Now().UTC().Add(time.Duration(cooldownSec) * time.Second)
-		if err := h.Repo.LockConnectionRateLimit(connID, until, cls.NewBackoffLevel, ue.StatusCode, extractErrorText(ue.Body)); err != nil {
+		if err := h.Repo.LockConnectionRateLimit(ctx, connID, until, cls.NewBackoffLevel, ue.StatusCode, extractErrorText(ue.Body)); err != nil {
 			log.Warn("combo", "rate limit lock failed", "conn", connID, "error", err)
 		}
 	}
@@ -2122,6 +2400,17 @@ var fusionDefaults = FusionTuning{
 // Matches JS handleFusionChat in combo.js.
 func (h *ChatHandler) handleFusion(ctx context.Context, w http.ResponseWriter, body []byte, comboModels []string, strategy string, isStream bool, translateResponse bool, comboName string, stickyLimit int, customJudgeModel string) {
 	cw := newCommittedResponseWriter(w)
+	if h.Repo != nil {
+		avail := h.loadComboAvailability(ctx)
+		comboModels, _ = avail.filterModels(comboModels)
+		if len(comboModels) == 0 {
+			handlerutil.WriteJSONError(cw, http.StatusServiceUnavailable, "all fusion combo models are currently disabled or unavailable")
+			return
+		}
+		if customJudgeModel != "" && !avail.isEntryAvailable(customJudgeModel) {
+			customJudgeModel = ""
+		}
+	}
 	panel := h.ApplyComboStrategy(strategy, comboModels, comboName, stickyLimit)
 	if len(panel) == 0 {
 		handlerutil.WriteJSONError(cw, http.StatusBadRequest, "fusion combo has no models")
@@ -2228,5 +2517,76 @@ func (h *ChatHandler) ResetComboState(comboName string) {
 		delete(h.stickyState, comboName)
 	} else {
 		h.stickyState = make(map[string]*comboStickyState)
+	}
+}
+
+// comboBindsConversations reports whether any seat of a combo is served by a
+// provider that ties a conversation to the account that opened it.
+//
+// Registry-driven on purpose (AGENTS.md §3.B/§3.C): the capability is declared on
+// the provider, never matched by a string comparison against a provider id here.
+func comboBindsConversations(seats []string) bool {
+	for _, seat := range seats {
+		prefix, _, ok := strings.Cut(seat, "/")
+		if !ok {
+			continue
+		}
+		if providers.BindsConversations(providers.ResolveAlias(prefix)) {
+			return true
+		}
+	}
+	return false
+}
+
+// comboStickyMaxConversations bounds the conversation-keyed rotation state. The
+// key is derived from a client-supplied conversation, so the map would otherwise
+// grow without limit (AGENTS.md §4.G). Sits above smartMaxStickySessions because
+// every conversation of every combo lands here, not one entry per session.
+const comboStickyMaxConversations = 8192
+
+// comboStickyConversationTTL drops a conversation's cursor once it goes idle.
+// Long enough that a conversation paused over lunch keeps its account; short
+// enough that abandoned conversations do not hold the map open.
+const comboStickyConversationTTL = 6 * time.Hour
+
+// pruneComboStickyLocked evicts idle conversation state. The caller holds
+// stickyMu.
+//
+// A conversation's cursor is only needed while the conversation is live: once it
+// has gone quiet, a returning client starting a fresh turn can safely be placed
+// on any seat. Deleting the oldest quarter when still at the cap keeps the cost
+// amortised instead of pruning on every request.
+func (h *ChatHandler) pruneComboStickyLocked() {
+	if len(h.stickyState) < comboStickyMaxConversations {
+		return
+	}
+	now := time.Now()
+	for k, v := range h.stickyState {
+		if !v.LastUsed.IsZero() && now.Sub(v.LastUsed) > comboStickyConversationTTL {
+			delete(h.stickyState, k)
+		}
+	}
+	if len(h.stickyState) < comboStickyMaxConversations {
+		return
+	}
+	type aged struct {
+		key string
+		at  time.Time
+	}
+	entries := make([]aged, 0, len(h.stickyState))
+	for k, v := range h.stickyState {
+		entries = append(entries, aged{k, v.LastUsed})
+	}
+	drop := len(entries) / 4
+	for drop > 0 && len(entries) > 0 {
+		oldest := 0
+		for i := range entries {
+			if entries[i].at.Before(entries[oldest].at) {
+				oldest = i
+			}
+		}
+		delete(h.stickyState, entries[oldest].key)
+		entries = append(entries[:oldest], entries[oldest+1:]...)
+		drop--
 	}
 }
