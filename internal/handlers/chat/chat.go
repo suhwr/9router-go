@@ -129,6 +129,13 @@ func (h *ChatHandler) HandleChatCompletions(w http.ResponseWriter, r *http.Reque
 		ctx = jsonfence.With(ctx)
 	}
 
+	// Server-side built-in web tools (web_search & web_fetch). When active,
+	// bypass semantic/exact prompt caches so real-time queries stay fresh.
+	if h.shouldActivateWebTools(r, body, modelName) {
+		h.handleChatWithWebTools(ctx, w, r, body, reqBody.Model, modelName, reqBody.Stream)
+		return
+	}
+
 	// Check prompt/response cache for non-streaming requests before model
 	// resolution: a hit answers the turn without touching a provider, so it
 	// must not depend on the model resolving. resolveModel below is what turns
@@ -194,6 +201,10 @@ func (h *ChatHandler) HandleChatCompletions(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
+	h.dispatchChatBody(ctx, w, r, body, reqBody.Model, modelName, reqBody.Stream)
+}
+
+func (h *ChatHandler) dispatchChatBody(ctx context.Context, w http.ResponseWriter, r *http.Request, body []byte, requestedModel, modelName string, isStream bool) {
 	modelInfo, err := h.resolveModel(modelName)
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
@@ -216,12 +227,12 @@ func (h *ChatHandler) HandleChatCompletions(w http.ResponseWriter, r *http.Reque
 	requiredCaps := DetectRequiredCapabilities(body)
 
 	if len(modelInfo.ComboModels) > 0 {
-		augmented, comboStrategy, injected := h.applyCapacityAdapter(modelInfo.ComboModels, requiredCaps, modelInfo.Strategy, reqBody.Model, requestKeyID(r))
+		augmented, comboStrategy, injected := h.applyCapacityAdapter(modelInfo.ComboModels, requiredCaps, modelInfo.Strategy, requestedModel, requestKeyID(r))
 		if modelInfo.Strategy == "fusion" {
 			// Upstream hands the fusion panel the combo's own models, never the
 			// augmented list: a capacity-adapter model is a serial fallback, and
 			// adding one would silently change the panel composition.
-			h.handleFusion(ctx, w, body, modelInfo.ComboModels, modelInfo.Strategy, reqBody.Stream, false, reqBody.Model, modelInfo.StickyLimit, modelInfo.JudgeModel)
+			h.handleFusion(ctx, w, body, modelInfo.ComboModels, modelInfo.Strategy, isStream, false, requestedModel, modelInfo.StickyLimit, modelInfo.JudgeModel)
 			return
 		}
 		// Media from old turns rides in the history even when the current turn
@@ -229,24 +240,24 @@ func (h *ChatHandler) HandleChatCompletions(w http.ResponseWriter, r *http.Reque
 		// let a text-only upstream reject the whole conversation on a block
 		// this turn does not need.
 		body = maybeStripLegacyMediaBytes(body, augmented)
-		if h.comboBudgetExhausted(reqBody.Model) {
+		if h.comboBudgetExhausted(requestedModel) {
 			// The combo spent its call ceiling inside this window, so it is
 			// withheld rather than reordered: a budget exists to stop the spend
 			// behind the combo, not to try a different model next. The first
 			// member is served as a plain single-model request, which is the
 			// same shape the request would have had without the combo.
-			log.Info("combo", "budget ceiling reached, combo withheld", "combo", reqBody.Model)
-			h.recordComboBudgetCall(reqBody.Model)
-			h.handleSingleModel(ctx, w, body, h.singleModelFromCombo(modelInfo, augmented), reqBody.Stream, false)
+			log.Info("combo", "budget ceiling reached, combo withheld", "combo", requestedModel)
+			h.recordComboBudgetCall(requestedModel)
+			h.handleSingleModel(ctx, w, body, h.singleModelFromCombo(modelInfo, augmented), isStream, false)
 			return
 		}
-		h.recordComboBudgetCall(reqBody.Model)
-		h.handleComboFallback(ctx, w, body, augmented, comboStrategy, reqBody.Stream, false, reqBody.Model, modelInfo.StickyLimit, injected...)
+		h.recordComboBudgetCall(requestedModel)
+		h.handleComboFallback(ctx, w, body, augmented, comboStrategy, isStream, false, requestedModel, modelInfo.StickyLimit, injected...)
 		return
 	}
 
 	// Single model request: check if capacity adapter should auto-switch (e.g. vision for image inputs)
-	targetEntry := reqBody.Model
+	targetEntry := requestedModel
 	if !strings.Contains(targetEntry, "/") && modelInfo != nil && modelInfo.Provider != "" {
 		targetEntry = modelInfo.Provider + "/" + modelInfo.Model
 	}
@@ -254,12 +265,12 @@ func (h *ChatHandler) HandleChatCompletions(w http.ResponseWriter, r *http.Reque
 	body = maybeStripLegacyMediaBytes(body, augmented)
 	if len(augmented) > 1 {
 		injected := augmented[:len(augmented)-1]
-		log.Info("chat", "capacity adapter auto-switch", "target", reqBody.Model, "switched_to", augmented[0], "caps", keysString(requiredCaps))
-		h.handleComboFallback(ctx, w, body, augmented, strat, reqBody.Stream, false, reqBody.Model, 0, injected...)
+		log.Info("chat", "capacity adapter auto-switch", "target", requestedModel, "switched_to", augmented[0], "caps", keysString(requiredCaps))
+		h.handleComboFallback(ctx, w, body, augmented, strat, isStream, false, requestedModel, 0, injected...)
 		return
 	}
 
-	h.handleSingleModel(ctx, w, body, modelInfo, reqBody.Stream, false)
+	h.handleSingleModel(ctx, w, body, modelInfo, isStream, false)
 }
 
 // applyCapacityAdapter augments a combo's model list with the capacity-adapter

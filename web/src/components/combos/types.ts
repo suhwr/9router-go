@@ -54,6 +54,11 @@ export interface ComboStrategyInfo {
    * or absent means "not set" and the combo falls back to min.
    */
   contextWindow?: number
+  /**
+   * Enable gateway-managed server-side web_search and web_fetch tools for chat
+   * requests targeting this combo that do not supply client-side tools.
+   */
+  webToolsEnabled?: boolean
 }
 
 /** Valid context window modes a combo strategy row may hold. */

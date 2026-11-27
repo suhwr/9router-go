@@ -66,6 +66,10 @@ type ComboStrategy struct {
 	// ContextWindow is the explicit window advertised when ContextWindowMode
 	// is "custom". Zero means "not set" and the combo falls back to min.
 	ContextWindow int `json:"contextWindow,omitempty"`
+	// WebToolsEnabled enables server-side built-in web_search & web_fetch tool
+	// orchestration for chat requests targeting this combo that do not already
+	// supply client-side tools.
+	WebToolsEnabled bool `json:"webToolsEnabled,omitempty"`
 }
 
 // BudgetCallsMax is the largest per-window ceiling the settings parser

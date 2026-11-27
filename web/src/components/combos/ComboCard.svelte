@@ -5,6 +5,7 @@
     Copy,
     Eye,
     Gavel,
+    Globe,
     Layers,
     Loader2,
     Play,
@@ -48,6 +49,7 @@
     onSetStrategy: (combo: Combo, strategy: string) => void
     onSetResponseTimeout: (combo: Combo, timeoutMs: number) => void
     onToggleStoredOrder: (combo: Combo, respect: boolean) => void
+    onToggleWebTools?: (combo: Combo, enabled: boolean) => void
     /** 0 clears the ceiling. */
     onSetBudgetCalls: (combo: Combo, budgetCalls: number) => void
     /** 0 clears the window so the backend default applies. */
@@ -82,6 +84,7 @@
     onSetStrategy,
     onSetResponseTimeout,
     onToggleStoredOrder,
+    onToggleWebTools,
     onSetBudgetCalls,
     onSetBudgetWindow,
     onSetContextWindowMode,
@@ -178,6 +181,7 @@
       (strategyInfo.firstTokenTimeoutMs ?? 0) > 0 ||
       (strategyInfo.budgetCalls ?? 0) > 0 ||
       strategyInfo.respectStoredOrder === true ||
+      strategyInfo.webToolsEnabled === true ||
       (strategyInfo.contextWindowMode && strategyInfo.contextWindowMode !== 'min')
     )
   )
@@ -437,6 +441,12 @@
                 Fixed order
               </span>
             {/if}
+            {#if strategyInfo.webToolsEnabled}
+              <span class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-surface-2 border border-border/50 text-emerald-500">
+                <Globe class="w-2.5 h-2.5" />
+                Web Tools
+              </span>
+            {/if}
           </div>
         {/if}
       </div>
@@ -477,6 +487,28 @@
                 class="size-4 rounded cursor-pointer accent-brand-500"
               />
               <span>Respect stored order</span>
+            </label>
+          </div>
+        {/if}
+
+        <!-- 1b. Built-in Web Tools -->
+        {#if onToggleWebTools}
+          <div class="flex flex-col gap-1">
+            <span class="font-medium text-text-main flex items-center gap-1">
+              <Globe class="w-3.5 h-3.5 text-emerald-500" />
+              Web Tools
+            </span>
+            <label
+              class="flex items-center gap-2 cursor-pointer mt-1 select-none text-text-muted hover:text-text-main"
+              title="Enable server-side web_search and web_fetch tools for chat clients that do not pass their own tools."
+            >
+              <input
+                type="checkbox"
+                checked={strategyInfo.webToolsEnabled === true}
+                onchange={(e) => onToggleWebTools(combo, e.currentTarget.checked)}
+                class="size-4 rounded cursor-pointer accent-brand-500"
+              />
+              <span>Built-in search & fetch</span>
             </label>
           </div>
         {/if}

@@ -52,6 +52,9 @@ func SetupRoutes(r interface {
 }, repo *db.Repo, ts *TokenSaverConfig) *chat.ChatHandler {
 	chatH := chat.NewChatHandler(repo, ts)
 	mediaH := media.NewMediaHandler(repo, ts, chatH)
+	if chatH != nil {
+		chatH.WebTools = mediaH
+	}
 	oauthH := oauth.NewOAuthHandler(repo)
 
 	dashH := dashboard.NewDashboardHandler(repo, ts)

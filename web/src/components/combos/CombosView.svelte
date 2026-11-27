@@ -266,6 +266,20 @@
     }
   }
 
+  async function handleToggleWebTools(combo: Combo, enabled: boolean) {
+    const previous = comboStrategies
+    const updated = { ...comboStrategies }
+    updated[combo.name] = { ...(updated[combo.name] || {}), webToolsEnabled: enabled }
+    comboStrategies = updated
+    try {
+      await api.patchSettings({ comboStrategies: updated })
+      onRefresh()
+    } catch (e) {
+      console.error('Failed to update web-tools flag:', e)
+      if (comboStrategies === updated) comboStrategies = previous
+    }
+  }
+
   async function handleSetResponseTimeout(combo: Combo, timeoutMs: number) {
     const previous = comboStrategies
     const updated = updateFirstTokenTimeout(comboStrategies, combo.name, timeoutMs)
@@ -729,6 +743,7 @@ async function handleSetContextWindow(combo: Combo, contextWindow: number) {
             onSetStrategy={handleSetStrategy}
             onSetResponseTimeout={handleSetResponseTimeout}
             onToggleStoredOrder={handleToggleStoredOrder}
+            onToggleWebTools={handleToggleWebTools}
             onSetBudgetCalls={handleSetBudgetCalls}
             onSetBudgetWindow={handleSetBudgetWindow}
             onSetContextWindowMode={handleSetContextWindowMode}

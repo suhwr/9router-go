@@ -909,7 +909,8 @@ func (h *MediaHandler) HandleImageJobGet(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-// defaultWebSearchModel returns "search-combo" if available, then any webSearch combo, then falls back to tavily/search.
+// defaultWebSearchModel returns "search-combo" if available, then any webSearch combo,
+// then the first active search provider (including antigravity OAuth grounded search).
 func (h *MediaHandler) defaultWebSearchModel() string {
 	if h.Repo != nil {
 		if combo, err := h.Repo.GetComboByName("search-combo"); err == nil && combo != nil && combo.Models != "" {
@@ -922,8 +923,26 @@ func (h *MediaHandler) defaultWebSearchModel() string {
 				}
 			}
 		}
+		preferredSearchProviders := []struct {
+			provider string
+			model    string
+		}{
+			{"tavily", "tavily/search"},
+			{"serper", "serper/search"},
+			{"brave-search", "brave-search/search"},
+			{"exa", "exa/search"},
+			{"searchapi", "searchapi/search"},
+			{"linkup", "linkup/search"},
+			{"ollama", "ollama/web_search"},
+			{"antigravity", "antigravity/search"},
+		}
+		for _, cand := range preferredSearchProviders {
+			if conns, err := h.Repo.GetProviderConnections(cand.provider, true); err == nil && len(conns) > 0 {
+				return cand.model
+			}
+		}
 	}
-	return "gpt-4o"
+	return "antigravity/search"
 }
 
 // defaultWebFetchModel returns "fetch-combo" if available, then any webFetch combo, then falls back to jina-reader.

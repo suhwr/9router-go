@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"context"
 	"net/http"
 	"sync"
 	"time"
@@ -36,11 +37,19 @@ type smartStickyEntry struct {
 	LastUsed time.Time
 }
 
+// WebToolExecutor executes gateway-managed built-in web tools (search & fetch)
+// on behalf of /v1/chat/completions when server-side web tools are enabled.
+type WebToolExecutor interface {
+	ExecuteWebSearch(ctx context.Context, query string, maxResults int) (string, error)
+	ExecuteWebFetch(ctx context.Context, rawURL string) (string, error)
+}
+
 // ChatHandler handles /v1/chat/completions (OpenAI) and /v1/messages (Claude) endpoints.
 type ChatHandler struct {
 	Repo       *db.Repo
 	Client     *http.Client
 	TokenSaver *shared.TokenSaverConfig
+	WebTools   WebToolExecutor
 	// RateLimiter is the process-wide limiter the request path charges against.
 	// The handler holds it so the metering path can reconcile a TPM
 	// reservation once the real usage is known: the estimate is taken

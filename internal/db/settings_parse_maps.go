@@ -94,6 +94,9 @@ func applyComboStrategies(s *SettingsData, raw map[string]any) {
 		if cw, ok := vm["contextWindow"].(float64); ok && cw > 0 && cw == float64(int64(cw)) {
 			entry.ContextWindow = int(cw)
 		}
+		if wte, ok := vm["webToolsEnabled"].(bool); ok {
+			entry.WebToolsEnabled = wte
+		}
 		s.ComboStrategies[k] = entry
 	}
 }
