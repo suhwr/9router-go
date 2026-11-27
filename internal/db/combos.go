@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	json "encoding/json/v2"
 	"strings"
+	"time"
 
 	"9router/proxy/internal/models"
 )
@@ -35,6 +36,65 @@ func resolveComboStrategy(combo *models.Combo, s *SettingsData) {
 	if s.ComboStrategy != "" {
 		combo.Strategy = s.ComboStrategy
 	}
+}
+
+// Default web search / web fetch singleton combo names and IDs.
+const (
+	DefaultSearchComboID   = "default-search-combo"
+	DefaultSearchComboName = "search-combo"
+	DefaultFetchComboID    = "default-fetch-combo"
+	DefaultFetchComboName  = "fetch-combo"
+)
+
+// EnsureDefaultWebCombos seeds the singleton default webSearch (`search-combo`)
+// and webFetch (`fetch-combo`) rows when absent, without overwriting existing
+// operator configuration. Safe to run on every startup.
+func EnsureDefaultWebCombos(database *sql.DB) error {
+	if database == nil {
+		return nil
+	}
+	defaults := []struct {
+		id     string
+		name   string
+		kind   string
+		models string
+	}{
+		{
+			id:     DefaultSearchComboID,
+			name:   DefaultSearchComboName,
+			kind:   "webSearch",
+			models: `["antigravity/search","gemini/search","bing/search","duckduckgo/search"]`,
+		},
+		{
+			id:     DefaultFetchComboID,
+			name:   DefaultFetchComboName,
+			kind:   "webFetch",
+			models: `["direct/fetch","jina-reader/fetch"]`,
+		},
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, d := range defaults {
+		var existing string
+		err := database.QueryRow(
+			`SELECT id FROM combos WHERE name = ? OR kind = ? LIMIT 1`,
+			d.name, d.kind,
+		).Scan(&existing)
+		if err == nil && existing != "" {
+			continue
+		}
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		_, err = database.Exec(
+			`INSERT INTO combos (id, name, kind, models, customPrompt, createdAt, updatedAt) VALUES (?, ?, ?, ?, '', ?, ?)`,
+			d.id, d.name, d.kind, d.models, now, now,
+		)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // GetComboByName retrieves a combo configuration by its name.

@@ -228,3 +228,73 @@ func TestIsFreeTierModel(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultWebCombosAreSingletonsAndProtectedFromDeleteAndRename(t *testing.T) {
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+	router := setupTestRouter(repo)
+
+	if err := db.EnsureDefaultWebCombos(repo.RawDB()); err != nil {
+		t.Fatalf("EnsureDefaultWebCombos: %v", err)
+	}
+	// Calling again is idempotent.
+	if err := db.EnsureDefaultWebCombos(repo.RawDB()); err != nil {
+		t.Fatalf("second EnsureDefaultWebCombos: %v", err)
+	}
+
+	// Duplicate webSearch / webFetch creation must return 409 Conflict.
+	rec := postJSON(t, router, "/api/combos", map[string]any{
+		"name":   "extra-search",
+		"kind":   "webSearch",
+		"models": []string{"bing/search"},
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate webSearch combo, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = postJSON(t, router, "/api/combos", map[string]any{
+		"name":   "extra-fetch",
+		"kind":   "webFetch",
+		"models": []string{"direct/fetch"},
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate webFetch combo, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Deletion must be forbidden (403).
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/combos/"+db.DefaultSearchComboID, nil)
+	delRec := httptest.NewRecorder()
+	router.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 deleting default search-combo, got %d: %s", delRec.Code, delRec.Body.String())
+	}
+
+	delFetchReq := httptest.NewRequest(http.MethodDelete, "/api/combos/"+db.DefaultFetchComboID, nil)
+	delFetchRec := httptest.NewRecorder()
+	router.ServeHTTP(delFetchRec, delFetchReq)
+	if delFetchRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 deleting default fetch-combo, got %d: %s", delFetchRec.Code, delFetchRec.Body.String())
+	}
+
+	// Reordering models + changing strategy works, while name/kind stay locked.
+	upd := putJSON(t, router, "/api/combos/"+db.DefaultSearchComboID, map[string]any{
+		"name":     "hijacked-name",
+		"kind":     "llm",
+		"models":   []string{"bing/search", "gemini/search"},
+		"strategy": "round-robin",
+	})
+	if upd.Code != http.StatusOK {
+		t.Fatalf("expected 200 updating models & strategy on default search-combo, got %d: %s", upd.Code, upd.Body.String())
+	}
+	sc, err := repo.GetComboById(db.DefaultSearchComboID)
+	if err != nil || sc == nil {
+		t.Fatalf("GetComboById failed: %v", err)
+	}
+	if sc.Name != db.DefaultSearchComboName || sc.Kind == nil || *sc.Kind != "webSearch" {
+		t.Fatalf("expected name=%s kind=webSearch locked, got name=%q kind=%v", db.DefaultSearchComboName, sc.Name, sc.Kind)
+	}
+	members, err := comboModels(sc.Models)
+	if err != nil || !slices.Equal(members, []string{"bing/search", "gemini/search"}) {
+		t.Fatalf("expected reordered models [bing/search gemini/search], got %v (err=%v)", members, err)
+	}
+}

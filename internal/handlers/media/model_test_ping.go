@@ -134,6 +134,10 @@ func (h *MediaHandler) dispatchProbe(rec *httptest.ResponseRecorder, probe *http
 		h.HandleVideoGenerations(rec, probe)
 	case "systemone":
 		h.HandleSystemone(rec, probe)
+	case "webSearch":
+		h.HandleSearch(rec, probe)
+	case "webFetch":
+		h.HandleWebFetch(rec, probe)
 	default:
 		h.ChatH.HandleChatCompletions(rec, probe)
 	}
@@ -143,7 +147,7 @@ func (h *MediaHandler) dispatchProbe(rec *httptest.ResponseRecorder, probe *http
 // knows how to probe. "" is the LLM default and is always probeable.
 func isProbeKind(kind string) bool {
 	switch kind {
-	case "", "embedding", "image", "tts", "stt", "video", "systemone":
+	case "", "embedding", "image", "tts", "stt", "video", "systemone", "webSearch", "webFetch":
 		return true
 	}
 	return false
@@ -165,6 +169,10 @@ func probePath(kind string) string {
 		return "/videos/generations"
 	case "systemone":
 		return "/systemone"
+	case "webSearch":
+		return "/v1/search"
+	case "webFetch":
+		return "/v1/web/fetch"
 	}
 	return "/chat/completions"
 }
@@ -210,6 +218,18 @@ func probeFor(kind, model string) probePayload {
 					"instructions": "Is the customer reporting a billing problem?",
 				},
 			},
+		})
+	case "webSearch":
+		return jsonProbe(map[string]any{
+			"model":       model,
+			"query":       "latest technology news",
+			"max_results": 2,
+		})
+	case "webFetch":
+		return jsonProbe(map[string]any{
+			"model":  model,
+			"url":    "https://example.com",
+			"format": "markdown",
 		})
 	}
 	return jsonProbe(map[string]any{
@@ -412,6 +432,14 @@ func verdictForKind(kind string, parsed probeBody, status int) testModelResult {
 		if !parsed.hasAnswers() {
 			return testModelResult{Status: status, Error: "Provider returned no answers for this model"}
 		}
+	case "webSearch", "webFetch":
+		if msg, ok := parsed.errorMessage(); ok {
+			return testModelResult{Status: status, Error: truncateDetail(msg, probeTextLimit)}
+		}
+		if status < 200 || status >= 300 {
+			return testModelResult{Status: status, Error: "Web endpoint returned HTTP " + strconv.Itoa(status)}
+		}
+		return testModelResult{OK: true, Status: status}
 	default:
 		return chatVerdict(parsed, status)
 	}

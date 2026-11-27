@@ -83,8 +83,34 @@ func (h *DashboardHandler) HandleCreateCombo(w http.ResponseWriter, r *http.Requ
 	}
 
 	if req.Name == "" {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, "missing combo name")
-		return
+		if req.Kind == "webSearch" {
+			req.Name = db.DefaultSearchComboName
+		} else if req.Kind == "webFetch" {
+			req.Name = db.DefaultFetchComboName
+		} else {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "missing combo name")
+			return
+		}
+	}
+	if req.Kind == "webSearch" || req.Kind == "webFetch" || isProtectedWebComboName(req.Name) {
+		targetKind := req.Kind
+		if targetKind == "" {
+			if req.Name == db.DefaultFetchComboName {
+				targetKind = "webFetch"
+			} else {
+				targetKind = "webSearch"
+			}
+		}
+		if existing, err := h.findWebCombo(targetKind); err == nil && existing != nil {
+			handlerutil.WriteJSONError(w, http.StatusConflict, fmt.Sprintf("only one default %s combo (%s) is allowed; edit the existing default combo instead", targetKind, existing.Name))
+			return
+		}
+		req.Kind = targetKind
+		if targetKind == "webSearch" {
+			req.Name = db.DefaultSearchComboName
+		} else {
+			req.Name = db.DefaultFetchComboName
+		}
 	}
 	if req.ID == "" {
 		req.ID = uuid.New().String()
@@ -183,6 +209,14 @@ func (h *DashboardHandler) HandleUpdateCombo(w http.ResponseWriter, r *http.Requ
 	kind := req.Kind
 	if kind == "" && existing.Kind != nil {
 		kind = *existing.Kind
+	}
+	if isProtectedWebCombo(existing) {
+		// Default web search / web fetch combos are singletons: keep their
+		// canonical name and kind locked while allowing models & strategy edits.
+		name = existing.Name
+		if existing.Kind != nil && *existing.Kind != "" {
+			kind = *existing.Kind
+		}
 	}
 	modelsJSON := existing.Models
 	// An absent models field leaves the stored set alone; a present one is
@@ -486,10 +520,57 @@ func (h *DashboardHandler) HandleDeleteCombo(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	if existing, err := h.Repo.GetComboById(id); err == nil && isProtectedWebCombo(existing) {
+		handlerutil.WriteJSONError(w, http.StatusForbidden, fmt.Sprintf("default web combo %q cannot be deleted", existing.Name))
+		return
+	}
+
 	if err := h.Repo.DeleteCombo(id); err != nil {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok", "id": id})
+}
+
+func isProtectedWebComboName(name string) bool {
+	return name == db.DefaultSearchComboName || name == db.DefaultFetchComboName
+}
+
+func isProtectedWebCombo(c *models.Combo) bool {
+	if c == nil {
+		return false
+	}
+	if isProtectedWebComboName(c.Name) {
+		return true
+	}
+	if c.Kind != nil && (*c.Kind == "webSearch" || *c.Kind == "webFetch") {
+		return true
+	}
+	return false
+}
+
+func (h *DashboardHandler) findWebCombo(kind string) (*models.Combo, error) {
+	if h == nil || h.Repo == nil {
+		return nil, nil
+	}
+	combos, err := h.Repo.GetCombos()
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range combos {
+		if c == nil {
+			continue
+		}
+		if c.Kind != nil && *c.Kind == kind {
+			return c, nil
+		}
+		if kind == "webSearch" && c.Name == db.DefaultSearchComboName {
+			return c, nil
+		}
+		if kind == "webFetch" && c.Name == db.DefaultFetchComboName {
+			return c, nil
+		}
+	}
+	return nil, nil
 }

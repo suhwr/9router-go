@@ -501,6 +501,11 @@ func (h *ChatHandler) comboRespectsStoredOrder(comboName string) bool {
 	return cfg.RespectStoredOrder
 }
 
+// ComboRespectsStoredOrder reports whether comboName prefers stored order over rotation.
+func (h *ChatHandler) ComboRespectsStoredOrder(comboName string) bool {
+	return h.comboRespectsStoredOrder(comboName)
+}
+
 // NormalizeComboWeights validates and normalizes weights for the given model list.
 // Missing models default to weight 1.
 // Weights are clamped to [0, 1000].

@@ -51,7 +51,14 @@
   // auto-generated kinds are llm combos too and stay visible here.
   function isLlmCombo(c: Combo): boolean {
     if (c.kind && c.kind !== 'llm' && !c.kind.startsWith('auto-')) return false
-    if (c.name === 'search-combo' || c.name.startsWith('search-combo-')) return false
+    if (
+      c.name === 'search-combo' ||
+      c.name.startsWith('search-combo-') ||
+      c.name === 'fetch-combo' ||
+      c.name.startsWith('fetch-combo-')
+    ) {
+      return false
+    }
     return true
   }
   let llmCombos = $derived(combos.filter(isLlmCombo))

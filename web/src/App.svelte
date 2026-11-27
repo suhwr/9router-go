@@ -753,6 +753,7 @@
                 <MediaWebView
                   {connections}
                   {combos}
+                  {settings}
                   onRefresh={loadData}
                   onSelectProvider={(kind, id) => navigateMediaProvider(kind, id)}
                 />

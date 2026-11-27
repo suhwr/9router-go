@@ -356,3 +356,63 @@ func TestHandleSearch_SearchComboFallsBackToNoAuthBing(t *testing.T) {
 		t.Fatalf("unexpected combo fallback response: %+v", resp)
 	}
 }
+
+func TestHandleSearch_SearchComboHonorsRoundRobinStrategy(t *testing.T) {
+	bingMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/xml")
+		_, _ = w.Write([]byte(`<?xml version="1.0"?><rss version="2.0"><channel><item><title>Bing Hit</title><link>https://example.com/b</link><description>bing</description></item></channel></rss>`))
+	}))
+	defer bingMock.Close()
+
+	ddgMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><body><div class="result"><a class="result__a" href="https://example.com/d">DDG Hit</a><a class="result__snippet">ddg</a></div></body></html>`))
+	}))
+	defer ddgMock.Close()
+
+	origBing := providers.KnownProviders["bing"]
+	cBing := origBing
+	cBing.SearchURL = bingMock.URL
+	providers.KnownProviders["bing"] = cBing
+	defer func() { providers.KnownProviders["bing"] = origBing }()
+
+	origDDG := providers.KnownProviders["duckduckgo"]
+	cDDG := origDDG
+	cDDG.SearchURL = ddgMock.URL
+	providers.KnownProviders["duckduckgo"] = cDDG
+	defer func() { providers.KnownProviders["duckduckgo"] = origDDG }()
+
+	database, cleanup := setupMultimodalTestDB(t)
+	defer cleanup()
+	if err := db.EnsureCoreSchema(database); err != nil {
+		t.Fatalf("EnsureCoreSchema: %v", err)
+	}
+	if _, err := database.Exec(`INSERT INTO combos (id, name, kind, models, createdAt, updatedAt) VALUES
+		('combo-rr-search', 'search-combo', 'webSearch', '["bing/search","duckduckgo/search"]', '2026-07-18T00:00:00Z', '2026-07-18T00:00:00Z')`); err != nil {
+		t.Fatalf("seed search-combo: %v", err)
+	}
+	repo := db.NewRepo(database)
+	if err := repo.SetComboStrategy("search-combo", db.ComboStrategy{Strategy: "round-robin"}); err != nil {
+		t.Fatalf("SetComboStrategy: %v", err)
+	}
+
+	handler := newTestMediaHandler(repo)
+
+	var seen []string
+	for i := 0; i < 2; i++ {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/search", strings.NewReader(`{"query":"rr test"}`))
+		req.Header.Set("Content-Type", "application/json")
+		handler.HandleSearch(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("call %d expected 200, got %d: %s", i+1, rec.Code, rec.Body.String())
+		}
+		var resp SearchResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		seen = append(seen, resp.Provider)
+	}
+
+	if len(seen) != 2 || seen[0] == seen[1] {
+		t.Fatalf("expected round-robin search-combo to rotate across [bing, duckduckgo], got %v", seen)
+	}
+}

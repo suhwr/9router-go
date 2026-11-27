@@ -1168,11 +1168,15 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	}
 	log.Debug("media", "forward request", "endpoint", endpoint, "model", model, "provider", modelInfo.Provider, "resolvedModel", modelInfo.Model)
 
-	// Handle combo fallback if model is a combo
+	// Handle combo routing & fallback if model is a combo
 	if len(modelInfo.ComboModels) > 0 {
+		candidates := modelInfo.ComboModels
+		if h.ChatH != nil && !h.ChatH.ComboRespectsStoredOrder(model) {
+			candidates = h.ChatH.ApplyComboStrategy(modelInfo.Strategy, modelInfo.ComboModels, model, modelInfo.StickyLimit)
+		}
 		var lastErr string
 		lastStatus := http.StatusBadGateway
-		for _, entry := range modelInfo.ComboModels {
+		for _, entry := range candidates {
 			subInfo, err := h.ChatH.ResolveModel(entry)
 			if err != nil {
 				continue

@@ -63,6 +63,11 @@ func ProvideDatabase(lc fx.Lifecycle, cfg *config.Config) (*sql.DB, error) {
 		log.Warn("db", "legacy provider id migration failed", "error", err)
 	}
 
+	// Seed singleton default search-combo and fetch-combo when absent.
+	if err := db.EnsureDefaultWebCombos(conn); err != nil {
+		log.Warn("db", "default web combos seed failed", "error", err)
+	}
+
 	// Cross-process lease table for upstream coordination (Freebuff
 	// sessions, future scopes). Idempotent: no-op when already present,
 	// invisible to dashboards that do not know the table. Best-effort:

@@ -2,6 +2,7 @@ import type { Combo, SmartRule, SmartRulePreview } from '../../api/client'
 
 export interface ComboStrategyInfo {
   fallbackStrategy?: string
+  stickyLimit?: number
   judgeModel?: string
   /** Smart Router policy: smart | strict | per-turn | custom. */
   smartPolicy?: string
