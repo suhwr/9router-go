@@ -1126,7 +1126,14 @@ var KnownProviders = map[string]ProviderConfig{
 		BaseURL:     "https://r.jina.ai",
 		AuthHeader:  "Authorization",
 		AuthScheme:  "bearer",
+		NoAuth:      true,
 		FetchURL:    "https://r.jina.ai",
+		FetchMethod: "POST",
+	},
+	"direct": {
+		BaseURL:     "direct://fetch",
+		NoAuth:      true,
+		FetchURL:    "direct://fetch",
 		FetchMethod: "GET",
 	},
 	"firecrawl": {
@@ -1357,6 +1364,18 @@ var KnownProviders = map[string]ProviderConfig{
 		NoAuth:       true,
 		SearchURL:    "http://localhost:4000/search",
 		SearchMethod: "GET",
+	},
+	"bing": {
+		BaseURL:      "https://www.bing.com/search",
+		NoAuth:       true,
+		SearchURL:    "https://www.bing.com/search",
+		SearchMethod: "GET",
+	},
+	"duckduckgo": {
+		BaseURL:      "https://html.duckduckgo.com/html/",
+		NoAuth:       true,
+		SearchURL:    "https://html.duckduckgo.com/html/",
+		SearchMethod: "POST",
 	},
 	"comfyui": {
 		BaseURL:  "http://localhost:8188",

@@ -321,6 +321,10 @@ func (h *ChatHandler) handleSingleModel(ctx context.Context, w http.ResponseWrit
 	}
 
 	result := h.handleAccountFallback(ctx, cw, modelInfo.Provider, modelInfo.Model, modelInfo.ConnectionID, upstreamJSON, isStream, translateResponse, "/v1/chat/completions")
+	if result == nil {
+		recordServedRoute(ctx, modelInfo.Provider+"/"+modelInfo.Model)
+		return
+	}
 	if result != nil {
 		if cw.IsCommitted() {
 			log.Error("chat", "upstream error after headers committed", "error", result)

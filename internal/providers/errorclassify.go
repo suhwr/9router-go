@@ -397,6 +397,44 @@ func IsModelFitError(statusCode int, body []byte) bool {
 	return false
 }
 
+// ModelUnavailablePatterns identify upstream errors that indicate a model-wide
+// pause or unavailability across all accounts on the same provider (e.g.,
+// model_temporarily_paused). Retrying other accounts on the same provider for
+// the same model only wastes latency; combos should advance to the next member
+// immediately after parking this model in cooldown.
+var ModelUnavailablePatterns = []string{
+	"model_temporarily_paused",
+	"model_paused",
+	"model is temporarily paused",
+	"model is paused",
+	"model ini dijeda",
+	"model_unavailable",
+	"model is currently unavailable",
+	"model is temporarily unavailable",
+	"model_disabled",
+	"model is temporarily disabled",
+}
+
+// IsModelUnavailableError reports whether an upstream error explicitly signals
+// a model-wide pause/outage rather than a per-account failure.
+func IsModelUnavailableError(statusCode int, body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	switch statusCode {
+	case http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusTooManyRequests, http.StatusNotFound, http.StatusForbidden:
+	default:
+		return false
+	}
+	text := strings.ToLower(string(body))
+	for _, pattern := range ModelUnavailablePatterns {
+		if strings.Contains(text, pattern) {
+			return true
+		}
+	}
+	return false
+}
+
 // GetQuotaCooldown calculates exponential backoff cooldown for rate limits.
 // Level 0 → 2s, Level 1 → 2s, Level 2 → 4s, Level 3 → 8s, ... capped at MaxMs.
 func GetQuotaCooldown(backoffLevel int) int {

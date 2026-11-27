@@ -129,6 +129,30 @@ func (h *ChatHandler) recordModelCooldown(ctx context.Context, provider, model, 
 	log.Info("cooldown", "model cooling down", "provider", provider, "model", model, "for", providers.ModelCooldownSec, "seconds")
 }
 
+// lockProviderModelAllConnections parks every active connection for a provider
+// on the given model when upstream explicitly reports a model-wide temporary
+// pause/outage (e.g., model_temporarily_paused), preventing subsequent turns
+// from walking every account on the same paused model until cooldown expires.
+func (h *ChatHandler) lockProviderModelAllConnections(ctx context.Context, provider, model string, cooldownSec int) {
+	if handlerutil.IsProbeContext(ctx) || h.Repo == nil || provider == "" || model == "" || cooldownSec <= 0 {
+		return
+	}
+	conns, err := h.Repo.GetProviderConnections(provider, true)
+	if err != nil || len(conns) == 0 {
+		return
+	}
+	lockKey := canonicalLockModel(provider, model)
+	for _, c := range conns {
+		if c == nil || c.ID == "" {
+			continue
+		}
+		_ = h.Repo.LockConnectionModel(c.ID, lockKey, cooldownSec, 0)
+		if lockKey != model {
+			_ = h.Repo.LockConnectionModel(c.ID, model, cooldownSec, 0)
+		}
+	}
+}
+
 // modelDeprecationCooldownSec is how long a connection stays out of rotation
 // for one provider/model pair after upstream declared the model gone. It is
 // long enough that a client retrying the same dead model does not keep paying

@@ -910,7 +910,8 @@ func (h *MediaHandler) HandleImageJobGet(w http.ResponseWriter, r *http.Request)
 }
 
 // defaultWebSearchModel returns "search-combo" if available, then any webSearch combo,
-// then the first active search provider (including antigravity OAuth grounded search).
+// then the first active search provider (including antigravity/gemini grounded search),
+// falling back to built-in keyless Microsoft Bing search.
 func (h *MediaHandler) defaultWebSearchModel() string {
 	if h.Repo != nil {
 		if combo, err := h.Repo.GetComboByName("search-combo"); err == nil && combo != nil && combo.Models != "" {
@@ -935,6 +936,7 @@ func (h *MediaHandler) defaultWebSearchModel() string {
 			{"linkup", "linkup/search"},
 			{"ollama", "ollama/web_search"},
 			{"antigravity", "antigravity/search"},
+			{"gemini", "gemini/search"},
 		}
 		for _, cand := range preferredSearchProviders {
 			if conns, err := h.Repo.GetProviderConnections(cand.provider, true); err == nil && len(conns) > 0 {
@@ -942,10 +944,11 @@ func (h *MediaHandler) defaultWebSearchModel() string {
 			}
 		}
 	}
-	return "antigravity/search"
+	return "bing/search"
 }
 
-// defaultWebFetchModel returns "fetch-combo" if available, then any webFetch combo, then falls back to jina-reader.
+// defaultWebFetchModel returns "fetch-combo" if available, then any webFetch combo,
+// then active fetch providers, falling back to built-in keyless direct HTML fetch.
 func (h *MediaHandler) defaultWebFetchModel() string {
 	if h.Repo != nil {
 		if combo, err := h.Repo.GetComboByName("fetch-combo"); err == nil && combo != nil && combo.Models != "" {
@@ -958,8 +961,21 @@ func (h *MediaHandler) defaultWebFetchModel() string {
 				}
 			}
 		}
+		preferredFetchProviders := []struct {
+			provider string
+			model    string
+		}{
+			{"firecrawl", "firecrawl/fetch"},
+			{"tavily", "tavily/fetch"},
+			{"ollama", "ollama/fetch"},
+		}
+		for _, cand := range preferredFetchProviders {
+			if conns, err := h.Repo.GetProviderConnections(cand.provider, true); err == nil && len(conns) > 0 {
+				return cand.model
+			}
+		}
 	}
-	return "jina-reader"
+	return "direct/fetch"
 }
 
 // HandleSearch handles /v1/search.
@@ -971,6 +987,20 @@ func (h *MediaHandler) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer r.Body.Close()
+	// Accept `provider` when `model` is omitted, matching /v1/web/fetch.
+	var probe struct {
+		Model    string `json:"model"`
+		Provider string `json:"provider"`
+	}
+	if err := json.Unmarshal(body, &probe); err == nil && probe.Model == "" && probe.Provider != "" {
+		var rawMap map[string]any
+		if err := json.Unmarshal(body, &rawMap); err == nil && rawMap != nil {
+			rawMap["model"] = probe.Provider
+			if rebuilt, mErr := json.Marshal(rawMap); mErr == nil {
+				body = rebuilt
+			}
+		}
+	}
 	h.forwardMediaRequest(w, r, body, h.defaultWebSearchModel(), "/v1/search")
 }
 
@@ -1106,6 +1136,11 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	if endpoint == "/v1/web/fetch" && (model == "fetch" || model == "default" || model == "web" || model == "webFetch") {
 		model = h.defaultWebFetchModel()
 	}
+	// Bare provider IDs or aliases on web search/fetch endpoints (e.g. "searxng",
+	// "jina-reader", "pplx", "bing", "ddg", "direct", "gemini", "openai") must
+	// resolve to that provider instead of falling through to the default chat
+	// fallback provider ("openai") when no DB connection exists.
+	model = h.normalizeBareWebModel(endpoint, model)
 	// Per-API-key access control. This is the single funnel for images, TTS,
 	// STT, video, search, scrape and fetch, so gating here covers all of them
 	// with the same decision the chat lane uses. It runs before any connection
@@ -1142,19 +1177,21 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			if err != nil {
 				continue
 			}
-			if endpoint == "/v1/search" && subInfo.Provider == "antigravity" {
-				if err := h.handleAntigravitySearch(w, r, body, subInfo); err == nil {
-					return
-				} else {
-					lastErr, lastStatus = searchErrorParts(err)
+			if endpoint == "/v1/search" {
+				if handled, dErr := h.dispatchWebSearchProvider(w, r, body, subInfo); handled {
+					if dErr == nil {
+						return
+					}
+					lastErr, lastStatus = searchErrorParts(dErr)
 					continue
 				}
 			}
-			if endpoint == "/v1/search" && (subInfo.Provider == "xquik" || subInfo.Provider == "xquik-search") {
-				if err := h.handleXquikSearch(w, r, body, subInfo); err == nil {
-					return
-				} else {
-					lastErr, lastStatus = searchErrorParts(err)
+			if endpoint == "/v1/web/fetch" || endpoint == "/v1/scrape" {
+				if handled, dErr := h.dispatchWebFetchProvider(w, r, body, subInfo); handled {
+					if dErr == nil {
+						return
+					}
+					lastErr, lastStatus = searchErrorParts(dErr)
 					continue
 				}
 			}
@@ -1232,19 +1269,40 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			}
 
 			conn, connData, err := h.ChatH.GetBestConnectionWithContext(r.Context(), subInfo.Provider, subInfo.ConnectionID, nil, subInfo.Model)
-			if err != nil || conn == nil {
-				lastErr = fmt.Sprintf("no connection for %s", subInfo.Provider)
-				continue
+			noAuthKeyless := false
+			if err != nil || connData == nil {
+				if cfg, ok := providers.KnownProviders[subInfo.Provider]; ok && (cfg.NoAuth || cfg.DefaultAPIKey != "") {
+					apiKey := cfg.DefaultAPIKey
+					if apiKey == "" {
+						noAuthKeyless = true
+					}
+					connData = &chat.ConnectionData{
+						APIKey:      apiKey,
+						ProxyPoolID: h.ChatH.ResolveProviderProxyPoolID(subInfo.Provider),
+					}
+				} else {
+					lastErr = fmt.Sprintf("no connection for %s", subInfo.Provider)
+					continue
+				}
 			}
 			providerCfg, err := h.ChatH.GetProviderConfig(subInfo.Provider, connData)
 			if err != nil {
 				lastErr = err.Error()
 				continue
 			}
+			if (conn == nil || conn.ID == "noauth") && providerCfg != nil && providerCfg.NoAuth && providerCfg.DefaultAPIKey == "" {
+				noAuthKeyless = true
+			}
 			apiKey := chat.ExtractAPIKey(connData)
-			if apiKey == "" {
-				lastErr = "no API key"
-				continue
+			if apiKey == "" && !noAuthKeyless {
+				if providerCfg != nil && providerCfg.DefaultAPIKey != "" {
+					apiKey = providerCfg.DefaultAPIKey
+				} else if providerCfg != nil && providerCfg.NoAuth {
+					noAuthKeyless = true
+				} else {
+					lastErr = "no API key"
+					continue
+				}
 			}
 
 			finalBody := handlerutil.UpdateModelInBody(body, subInfo.Model)
@@ -1267,34 +1325,14 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			}
 			targetURL := cleanBase + normEndpoint
 			method := r.Method
-			switch endpoint {
-			case "/v1/search":
-				if providerCfg.SearchURL != "" {
-					targetURL = providerCfg.SearchURL
-					method = strings.ToUpper(providerCfg.SearchMethod)
-					if method == "" {
-						method = http.MethodPost
-					}
-				}
-			case "/v1/web/fetch":
-				if providerCfg.FetchURL != "" {
-					targetURL = providerCfg.FetchURL
-					if providerCfg.FetchMethod != "" {
-						method = providerCfg.FetchMethod
-					} else {
-						method = "POST"
-					}
-					// Ollama cloud expects {"url": "https://..."} only
-					if subInfo.Provider == "ollama" {
-						var tmp struct {
-							URL string `json:"url"`
-						}
-						if err := json.Unmarshal(body, &tmp); err == nil && tmp.URL != "" {
-							if b, err := json.Marshal(map[string]string{"url": tmp.URL}); err == nil {
-								finalBody = b
-							}
-						}
-					}
+			var extraHeaders map[string]string
+			if endpoint == "/v1/search" || endpoint == "/v1/web/fetch" {
+				var prepErr error
+				targetURL, method, finalBody, extraHeaders, prepErr = prepareWebMediaForwardRequest(endpoint, subInfo.Provider, targetURL, method, body, finalBody, providerCfg, false)
+				if prepErr != nil {
+					lastErr = prepErr.Error()
+					lastStatus = http.StatusBadRequest
+					continue
 				}
 			}
 			req, err := http.NewRequestWithContext(r.Context(), method, targetURL, bytes.NewReader(finalBody))
@@ -1305,15 +1343,31 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			for k, v := range r.Header {
 				req.Header[k] = v
 			}
-			handlerutil.SetAuthHeader(req, apiKey, providerCfg.AuthHeader, providerCfg.AuthScheme)
+			req.Header.Del("Host")
+			req.Header.Del("Content-Length")
+			req.Header.Del("Authorization")
+			req.Header.Del("X-Api-Key")
+			for k, v := range providerCfg.StaticHeaders {
+				req.Header.Set(k, v)
+			}
+			for k, v := range extraHeaders {
+				req.Header.Set(k, v)
+			}
+			if apiKey != "" && !noAuthKeyless {
+				handlerutil.SetAuthHeader(req, apiKey, providerCfg.AuthHeader, providerCfg.AuthScheme)
+			}
 			client, clientErr := h.ChatH.GetClientForConnection(connData)
 			if clientErr != nil {
 				lastErr = clientErr.Error()
 				continue
 			}
+			connIDShort := ""
+			if conn != nil {
+				connIDShort = conn.ID[:min(8, len(conn.ID))]
+			}
 			resp, err := client.Do(req)
 			if err != nil {
-				log.Warn("media", "upstream combo request failed", "endpoint", endpoint, "provider", subInfo.Provider, "model", subInfo.Model, "conn", conn.ID[:min(8, len(conn.ID))], "error", err)
+				log.Warn("media", "upstream combo request failed", "endpoint", endpoint, "provider", subInfo.Provider, "model", subInfo.Model, "conn", connIDShort, "error", err)
 				// A cancelled caller is not a failed model. Trying the next
 				// member of the combo would make a fresh upstream connection
 				// for a client that has already gone.
@@ -1331,7 +1385,7 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 				if errText == "" {
 					errText = resp.Status
 				}
-				log.Warn("media", "upstream combo error", "endpoint", endpoint, "provider", subInfo.Provider, "model", subInfo.Model, "conn", conn.ID[:min(8, len(conn.ID))], "status", resp.StatusCode, "body", errText)
+				log.Warn("media", "upstream combo error", "endpoint", endpoint, "provider", subInfo.Provider, "model", subInfo.Model, "conn", connIDShort, "status", resp.StatusCode, "body", errText)
 				// Upstream parity (videoGeneration CREATE_ROTATION_STATUSES):
 				// billable video creation must not rotate on 5xx — the job
 				// may already exist upstream. Auth/quota errors rotate.
@@ -1362,39 +1416,48 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 						w.Header().Set("Content-Type", "application/json")
 						w.WriteHeader(polledStatus)
 						w.Write(polledBytes)
-						h.Repo.UpdateConnectionLastUsed(conn.ID)
+						if conn != nil {
+							h.Repo.UpdateConnectionLastUsed(conn.ID)
+						}
 						return
 					}
 					copyUpstreamHeaders(w.Header(), resp.Header)
 					w.Header().Del("Content-Length")
 					w.WriteHeader(resp.StatusCode)
 					w.Write(respBytes)
-					h.Repo.UpdateConnectionLastUsed(conn.ID)
+					if conn != nil {
+						h.Repo.UpdateConnectionLastUsed(conn.ID)
+					}
 					return
 				}
 			}
 			copyUpstreamHeaders(w.Header(), resp.Header)
 			w.WriteHeader(resp.StatusCode)
 			io.Copy(w, resp.Body)
-			h.Repo.UpdateConnectionLastUsed(conn.ID)
+			if conn != nil {
+				h.Repo.UpdateConnectionLastUsed(conn.ID)
+			}
 			return
 		}
 		handlerutil.WriteJSONError(w, lastStatus, fmt.Sprintf("all combo models failed: %s", lastErr))
 		return
 	}
 
-	if endpoint == "/v1/search" && modelInfo.Provider == "antigravity" {
-		if err := h.handleAntigravitySearch(w, r, body, modelInfo); err != nil {
-			writeSearchError(w, err)
+	if endpoint == "/v1/search" {
+		if handled, dErr := h.dispatchWebSearchProvider(w, r, body, modelInfo); handled {
+			if dErr != nil {
+				writeSearchError(w, dErr)
+			}
+			return
 		}
-		return
 	}
-
-	if endpoint == "/v1/search" && (modelInfo.Provider == "xquik" || modelInfo.Provider == "xquik-search") {
-		if err := h.handleXquikSearch(w, r, body, modelInfo); err != nil {
-			writeSearchError(w, err)
+	if endpoint == "/v1/web/fetch" || endpoint == "/v1/scrape" {
+		if handled, dErr := h.dispatchWebFetchProvider(w, r, body, modelInfo); handled {
+			if dErr != nil {
+				writeSearchError(w, dErr)
+			}
+			return
 		}
-		return
 	}
 	if (endpoint == "/v1/images/generations" || endpoint == "/images/generations" ||
 		endpoint == "/v1/images/edits" || endpoint == "/images/edits") && (modelInfo.Provider == "antigravity" || modelInfo.Provider == "ag") {
@@ -1534,11 +1597,12 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 		preferredConnID = modelInfo.ConnectionID
 	}
 	conn, connData, err := h.ChatH.GetBestConnectionWithContext(r.Context(), modelInfo.Provider, preferredConnID, nil, modelInfo.Model)
+	noAuthKeyless := false
 	if err != nil || connData == nil {
 		if cfg, ok := providers.KnownProviders[modelInfo.Provider]; ok && (cfg.NoAuth || cfg.DefaultAPIKey != "") {
 			apiKey := cfg.DefaultAPIKey
 			if apiKey == "" {
-				apiKey = "public"
+				noAuthKeyless = true
 			}
 			connData = &chat.ConnectionData{
 				APIKey:      apiKey,
@@ -1557,11 +1621,16 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if (conn == nil || conn.ID == "noauth") && providerCfg != nil && providerCfg.NoAuth && providerCfg.DefaultAPIKey == "" {
+		noAuthKeyless = true
+	}
 
 	apiKey := chat.ExtractAPIKey(connData)
-	if apiKey == "" {
+	if apiKey == "" && !noAuthKeyless {
 		if providerCfg != nil && providerCfg.DefaultAPIKey != "" {
 			apiKey = providerCfg.DefaultAPIKey
+		} else if providerCfg != nil && providerCfg.NoAuth {
+			noAuthKeyless = true
 		} else {
 			connIDStr := ""
 			if conn != nil {
@@ -1664,94 +1733,15 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 		targetURL = cleanBase + normEp
 	}
 	method := r.Method
-	if endpoint == "/v1/search" && providerCfg.SearchURL != "" && !hasCustomBaseURL {
-		targetURL = providerCfg.SearchURL
-		if providerCfg.SearchMethod != "" {
-			method = strings.ToUpper(providerCfg.SearchMethod)
-		} else {
-			method = http.MethodPost
-		}
-	}
-
-	if endpoint == "/v1/search" && modelInfo.Provider == "keenable" {
-		// Keenable rejects unknown params (model, mode). Forward only query.
-		var sReq struct {
-			Query string `json:"query"`
-			Mode  string `json:"mode"`
-		}
-		if err := json.Unmarshal(body, &sReq); err == nil && sReq.Query != "" {
-			if b, err := json.Marshal(map[string]string{"query": sReq.Query}); err == nil {
-				finalBody = b
-			}
-		}
-	}
-	var fetchFmt string
-	if endpoint == "/v1/web/fetch" && providerCfg.FetchURL != "" {
-		targetURL = providerCfg.FetchURL
-		if providerCfg.FetchMethod != "" {
-			method = providerCfg.FetchMethod
-		} else {
-			method = "POST"
-		}
-		var fReq struct {
-			URL    string `json:"url"`
-			Format string `json:"format"`
-		}
-		_ = json.Unmarshal(body, &fReq)
-		fetchFmt = strings.ToLower(strings.TrimSpace(fReq.Format))
-		if fetchFmt == "" {
-			fetchFmt = "markdown"
-		}
-
-		switch modelInfo.Provider {
-		case "ollama":
-			if fReq.URL != "" {
-				if b, err := json.Marshal(map[string]string{"url": fReq.URL}); err == nil {
-					finalBody = b
-				}
-			}
-		case "jina-reader", "jina":
-			if fetchFmt != "markdown" && fetchFmt != "text" && fetchFmt != "html" {
-				handlerutil.WriteJSON(w, http.StatusBadRequest, map[string]any{
-					"error": fmt.Sprintf("Unsupported format for %s. Supported: markdown, text, html", modelInfo.Provider),
-				})
-				return
-			}
-			if fReq.URL != "" {
-				if b, err := json.Marshal(map[string]string{"url": fReq.URL}); err == nil {
-					finalBody = b
-				}
-			}
-		case "tavily":
-			if fetchFmt != "markdown" && fetchFmt != "text" {
-				handlerutil.WriteJSON(w, http.StatusBadRequest, map[string]any{
-					"error": "Unsupported format for tavily. Supported: markdown, text",
-				})
-				return
-			}
-			tBody := map[string]any{
-				"urls":          []string{fReq.URL},
-				"extract_depth": "basic",
-				"format":        fetchFmt,
-			}
-			if b, err := json.Marshal(tBody); err == nil {
-				finalBody = b
-			}
-		case "keenable":
-			// Keenable fetch is GET /v1/fetch with url as a query parameter.
-			if method == http.MethodGet && fReq.URL != "" {
-				u, err := url.Parse(providerCfg.FetchURL)
-				if err == nil {
-					q := u.Query()
-					q.Set("url", fReq.URL)
-					if fReq.Format != "" {
-						q.Set("format", fReq.Format)
-					}
-					u.RawQuery = q.Encode()
-					targetURL = u.String()
-				}
-				finalBody = nil
-			}
+	var extraHeaders map[string]string
+	if endpoint == "/v1/search" || endpoint == "/v1/web/fetch" {
+		var prepErr error
+		targetURL, method, finalBody, extraHeaders, prepErr = prepareWebMediaForwardRequest(endpoint, modelInfo.Provider, targetURL, method, body, finalBody, providerCfg, hasCustomBaseURL)
+		if prepErr != nil {
+			handlerutil.WriteJSON(w, http.StatusBadRequest, map[string]any{
+				"error": prepErr.Error(),
+			})
+			return
 		}
 	}
 
@@ -1766,13 +1756,19 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	}
 	req.Header.Del("Host")
 	req.Header.Del("Content-Length")
+	if endpoint == "/v1/search" || endpoint == "/v1/web/fetch" || endpoint == "/v1/scrape" {
+		req.Header.Del("Authorization")
+		req.Header.Del("X-Api-Key")
+	}
 	for k, v := range providerCfg.StaticHeaders {
 		req.Header.Set(k, v)
 	}
-	if fetchFmt != "" && (modelInfo.Provider == "jina-reader" || modelInfo.Provider == "jina") {
-		req.Header.Set("x-respond-with", fetchFmt)
+	for k, v := range extraHeaders {
+		req.Header.Set(k, v)
 	}
-	handlerutil.SetAuthHeader(req, apiKey, providerCfg.AuthHeader, providerCfg.AuthScheme)
+	if apiKey != "" && !noAuthKeyless {
+		handlerutil.SetAuthHeader(req, apiKey, providerCfg.AuthHeader, providerCfg.AuthScheme)
+	}
 	connIDStr := ""
 	if conn != nil {
 		connIDStr = conn.ID[:min(8, len(conn.ID))]

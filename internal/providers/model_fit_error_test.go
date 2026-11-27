@@ -107,3 +107,44 @@ func TestModelFitErrorPatternsMatchRegardlessOfCase(t *testing.T) {
 		})
 	}
 }
+
+func TestIsModelUnavailableError(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{
+			name:   "weize model_temporarily_paused 503",
+			status: http.StatusServiceUnavailable,
+			body:   `{"error":{"type":"service_unavailable","code":"model_temporarily_paused","message":"Model ini dijeda sementara."}}`,
+			want:   true,
+		},
+		{
+			name:   "generic model currently unavailable 503",
+			status: http.StatusServiceUnavailable,
+			body:   `{"error":{"message":"This model is currently unavailable"}}`,
+			want:   true,
+		},
+		{
+			name:   "normal overloaded 503 is not model_paused",
+			status: http.StatusServiceUnavailable,
+			body:   `{"error":{"message":"server overloaded, please retry"}}`,
+			want:   false,
+		},
+		{
+			name:   "401 auth error is not model unavailable",
+			status: http.StatusUnauthorized,
+			body:   `{"error":{"code":"model_temporarily_paused"}}`,
+			want:   false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsModelUnavailableError(tt.status, []byte(tt.body)); got != tt.want {
+				t.Errorf("IsModelUnavailableError(%d, %q) = %v, want %v", tt.status, tt.body, got, tt.want)
+			}
+		})
+	}
+}

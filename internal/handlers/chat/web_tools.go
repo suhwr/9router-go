@@ -30,6 +30,29 @@ type parsedWebToolCall struct {
 	Arguments string
 }
 
+type servedRouteSinkKey struct{}
+
+// servedRouteSink records the concrete "provider/model" entry that succeeded
+// during dispatchChatBody so multi-round server-side tool loops can pin
+// synthesis rounds to the same healthy candidate instead of re-walking failed
+// combo members.
+type servedRouteSink struct {
+	entry string
+}
+
+func withServedRouteSink(ctx context.Context, sink *servedRouteSink) context.Context {
+	return context.WithValue(ctx, servedRouteSinkKey{}, sink)
+}
+
+func recordServedRoute(ctx context.Context, entry string) {
+	if entry == "" {
+		return
+	}
+	if sink, ok := ctx.Value(servedRouteSinkKey{}).(*servedRouteSink); ok && sink != nil {
+		sink.entry = entry
+	}
+}
+
 func builtInWebToolDefs() []map[string]any {
 	return []map[string]any{
 		{
@@ -237,6 +260,7 @@ func (h *ChatHandler) handleChatWithWebTools(
 
 	seenCalls := make(map[string]string) // key -> cached output
 	var toolsUsed []string
+	pinnedModel := ""
 
 	for round := 0; round <= maxWebToolRounds; round++ {
 		if round == maxWebToolRounds {
@@ -251,8 +275,26 @@ func (h *ChatHandler) handleChatWithWebTools(
 			return
 		}
 
+		sink := &servedRouteSink{}
+		roundCtx := withServedRouteSink(ctx, sink)
 		rec := httptest.NewRecorder()
-		h.dispatchChatBody(ctx, rec, r, roundBody, requestedModel, modelName, false)
+		if round > 0 && pinnedModel != "" {
+			// Pin synthesis rounds to the concrete candidate that succeeded on the
+			// prior round so we don't re-walk broken combo heads or lose provider
+			// mid-turn continuity (e.g. Gemini thought_signature).
+			h.dispatchChatBody(roundCtx, rec, r, roundBody, pinnedModel, pinnedModel, false)
+			if rec.Code >= 400 {
+				log.Info("webtools", "pinned model failed on synthesis round, falling back to combo",
+					"pinned", pinnedModel, "combo", modelName, "status", rec.Code)
+				pinnedModel = ""
+				sink = &servedRouteSink{}
+				roundCtx = withServedRouteSink(ctx, sink)
+				rec = httptest.NewRecorder()
+				h.dispatchChatBody(roundCtx, rec, r, roundBody, requestedModel, modelName, false)
+			}
+		} else {
+			h.dispatchChatBody(roundCtx, rec, r, roundBody, requestedModel, modelName, false)
+		}
 
 		if rec.Code >= 400 {
 			// If round 0 upstream model does not support tools, transparently fall back to plain chat.
@@ -263,6 +305,9 @@ func (h *ChatHandler) handleChatWithWebTools(
 			}
 			writeRecordedResponse(w, rec, toolsUsed, false)
 			return
+		}
+		if sink.entry != "" {
+			pinnedModel = sink.entry
 		}
 
 		rawResp := rec.Body.Bytes()

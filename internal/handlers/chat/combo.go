@@ -1331,6 +1331,19 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 						// deduped by the TTL cache inside
 						// recordModelCooldown.
 						h.recordModelCooldown(ctx, modelInfo.Provider, modelInfo.Model, connID, ue)
+						// A model-wide pause/outage (e.g. model_temporarily_paused)
+						// answers the same way on every connection to this provider.
+						// Lock all accounts for this model for the model cooldown
+						// window and advance to the next combo member immediately
+						// instead of wasting seconds walking every account.
+						if providers.IsModelUnavailableError(ue.StatusCode, ue.Body) {
+							log.Warn("combo", "model temporarily paused/unavailable across provider, next member",
+								"provider", modelInfo.Provider, "model", modelInfo.Model, "status", ue.StatusCode)
+							h.lockProviderModelAllConnections(ctx, modelInfo.Provider, modelInfo.Model, providers.ModelCooldownSec)
+							retry.note(ue)
+							lastErr = ue
+							break
+						}
 						// A prompt that does not fit this model fails the same
 						// way on every connection to it, so advancing to the
 						// next combo member is the only move that can succeed
@@ -1374,6 +1387,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 					"conn", connObjName(picked),
 					"ms", time.Since(attemptStart).Milliseconds(),
 				)
+				recordServedRoute(ctx, entry)
 				entrySuccess = true
 				break
 			}
@@ -1832,6 +1846,19 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 						// deduped by the TTL cache inside
 						// recordModelCooldown.
 						h.recordModelCooldown(ctx, modelInfo.Provider, modelInfo.Model, connID, ue)
+						// A model-wide pause/outage (e.g. model_temporarily_paused)
+						// answers the same way on every connection to this provider.
+						// Lock all accounts for this model for the model cooldown
+						// window and advance to the next combo member immediately
+						// instead of wasting seconds walking every account.
+						if providers.IsModelUnavailableError(ue.StatusCode, ue.Body) {
+							log.Warn("combo", "model temporarily paused/unavailable across provider, next member",
+								"provider", modelInfo.Provider, "model", modelInfo.Model, "status", ue.StatusCode)
+							h.lockProviderModelAllConnections(ctx, modelInfo.Provider, modelInfo.Model, providers.ModelCooldownSec)
+							retry.note(ue)
+							lastErr = ue
+							break
+						}
 						// A prompt that does not fit this model fails the same
 						// way on every connection to it, so advancing to the
 						// next combo member is the only move that can succeed
@@ -1875,6 +1902,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 					"conn", connObjName(picked),
 					"ms", time.Since(attemptStart).Milliseconds(),
 				)
+				recordServedRoute(ctx, entry)
 				entrySuccess = true
 				break
 			}

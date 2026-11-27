@@ -305,3 +305,85 @@ func TestHandleChatCompletions_ServerSideWebSearchLoopAndFallback(t *testing.T) 
 		}
 	})
 }
+
+func TestHandleChatCompletions_WebToolsPinsWinningComboCandidateAndSkipsPausedModel(t *testing.T) {
+	sqlDB, cleanup := setupChatTestDB(t)
+	defer cleanup()
+
+	var pausedHits atomic.Int32
+	pausedUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pausedHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":{"type":"service_unavailable","code":"model_temporarily_paused","message":"Model ini dijeda sementara. Silakan pilih model lain."}}`))
+	}))
+	defer pausedUpstream.Close()
+
+	var healthyRound atomic.Int32
+	healthyUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		round := healthyRound.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if round == 1 {
+			_, _ = w.Write([]byte(`{
+				"id":"chatcmpl-h1","object":"chat.completion","model":"deepseek-chat",
+				"choices":[{"index":0,"finish_reason":"tool_calls","message":{
+					"role":"assistant","content":null,
+					"tool_calls":[{"id":"call_news","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"berita terkini\"}"}}]
+				}}]
+			}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"id":"chatcmpl-h2","object":"chat.completion","model":"deepseek-chat",
+			"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Berita terkini hari ini berhasil diringkas."}}]
+		}`))
+	}))
+	defer healthyUpstream.Close()
+
+	origOA := providers.KnownProviders["openai"]
+	mockOA := origOA
+	mockOA.BaseURL = pausedUpstream.URL + "/v1/chat/completions"
+	providers.KnownProviders["openai"] = mockOA
+	defer func() { providers.KnownProviders["openai"] = origOA }()
+
+	origDS := providers.KnownProviders["deepseek"]
+	mockDS := origDS
+	mockDS.BaseURL = healthyUpstream.URL + "/v1/chat/completions"
+	providers.KnownProviders["deepseek"] = mockDS
+	defer func() { providers.KnownProviders["deepseek"] = origDS }()
+
+	// Seed a SECOND openai account so we prove model_temporarily_paused breaks out
+	// after 1 account (not walking all accounts) AND Round 2 pins directly to deepseek.
+	if _, err := sqlDB.Exec(`INSERT INTO providerConnections (id, provider, authType, name, priority, isActive, data, createdAt, updatedAt) VALUES
+		('conn-oa-2', 'openai', 'apikey', 'OpenAI 2', 2, 1, '{"apiKey":"sk-test-2"}', '2026-07-18T00:00:00Z', '2026-07-18T00:00:00Z')`); err != nil {
+		t.Fatalf("seed second openai conn: %v", err)
+	}
+	if _, err := sqlDB.Exec(`INSERT INTO combos (id, name, models, createdAt, updatedAt) VALUES
+		('combo-pin-test', 'shrn-pin-test', '["openai/paused-model","deepseek/deepseek-chat"]', '2026-07-18T00:00:00Z', '2026-07-18T00:00:00Z')`); err != nil {
+		t.Fatalf("seed combo: %v", err)
+	}
+
+	h := NewChatHandler(db.NewRepo(sqlDB))
+	h.WebTools = &stubWebToolExecutor{}
+
+	body := []byte(`{"model":"shrn-pin-test","stream":false,"messages":[{"role":"user","content":"berita terkini"}]}`)
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-9Router-Web-Tools", "auto")
+	rec := httptest.NewRecorder()
+
+	h.HandleChatCompletions(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := pausedHits.Load(); got != 1 {
+		t.Fatalf("expected paused model to be hit at most ONCE (skipped extra accounts & skipped on synthesis round), got %d hits", got)
+	}
+	if got := healthyRound.Load(); got != 2 {
+		t.Fatalf("expected healthy candidate to serve both Round 0 and pinned Round 1, got %d hits", got)
+	}
+	if !strings.Contains(rec.Body.String(), "Berita terkini hari ini berhasil diringkas.") {
+		t.Fatalf("unexpected final answer: %s", rec.Body.String())
+	}
+}

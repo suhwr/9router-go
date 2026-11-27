@@ -16,15 +16,15 @@ import (
 
 func TestHandleSearch_Success(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/search") {
-			t.Errorf("expected path /search, got %s", r.URL.Path)
+		if r.URL.Path != "/v1/responses" {
+			t.Errorf("expected path /v1/responses, got %s", r.URL.Path)
 		}
 		if auth := r.Header.Get("Authorization"); auth != "Bearer sk-test" {
 			t.Errorf("expected Bearer sk-test, got %q", auth)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"results":[{"title":"Result 1","url":"https://example.com/1"}]}`))
+		w.Write([]byte(`{"output_text":"Go proxy summary","output":[{"type":"message","content":[{"type":"output_text","text":"Go proxy summary","annotations":[{"type":"url_citation","url":"https://example.com/1","title":"Result 1"}]}]}]}`))
 	}))
 	defer upstream.Close()
 
@@ -96,6 +96,20 @@ func TestHandleSearch_HonorsSearchURL(t *testing.T) {
 }
 
 func TestHandleSearch_MissingModel(t *testing.T) {
+	// When model is omitted on an empty DB, defaultWebSearchModel falls back to
+	// built-in keyless Bing RSS search so /v1/search works out of the box.
+	bingMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><item><title>Hello Result</title><link>https://example.com/hello</link><description>Hello snippet</description></item></channel></rss>`))
+	}))
+	defer bingMock.Close()
+
+	origBing := providers.KnownProviders["bing"]
+	customBing := origBing
+	customBing.SearchURL = bingMock.URL
+	providers.KnownProviders["bing"] = customBing
+	defer func() { providers.KnownProviders["bing"] = origBing }()
+
 	database, cleanup := setupMultimodalTestDB(t)
 	defer cleanup()
 	repo := db.NewRepo(database)
@@ -108,8 +122,8 @@ func TestHandleSearch_MissingModel(t *testing.T) {
 
 	handler.HandleSearch(rec, req)
 
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("expected 400, got %d", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Errorf("expected 200 via keyless default search fallback, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -152,20 +166,26 @@ func TestHandleScrape_Success(t *testing.T) {
 }
 
 func TestHandleScrape_MissingModel(t *testing.T) {
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write([]byte(`<html><head><title>Scrape Page</title></head><body><h1>Hello</h1><p>Body text</p></body></html>`))
+	}))
+	defer page.Close()
+
 	database, cleanup := setupMultimodalTestDB(t)
 	defer cleanup()
 	repo := db.NewRepo(database)
 	handler := newTestMediaHandler(repo)
 
-	body := `{"url":"https://example.com"}`
+	body := `{"url":"` + page.URL + `"}`
 	req := httptest.NewRequest("POST", "/v1/scrape", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 
 	handler.HandleScrape(rec, req)
 
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("expected 400, got %d", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Errorf("expected 200 via built-in direct fetch fallback, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -485,7 +505,7 @@ func TestHandleWebFetch_missingFields(t *testing.T) {
 	}{
 		{"empty body", `{}`},
 		{"missing url", `{"model":"jina-reader/fetch"}`},
-		{"missing model", `{"url":"https://example.com"}`},
+		{"unknown provider", `{"model":"tavily","url":"https://example.com"}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

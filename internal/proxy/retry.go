@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"9router/proxy/internal/log"
+	"9router/proxy/internal/providers"
 )
 
 // transientRetryPolicy is the Go form of upstream's DEFAULT_RETRY_CONFIG
@@ -73,6 +74,12 @@ func retryTransientUpstream(
 	if !errors.As(err, &ue) {
 		return resp, err
 	}
+	// Do not sleep-retry a 503/502 when upstream explicitly reports a model-wide
+	// pause/outage (e.g. model_temporarily_paused): sleeping 2-3s x 3 only burns
+	// latency before combo failover moves to the next candidate.
+	if providers.IsModelUnavailableError(ue.StatusCode, ue.Body) {
+		return resp, err
+	}
 
 	policy, retryable := transientRetryPolicy[ue.StatusCode]
 	for attempt := 1; retryable && attempt <= policy.attempts; attempt++ {
@@ -94,6 +101,9 @@ func retryTransientUpstream(
 
 		resp, err = executeAttempt()
 		if !errors.As(err, &ue) {
+			return resp, err
+		}
+		if providers.IsModelUnavailableError(ue.StatusCode, ue.Body) {
 			return resp, err
 		}
 		_, retryable = transientRetryPolicy[ue.StatusCode]
