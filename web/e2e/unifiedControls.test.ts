@@ -56,21 +56,21 @@ describe('top bar', () => {
       const menu = page.getByRole('menu')
       await menu.waitFor()
 
-      // These were six buttons in the header strip before #224. Donate, theme,
-      // changelog and logout are the ones that must not have been dropped in
-      // the move.
-      for (const label of ['Donate', /Switch to (light|dark) mode/, 'Change Log', 'Logout']) {
-        await menu.getByRole('menuitem', { name: label }).waitFor()
+      try {
+        // These were six buttons in the header strip before #224. Donate, theme,
+        // changelog and logout are the ones that must not have been dropped in
+        // the move.
+        for (const label of ['Donate', /Switch to (light|dark) mode/, 'Change Log', 'Logout']) {
+          await menu.getByRole('menuitem', { name: label }).waitFor()
+        }
+
+        // This fork ships working EN/ID i18n in the top-bar menu.
+        expect(await menu.getByRole('menuitem', { name: /Language|Bahasa/ }).count()).toBe(1)
+      } finally {
+        // Leaving the menu open would stack a second panel over the next test's
+        // click target, so the inspection closes what it opened.
+        await page.keyboard.press('Escape')
       }
-
-      // Language is the one that went the other way (#240): the dashboard ships
-      // English only, and the item's handler was an empty function, so the menu
-      // offered a control that could not do anything.
-      expect(await menu.getByRole('menuitem', { name: 'Language' }).count()).toBe(0)
-
-      // Leaving the menu open would stack a second panel over the next test's
-      // click target, so the inspection closes what it opened.
-      await page.keyboard.press('Escape')
     },
     SLOW,
   )

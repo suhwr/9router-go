@@ -104,7 +104,7 @@
       </h2>
       <div class="flex items-center gap-2">
         <Button size="sm" onclick={() => onAddCustom('openai-compatible')} class="w-full sm:w-auto">
-          <Plus class="w-3.5 h-3.5 mr-1" /> Add Custom
+          <Plus class="w-3.5 h-3.5 mr-1" /> Add Custom Provider
         </Button>
         {#if onImport}
           <Button size="sm" variant="secondary" onclick={onImport} class="w-full sm:w-auto">
@@ -118,10 +118,10 @@
       <div class="flex flex-col sm:flex-row items-center justify-between gap-3 p-4 border border-dashed border-border rounded-xl text-text-muted text-xs bg-surface/30">
         <div class="flex items-center gap-2.5">
           <Server class="w-4 h-4 text-text-muted shrink-0" />
-          <span>No custom endpoints registered yet — click “Add Custom” to connect an OpenAI or Anthropic compatible API</span>
+          <span>No custom endpoints registered yet — click “Add Custom Provider” to connect an OpenAI or Anthropic compatible API</span>
         </div>
         <Button size="sm" variant="secondary" onclick={() => onAddCustom('openai-compatible')}>
-          <Plus class="w-3.5 h-3.5 mr-1" /> Add Custom
+          <Plus class="w-3.5 h-3.5 mr-1" /> New Endpoint
         </Button>
       </div>
     {:else}

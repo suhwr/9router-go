@@ -49,12 +49,23 @@ afterAll(async () => {
  * narrowest handle the markup supports.
  */
 function field(page: Page, label: string) {
+  const map: Record<string, RegExp> = {
+    Name: /^(Provider )?Name/,
+    Prefix: /^(Model Routing )?Prefix/,
+    'Base URL': /^Base URL/,
+  }
+  const pattern = map[label] ?? new RegExp(`^${label}`)
   return page
     .locator('label')
-    .filter({ hasText: new RegExp(`^${label}`) })
+    .filter({ hasText: pattern })
     .locator('xpath=..')
     .locator('input, textarea, select')
     .first()
+}
+
+async function openAdvanced(page: Page) {
+  const toggle = page.getByRole('button', { name: /Advanced Settings/ })
+  if (await toggle.isVisible()) await toggle.click()
 }
 
 describe('custom provider edit dialog (#234)', () => {
@@ -65,15 +76,17 @@ describe('custom provider edit dialog (#234)', () => {
     // row the dashboard actually polls back rather than a faked prop.
     await page.getByRole('button', { name: 'Add Custom Provider' }).click()
     await page.getByRole('radio', { name: /OpenAI/ }).first().waitFor()
+    await openAdvanced(page)
 
     await field(page, 'Name').fill('Poll Survivor')
     await field(page, 'Prefix').fill('pollsurvivor')
     await field(page, 'Base URL').fill('https://api.example.com/v1')
-    await page.getByRole('button', { name: 'Create', exact: true }).click()
+    await page.getByRole('button', { name: 'Create Endpoint', exact: true }).click()
 
     await page.getByText('OpenAI Compatible Details').waitFor()
     await page.getByRole('button', { name: 'Edit' }).click()
     await page.getByText('Edit OpenAI Compatible').waitFor()
+    await openAdvanced(page)
   }, SLOW)
 
   test(

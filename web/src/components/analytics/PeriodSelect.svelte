@@ -163,6 +163,7 @@
             <button
               type="button"
               role="option"
+              aria-label={o.label}
               aria-selected={value === o.value}
               onclick={() => select(o.value)}
               class="flex items-center justify-center py-1.5 px-1 rounded-lg text-xs font-mono font-medium transition-all {value === o.value
@@ -186,6 +187,7 @@
             <button
               type="button"
               role="option"
+              aria-label={o.label}
               aria-selected={value === o.value}
               onclick={() => select(o.value)}
               class="flex items-center justify-center py-1.5 px-2 rounded-lg text-xs font-medium transition-all {value === o.value

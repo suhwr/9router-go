@@ -36,12 +36,24 @@ afterAll(async () => {
  * handle the markup supports.
  */
 function field(page: Page, label: string) {
+  const map: Record<string, RegExp> = {
+    Name: /^(Provider )?Name/,
+    Prefix: /^(Model Routing )?Prefix/,
+    'Custom URL Suffix': /^(Custom (URL|Provider ID) Suffix|Provider ID Suffix)/,
+    'Base URL': /^Base URL/,
+  }
+  const pattern = map[label] ?? new RegExp(`^${label}`)
   return page
     .locator('label')
-    .filter({ hasText: new RegExp(`^${label}`) })
+    .filter({ hasText: pattern })
     .locator('xpath=..')
     .locator('input, textarea, select')
     .first()
+}
+
+async function openAdvanced(page: Page) {
+  const toggle = page.getByRole('button', { name: /Advanced Settings/ })
+  if (await toggle.isVisible()) await toggle.click()
 }
 
 /**
@@ -53,7 +65,7 @@ function field(page: Page, label: string) {
  * leaves no dialog behind, pass or fail.
  */
 async function closeOpenDialog(page: Page) {
-  const addButton = page.getByRole('button', { name: 'Create', exact: true })
+  const addButton = page.getByRole('button', { name: 'Create Endpoint', exact: true })
   if (await addButton.isVisible().catch(() => false)) {
     await page.keyboard.press('Escape')
     await addButton.waitFor({ state: 'hidden' })
@@ -72,6 +84,7 @@ describe('compatible provider name autofill', () => {
       await page.getByRole('link', { name: 'Providers' }).click()
       await page.getByRole('button', { name: 'Add Custom Provider' }).click()
       await page.getByRole('radio', { name: /OpenAI/ }).first().waitFor()
+      await openAdvanced(page)
 
       await field(page, 'Name').fill('No Prefix Node')
       expect(await field(page, 'Prefix').inputValue()).toBe('no-prefix-node')
@@ -83,10 +96,11 @@ describe('compatible provider name autofill', () => {
       await field(page, 'Base URL').fill('https://api.example.com/v1')
 
       try {
-        await page.getByRole('button', { name: 'Create', exact: true }).click()
+        await page.getByRole('button', { name: 'Create Endpoint', exact: true }).click()
         await page.getByText('OpenAI Compatible Details').waitFor()
         await page.getByRole('button', { name: 'Edit' }).click()
         await page.getByText('Edit OpenAI Compatible').waitFor()
+        await openAdvanced(page)
         expect(await field(page, 'Prefix').inputValue()).toBe('acme-gateway-2')
         expect(await field(page, 'Custom URL Suffix').inputValue()).toBe('acme-gateway-2')
       } finally {
@@ -102,6 +116,7 @@ describe('compatible provider name autofill', () => {
       await page.getByRole('link', { name: 'Providers' }).click()
       await page.getByRole('button', { name: 'Add Custom Provider' }).click()
       await page.getByRole('radio', { name: /OpenAI/ }).first().waitFor()
+      await openAdvanced(page)
 
       await field(page, 'Name').fill('Manual Namespace')
       await field(page, 'Prefix').fill('manual-prefix')
@@ -112,10 +127,11 @@ describe('compatible provider name autofill', () => {
       await field(page, 'Base URL').fill('https://api.example.com/v1')
 
       try {
-        await page.getByRole('button', { name: 'Create', exact: true }).click()
+        await page.getByRole('button', { name: 'Create Endpoint', exact: true }).click()
         await page.getByText('OpenAI Compatible Details').waitFor()
         await page.getByRole('button', { name: 'Edit' }).click()
         await page.getByText('Edit OpenAI Compatible').waitFor()
+        await openAdvanced(page)
         expect(await field(page, 'Prefix').inputValue()).toBe('manual-prefix')
         expect(await field(page, 'Custom URL Suffix').inputValue()).toBe('mnsfx')
       } finally {
@@ -131,6 +147,7 @@ describe('compatible provider name autofill', () => {
       await page.getByRole('link', { name: 'Providers' }).click()
       await page.getByRole('button', { name: 'Add Custom Provider' }).click()
       await page.getByRole('radio', { name: /OpenAI/ }).first().waitFor()
+      await openAdvanced(page)
 
       // A free name: both identifiers report available.
       await field(page, 'Name').fill('Availability Probe')
@@ -159,7 +176,7 @@ describe('compatible provider name autofill', () => {
       await page.getByText('available', { exact: true }).first().waitFor()
 
       await page.keyboard.press('Escape')
-      await page.getByRole('button', { name: 'Create', exact: true }).waitFor({ state: 'hidden' })
+      await page.getByRole('button', { name: 'Create Endpoint', exact: true }).waitFor({ state: 'hidden' })
     },
     60_000,
   )

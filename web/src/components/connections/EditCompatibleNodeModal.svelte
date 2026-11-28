@@ -116,7 +116,7 @@
 </script>
 
 {#if node}
-  <Modal {isOpen} title={`Edit ${isAnthropic ? 'Anthropic' : 'OpenAI'} Endpoint`} {onClose}>
+  <Modal {isOpen} title={`Edit ${isAnthropic ? 'Anthropic' : 'OpenAI'} Compatible`} {onClose}>
     <div class="flex flex-col gap-4">
       <!-- 1. Core Fields -->
       <div class="space-y-3">

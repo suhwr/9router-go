@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,66 @@ import (
 	"github.com/openai/openai-go"
 	openaiOption "github.com/openai/openai-go/option"
 )
+
+// sdkDoer bridges *http.Client into the official OpenAI and Anthropic SDKs
+// while preserving the router's wire contract: dead keep-alive socket retry,
+// TLS/proxy replay, identity-gzip unwrapping, and bounded non-200 body reading
+// that keeps the HTTP status and any partial bytes even when the upstream
+// truncates the error body (the SDKs' own >=400 handler runs an unbounded
+// io.ReadAll and drops partial bytes on io.ErrUnexpectedEOF).
+type sdkDoer struct {
+	client  *http.Client
+	headers map[string]string
+	body    []byte
+	rawURL  string
+}
+
+func (d *sdkDoer) Do(req *http.Request) (*http.Response, error) {
+	resp, err := send(d.client, req)
+
+	switch {
+	case isCertificateFailure(err):
+		if strictTLSRequested() {
+			break
+		}
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		log.Warn("proxy", "TLS verification failed, retrying without certificate verification", "url", d.rawURL, "error", err)
+		if resp, err = replayInsecureTLS(req.Context(), proxyURLFor(d.client), req.Method, d.rawURL, d.headers, d.body); err != nil {
+			return nil, fmt.Errorf("upstream request after insecure TLS retry: %w", err)
+		}
+	case isProxyFailure(err, resp):
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		if strictOnly(req.Context()) || forbidsDirectReplay(d.client) || proxiesViaAssignment(d.client) {
+			return nil, fmt.Errorf("assigned proxy failed, refusing to route direct (%w): %w", err, ErrStrictProxyRequired)
+		}
+		log.Warn("proxy", "request through the proxy failed, retrying direct", "url", d.rawURL, "error", err)
+		if resp, err = replayDirect(req.Context(), req.Method, d.rawURL, d.headers, d.body); err != nil {
+			return nil, fmt.Errorf("upstream request direct after proxy failure: %w", err)
+		}
+	}
+
+	if err != nil {
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, err
+	}
+	activeReq := req
+	if resp.Request != nil {
+		activeReq = resp.Request
+	}
+	UnwrapIdentityGzip(activeReq, resp)
+	if resp.StatusCode != http.StatusOK {
+		errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 1*1024*1024))
+		_ = resp.Body.Close()
+		return nil, &UpstreamError{StatusCode: resp.StatusCode, Body: errBody, Header: resp.Header, ReadErr: readErr}
+	}
+	return resp, nil
+}
 
 // ForwardOpenAI sends a request to the provider endpoint using the official SDK client
 // (Anthropic SDK for Claude endpoints, OpenAI SDK for OpenAI and OpenAI-compatible providers).
@@ -90,10 +151,11 @@ func forwardAnthropicSDK(ctx context.Context, client *http.Client, cfg *provider
 	}
 
 	baseURL = strings.TrimRight(baseURL, "/")
+	doer := &sdkDoer{client: client, headers: headers, body: body, rawURL: cfg.BaseURL}
 	return retryTransientUpstream(ctx, func(c context.Context) (*http.Response, error) {
 		opts := []anthropicOption.RequestOption{
 			anthropicOption.WithBaseURL(baseURL),
-			anthropicOption.WithHTTPClient(client),
+			anthropicOption.WithHTTPClient(doer),
 			anthropicOption.WithMaxRetries(0),
 		}
 		for k, v := range headers {
@@ -103,29 +165,18 @@ func forwardAnthropicSDK(ctx context.Context, client *http.Client, cfg *provider
 		sdkClient := anthropic.NewClient(opts...)
 		var resp *http.Response
 		err := sdkClient.Execute(c, http.MethodPost, path, bytes.NewReader(body), &resp)
-		if resp != nil {
-			UnwrapIdentityGzip(nil, resp)
-			if resp.StatusCode != http.StatusOK {
-				errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 1*1024*1024))
-				_ = resp.Body.Close()
-				return nil, &UpstreamError{StatusCode: resp.StatusCode, Body: errBody, Header: resp.Header, ReadErr: readErr}
-			}
-			return resp, nil
-		}
 		if err != nil {
-			switch {
-			case isCertificateFailure(err):
-				if !strictTLSRequested() {
-					log.Warn("proxy", "TLS verification failed, retrying without certificate verification", "url", cfg.BaseURL, "error", err)
-					return replayInsecureTLS(c, proxyURLFor(client), "POST", cfg.BaseURL, headers, body)
-				}
-			case isProxyFailure(err, resp):
-				if !strictOnly(c) && !forbidsDirectReplay(client) && !proxiesViaAssignment(client) {
-					log.Warn("proxy", "request through the proxy failed, retrying direct", "url", cfg.BaseURL, "error", err)
-					return replayDirect(c, "POST", cfg.BaseURL, headers, body)
-				}
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			var ue *UpstreamError
+			if errors.As(err, &ue) {
+				return nil, ue
 			}
 			return nil, fmt.Errorf("anthropic sdk to %s: %w", cfg.BaseURL, err)
+		}
+		if resp != nil {
+			return resp, nil
 		}
 		return nil, fmt.Errorf("anthropic sdk returned empty response")
 	})
@@ -183,10 +234,11 @@ func forwardOpenAISDK(ctx context.Context, client *http.Client, cfg *providers.P
 	}
 
 	baseURL = strings.TrimRight(baseURL, "/")
+	doer := &sdkDoer{client: client, headers: headers, body: body, rawURL: cfg.BaseURL}
 	return retryTransientUpstream(ctx, func(c context.Context) (*http.Response, error) {
 		opts := []openaiOption.RequestOption{
 			openaiOption.WithBaseURL(baseURL),
-			openaiOption.WithHTTPClient(client),
+			openaiOption.WithHTTPClient(doer),
 			openaiOption.WithMaxRetries(0),
 		}
 		for k, v := range headers {
@@ -196,29 +248,18 @@ func forwardOpenAISDK(ctx context.Context, client *http.Client, cfg *providers.P
 		sdkClient := openai.NewClient(opts...)
 		var resp *http.Response
 		err := sdkClient.Execute(c, http.MethodPost, path, bytes.NewReader(body), &resp)
-		if resp != nil {
-			UnwrapIdentityGzip(nil, resp)
-			if resp.StatusCode != http.StatusOK {
-				errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 1*1024*1024))
-				_ = resp.Body.Close()
-				return nil, &UpstreamError{StatusCode: resp.StatusCode, Body: errBody, Header: resp.Header, ReadErr: readErr}
-			}
-			return resp, nil
-		}
 		if err != nil {
-			switch {
-			case isCertificateFailure(err):
-				if !strictTLSRequested() {
-					log.Warn("proxy", "TLS verification failed, retrying without certificate verification", "url", cfg.BaseURL, "error", err)
-					return replayInsecureTLS(c, proxyURLFor(client), "POST", cfg.BaseURL, headers, body)
-				}
-			case isProxyFailure(err, resp):
-				if !strictOnly(c) && !forbidsDirectReplay(client) && !proxiesViaAssignment(client) {
-					log.Warn("proxy", "request through the proxy failed, retrying direct", "url", cfg.BaseURL, "error", err)
-					return replayDirect(c, "POST", cfg.BaseURL, headers, body)
-				}
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			var ue *UpstreamError
+			if errors.As(err, &ue) {
+				return nil, ue
 			}
 			return nil, fmt.Errorf("openai sdk to %s: %w", cfg.BaseURL, err)
+		}
+		if resp != nil {
+			return resp, nil
 		}
 		return nil, fmt.Errorf("openai sdk returned empty response")
 	})

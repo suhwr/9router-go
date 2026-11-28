@@ -16,7 +16,13 @@ import (
 // Call it after client.Do on every request that pinned identity — the shared
 // doRequestOnce path and the provider lanes that build their own requests.
 func UnwrapIdentityGzip(req *http.Request, resp *http.Response) {
-	if req == nil || resp == nil || resp.Body == nil {
+	if resp == nil || resp.Body == nil {
+		return
+	}
+	if req == nil {
+		req = resp.Request
+	}
+	if req == nil {
 		return
 	}
 	if req.Header.Get("Accept-Encoding") != "identity" {

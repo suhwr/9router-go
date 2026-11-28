@@ -23,6 +23,11 @@ function timeoutInput(page: Page) {
   return page.locator('#total-request-timeout')
 }
 
+async function openRoutingSettings(page: Page) {
+  await page.getByRole('button', { name: /Routing & Prompts/ }).click()
+  await timeoutInput(page).waitFor()
+}
+
 beforeAll(async () => {
   app = await startDashboard(PORT)
   page = app.page
@@ -37,13 +42,13 @@ describe('total request timeout', () => {
     'saves the value and shows it again after a reload',
     async () => {
       await page.getByRole('link', { name: /Settings/ }).click()
-      await timeoutInput(page).waitFor()
+      await openRoutingSettings(page)
 
       await timeoutInput(page).fill('600000')
       await page.getByRole('button', { name: /Save/ }).first().click()
 
       await page.reload()
-      await timeoutInput(page).waitFor()
+      await openRoutingSettings(page)
       expect(await timeoutInput(page).inputValue()).toBe('600000')
     },
     SLOW,
@@ -53,12 +58,12 @@ describe('total request timeout', () => {
     'turning it off with 0 is stored as off rather than dropped',
     async () => {
       await page.getByRole('link', { name: /Settings/ }).click()
-      await timeoutInput(page).waitFor()
+      await openRoutingSettings(page)
 
       await timeoutInput(page).fill('0')
       await page.getByRole('button', { name: /Save/ }).first().click()
       await page.reload()
-      await timeoutInput(page).waitFor()
+      await openRoutingSettings(page)
 
       expect(await timeoutInput(page).inputValue()).toBe('0')
     },

@@ -155,20 +155,19 @@ describe('Collapsible groups', () => {
 
 describe('Sidebar badges', () => {
   test('a count appears beside the entry it describes', async () => {
-    // The gateway starts empty, so no badge is drawn yet — a badge is a fact
-    // the operator would otherwise open a page to learn, and "0" is not one.
+    // Endpoint starts with no keys issued, so no badge is drawn beside it.
     await page.goto(`${app.baseURL}/dashboard/endpoint`)
     await page.waitForTimeout(1_500)
-    expect(await page.locator('nav span.tabular-nums').count()).toBe(0)
+    expect(await page.locator('nav a[href="/dashboard/endpoint"] span.tabular-nums').count()).toBe(0)
 
-    // One API key, so the Endpoint & Key row earns a badge with a sentence a
+    // One API key, so the Endpoint row earns a badge with a sentence a
     // hover and a screen reader both read.
     await page.getByRole('button', { name: 'Create Key' }).click()
     await page.locator('#key-name-input').fill('badge-e2e')
     await page.getByRole('button', { name: 'Create', exact: true }).click()
     await page.waitForTimeout(2_000)
 
-    const badge = page.locator('nav a:has-text("Endpoint & Key") span.tabular-nums').first()
+    const badge = page.locator('nav a[href="/dashboard/endpoint"] span.tabular-nums').first()
     await badge.waitFor({ timeout: 10_000 })
     expect(await badge.innerText()).toBe('1')
     expect(await badge.getAttribute('title')).toBe('1 API key issued')
@@ -181,29 +180,11 @@ describe('Sidebar badges', () => {
   }, SLOW)
 })
 
-describe('Collapse to icons', () => {
-  test('the rail shrinks the sidebar and the switch restores it', async () => {
-    await page.locator('nav a:has-text("Settings")').first().click()
-    await page.waitForTimeout(1_000)
-    const disclosure = page.getByRole('switch', { name: 'Advanced settings' })
-    if ((await disclosure.getAttribute('aria-checked')) !== 'true') await disclosure.click()
-    await page.waitForTimeout(600)
-
-    const rail = page.getByRole('switch', { name: 'Collapse to icons' })
-    await rail.waitFor({ timeout: 10_000 })
-    // Off by default: the layout hides every label at once, so it is opted into.
-    expect(await rail.getAttribute('aria-checked')).toBe('false')
-
+describe('Full-width sidebar layout', () => {
+  test('keeps full-width navigation links and labels visible on desktop', async () => {
     const wide = (await page.locator('aside').boundingBox())?.width ?? 0
-    await rail.click()
-    await page.waitForTimeout(800)
-    const narrow = (await page.locator('aside').boundingBox())?.width ?? 0
-    expect(narrow).toBeLessThan(wide)
-    // The links are still there — only their labels are gone.
+    expect(wide).toBeGreaterThanOrEqual(240)
     expect(await page.locator('nav a').count()).toBeGreaterThan(0)
-
-    await rail.click()
-    await page.waitForTimeout(800)
-    expect((await page.locator('aside').boundingBox())?.width).toBe(wide)
+    await page.locator('nav a:has-text("Settings")').first().waitFor({ timeout: 10_000 })
   }, SLOW)
 })

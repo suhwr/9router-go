@@ -24,9 +24,15 @@ let app: Dashboard
 let page: Page
 
 function field(page: Page, label: string) {
+  const map: Record<string, RegExp> = {
+    Name: /^(Provider )?Name/,
+    Prefix: /^(Model Routing )?Prefix/,
+    'Base URL': /^Base URL/,
+  }
+  const pattern = map[label] ?? new RegExp(`^${label}`)
   return page
     .locator('label')
-    .filter({ hasText: new RegExp(`^${label}`) })
+    .filter({ hasText: pattern })
     .locator('xpath=..')
     .locator('input, textarea, select')
     .first()
@@ -48,11 +54,12 @@ describe('provider thinking selector (#1214)', () => {
       await page.getByRole('link', { name: 'Providers' }).click()
       await page.getByRole('button', { name: 'Add Custom Provider' }).click()
       await page.getByRole('radio', { name: /OpenAI/ }).first().waitFor()
+      await page.getByRole('button', { name: /Advanced Settings/ }).click()
 
       await field(page, 'Name').fill('AMD Radeon')
       await field(page, 'Prefix').fill('amd')
       await field(page, 'Base URL').fill('https://developer.amd.com.cn/radeon/api/v1')
-      await page.getByRole('button', { name: 'Create', exact: true }).click()
+      await page.getByRole('button', { name: 'Create Endpoint', exact: true }).click()
 
       await page.getByText('OpenAI Compatible Details').waitFor()
       await page.waitForURL('**/dashboard/providers/openai-compatible-*')

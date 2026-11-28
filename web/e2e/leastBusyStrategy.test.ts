@@ -33,6 +33,7 @@ beforeAll(async () => {
   app = await startDashboard(PORT)
   page = app.page
   await page.goto(`${app.baseURL}/dashboard/profile`)
+  await page.getByRole('button', { name: /Routing & Prompts/ }).click()
   await page.locator('#fallback-strat').waitFor()
 }, 120_000)
 

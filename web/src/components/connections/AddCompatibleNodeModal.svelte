@@ -309,10 +309,12 @@
       <label class="text-xs font-semibold text-text-muted uppercase tracking-wider block">
         API Protocol Format
       </label>
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5" role="radiogroup" aria-label="API Protocol Format">
         {#if allowedTypes.includes('openai-compatible')}
           <button
             type="button"
+            role="radio"
+            aria-checked={selectedType === 'openai-compatible'}
             onclick={() => selectType('openai-compatible')}
             class="flex items-center gap-3 p-3 rounded-xl border text-left transition-all cursor-pointer {selectedType === 'openai-compatible'
               ? 'border-emerald-500 bg-emerald-500/10 shadow-xs'
@@ -336,6 +338,8 @@
         {#if allowedTypes.includes('anthropic-compatible')}
           <button
             type="button"
+            role="radio"
+            aria-checked={selectedType === 'anthropic-compatible'}
             onclick={() => selectType('anthropic-compatible')}
             class="flex items-center gap-3 p-3 rounded-xl border text-left transition-all cursor-pointer {selectedType === 'anthropic-compatible'
               ? 'border-purple-500 bg-purple-500/10 shadow-xs'
@@ -359,6 +363,8 @@
         {#if allowedTypes.includes('custom-embedding')}
           <button
             type="button"
+            role="radio"
+            aria-checked={selectedType === 'custom-embedding'}
             onclick={() => selectType('custom-embedding')}
             class="flex items-center gap-3 p-3 rounded-xl border text-left transition-all cursor-pointer {selectedType === 'custom-embedding'
               ? 'border-brand-500 bg-brand-500/10 shadow-xs'

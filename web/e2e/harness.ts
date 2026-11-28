@@ -76,7 +76,8 @@ export async function startDashboard(port: number): Promise<Dashboard> {
   const baseURL = `http://127.0.0.1:${port}`
   await waitForServer(baseURL, server)
 
-  const browser: Browser = await chromium.launch()
+  const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined
+  const browser: Browser = await chromium.launch(executablePath ? { executablePath } : undefined)
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
 
   await page.goto(`${baseURL}/login`)
@@ -184,6 +185,10 @@ export async function openRowMenu(page: Page, keyName: string): Promise<void> {
  * about them has to open it first, the way a reader reaches it.
  */
 export async function openUsageTrend(page: Page): Promise<void> {
-  await page.getByRole('button', { name: 'Toggle Usage trend' }).click()
+  const toggle = page.getByRole('button', { name: 'Toggle Usage trend' })
+  await toggle.waitFor()
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
+    await toggle.click()
+  }
   await page.getByRole('img', { name: 'Usage trend chart' }).waitFor()
 }

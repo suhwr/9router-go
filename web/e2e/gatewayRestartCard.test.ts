@@ -37,6 +37,7 @@ beforeAll(async () => {
   app = await startDashboard(PORT)
   page = app.page
   await page.goto(`${app.baseURL}/dashboard/profile`)
+  await page.getByRole('button', { name: /Display & Navigation/ }).click()
   await page.getByRole('heading', { name: 'Gateway Process' }).waitFor()
 }, 120_000)
 

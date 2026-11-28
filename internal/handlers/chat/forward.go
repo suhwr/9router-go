@@ -344,7 +344,7 @@ func (h *ChatHandler) handleStreamResponse(ctx context.Context, w http.ResponseW
 			}
 			frame := append([]byte("data: "), payload...)
 			frame = append(frame, '\n', '\n')
-			metrics.ResponseBuf.Write(frame)
+			_, _ = metrics.ResponseBuf.Write(frame)
 			metrics.NoteOutput(time.Now())
 			if _, werr := hw.Write(frame); werr != nil {
 				writeErr = werr
@@ -378,7 +378,7 @@ func (h *ChatHandler) handleStreamResponse(ctx context.Context, w http.ResponseW
 			if !sawDone && ctx.Err() == nil {
 				code, message := internalproxy.ClassifyStreamAbort(err)
 				errFrame := internalproxy.BuildStreamErrorBytes(code, message, internalproxy.SSEFormatOpenAI)
-				metrics.ResponseBuf.Write(errFrame)
+				_, _ = metrics.ResponseBuf.Write(errFrame)
 				_, _ = hw.Write(errFrame)
 				if flusher != nil {
 					flusher.Flush()
@@ -389,7 +389,7 @@ func (h *ChatHandler) handleStreamResponse(ctx context.Context, w http.ResponseW
 		if sawInbandErr && !sawCleanStop {
 			if !sawDone {
 				doneFrame := []byte("data: [DONE]\n\n")
-				metrics.ResponseBuf.Write(doneFrame)
+				_, _ = metrics.ResponseBuf.Write(doneFrame)
 				_, _ = hw.Write(doneFrame)
 				if flusher != nil {
 					flusher.Flush()
@@ -403,7 +403,7 @@ func (h *ChatHandler) handleStreamResponse(ctx context.Context, w http.ResponseW
 			// + [DONE] and report a failure so telemetry/logs do not mark a
 			// truncated stream as HTTP 200 success.
 			truncFrames := []byte("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"network_error\"}]}\n\ndata: [DONE]\n\n")
-			metrics.ResponseBuf.Write(truncFrames)
+			_, _ = metrics.ResponseBuf.Write(truncFrames)
 			_, _ = hw.Write(truncFrames)
 			if flusher != nil {
 				flusher.Flush()

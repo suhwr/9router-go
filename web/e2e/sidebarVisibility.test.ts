@@ -27,6 +27,7 @@ afterAll(async () => {
 /** Opens Settings and unfolds the advanced section. */
 async function openAdvancedSettings() {
   await page.getByRole('link', { name: 'Settings' }).click()
+  await page.getByRole('button', { name: /Display & Navigation/ }).click()
   const disclosure = page.getByRole('switch', { name: 'Advanced settings' })
   await disclosure.waitFor({ timeout: 10_000 })
   if ((await disclosure.getAttribute('aria-checked')) !== 'true') {
@@ -64,13 +65,14 @@ describe('Settings › Sidebar', () => {
 
     // The entry must be on screen, or the test would pass on a switch that
     // hides something already absent.
-    await page.getByRole('link', { name: 'Quota Tracker' }).waitFor({ timeout: 10_000 })
+    const quotaLink = page.locator('nav a[href="/dashboard/quota"]')
+    await quotaLink.waitFor({ timeout: 10_000 })
 
     await quotaSwitch.click()
 
     expect(await quotaSwitch.getAttribute('aria-checked')).toBe('false')
     await saveSettings()
-    await page.getByRole('link', { name: 'Quota Tracker' }).waitFor({ state: 'detached', timeout: 10_000 })
+    await quotaLink.waitFor({ state: 'detached', timeout: 10_000 })
   }, SLOW)
 
   test('the entry comes back when the switch is turned on again', async () => {
@@ -82,7 +84,7 @@ describe('Settings › Sidebar', () => {
 
     expect(await quotaSwitch.getAttribute('aria-checked')).toBe('true')
     await saveSettings()
-    await page.getByRole('link', { name: 'Quota Tracker' }).waitFor({ timeout: 10_000 })
+    await page.locator('nav a[href="/dashboard/quota"]').waitFor({ timeout: 10_000 })
   }, SLOW)
 
   test('the entry the panel lives behind cannot be switched off', async () => {

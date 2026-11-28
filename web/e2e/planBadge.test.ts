@@ -32,7 +32,7 @@ async function shot(name: string): Promise<void> {
   await page
     .locator('[data-plan-badge]')
     .first()
-    .locator('xpath=ancestor::div[contains(@class,"rounded-[14px]")][1]')
+    .locator('xpath=ancestor::div[contains(@class,"rounded-xl")][1]')
     .screenshot({ path: `${dir}/${name}.png` })
 }
 
@@ -93,15 +93,15 @@ afterAll(async () => {
 async function expandGroups(): Promise<void> {
   // The sections are drawn from the connection list, which arrives after the
   // first paint: without this wait the count is 0 and the loop is a no-op.
-  await page.locator('section > button[aria-expanded]').first().waitFor({ timeout: SLOW })
-  const collapsed = page.locator('section > button[aria-expanded="false"]')
+  await page.locator('section button[aria-expanded]').first().waitFor({ timeout: SLOW })
+  const collapsed = page.locator('section button[aria-expanded="false"]')
   for (let i = 0, n = await collapsed.count(); i < n; i++) await collapsed.first().click()
 }
 
 /** The plan badge inside the card whose account name is `name`. */
 function badgeFor(name: string) {
   return page
-    .locator('div.rounded-\\[14px\\]')
+    .locator('div.rounded-xl')
     .filter({ hasText: name })
     .locator('[data-plan-badge]')
 }

@@ -333,7 +333,7 @@
       if (e.target === e.currentTarget) closeDetail()
     }}
   >
-    <div class="w-full max-w-3xl max-h-[82vh] rounded-2xl bg-surface border border-border shadow-xl flex flex-col overflow-hidden">
+    <div class="w-full max-w-4xl lg:max-w-5xl max-h-[85vh] rounded-2xl bg-surface border border-border shadow-xl flex flex-col overflow-hidden">
       <!-- Modal Header -->
       <div class="px-6 py-4 border-b border-border flex items-center justify-between bg-surface-2">
         <div class="flex flex-wrap items-center gap-2">
