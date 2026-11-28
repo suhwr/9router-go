@@ -1930,12 +1930,31 @@ export const api = {
     let model = ''
     let finish = ''
     let tokens: number | null = null
+    let sawDone = false
+
+    const makeStreamError = (msg: string): ApiError & {
+      streamMeta?: { model: string; tokens: number | null; finish: string; text: string; reasoning: string }
+    } => {
+      const err = new ApiError(msg, res.status) as ApiError & {
+        streamMeta?: { model: string; tokens: number | null; finish: string; text: string; reasoning: string }
+      }
+      err.streamMeta = { model, tokens, finish, text, reasoning }
+      return err
+    }
 
     // One SSE frame per `data:` line: the engine forwards upstream chunks
     // unchanged, so the shape is the OpenAI delta and not a private one.
     const applyFrame = (raw: string) => {
-      const frame = JSON.parse(raw) as Record<string, any>
-      if (frame?.error) throw new ApiError(formatApiError(frame.error, 'stream error'), res.status)
+      let frame: Record<string, any>
+      try {
+        frame = JSON.parse(raw) as Record<string, any>
+      } catch {
+        return
+      }
+      if (frame?.error) {
+        const baseMsg = formatApiError(frame.error, 'stream error')
+        throw makeStreamError(baseMsg)
+      }
       if (typeof frame?.model === 'string' && frame.model) model = frame.model
       if (typeof frame?.usage?.total_tokens === 'number') tokens = frame.usage.total_tokens
       const choice = frame?.choices?.[0]
@@ -1958,6 +1977,18 @@ export const api = {
       }
     }
 
+    const processLine = (line: string) => {
+      const trimmed = line.trim()
+      if (!trimmed.startsWith('data:')) return
+      const data = trimmed.slice(5).trim()
+      if (!data) return
+      if (data === '[DONE]') {
+        sawDone = true
+        return
+      }
+      applyFrame(data)
+    }
+
     try {
       for (;;) {
         const { done, value } = await reader.read()
@@ -1966,11 +1997,16 @@ export const api = {
         const lines = buffer.split('\n')
         buffer = lines.pop() || ''
         for (const line of lines) {
-          const trimmed = line.trim()
-          if (!trimmed.startsWith('data:')) continue
-          const data = trimmed.slice(5).trim()
-          if (!data || data === '[DONE]') continue
-          applyFrame(data)
+          processLine(line)
+        }
+      }
+      // Flush any final decoded UTF-8 bytes and trailing SSE line that was not
+      // terminated by a newline (so final finish_reason / usage / error frames
+      // are never dropped at EOF).
+      buffer += decoder.decode()
+      if (buffer.trim()) {
+        for (const line of buffer.split('\n')) {
+          processLine(line)
         }
       }
     } finally {
@@ -1978,6 +2014,13 @@ export const api = {
       // is what the operator saw, and throwing it away would misreport what the
       // gateway actually did.
       void reader.cancel().catch(() => {})
+    }
+
+    // If the stream closed without [DONE] and without any finish_reason while
+    // not user-aborted, mark it as an incomplete network drop rather than a
+    // clean completion.
+    if (!sawDone && !finish && !handlers.signal?.aborted) {
+      finish = 'network_error'
     }
 
     return { model, tokens, finish, text, reasoning }

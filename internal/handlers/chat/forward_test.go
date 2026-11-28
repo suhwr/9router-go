@@ -617,3 +617,100 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
+
+type failingTailReader struct {
+	chunks [][]byte
+	idx    int
+	err    error
+}
+
+func (r *failingTailReader) Read(p []byte) (int, error) {
+	if r.idx < len(r.chunks) {
+		n := copy(p, r.chunks[r.idx])
+		r.idx++
+		return n, nil
+	}
+	return 0, r.err
+}
+
+func TestHandleStreamResponse_MidStreamInbandErrorAfterLengthFailsAndTerminates(t *testing.T) {
+	h, cleanup := setupHandlerForForward(t)
+	defer cleanup()
+
+	// Exact Weize wire shape: reasoning deltas -> finish_reason=length -> in-band error without [DONE].
+	stream := "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"},\"index\":0}]}\n\n" +
+		"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\",\"index\":0}],\"usage\":{\"completion_tokens\":1024}}\n\n" +
+		"data: {\"error\":{\"message\":\"Koneksi inferensi stream terputus sementara.\",\"code\":\"wz_stream_interrupted\"}}\n\n"
+
+	rec := httptest.NewRecorder()
+	metrics := &streamMetrics{}
+	err := h.handleStreamResponse(context.Background(), rec, strings.NewReader(stream), false, time.Now(), metrics)
+	if err == nil {
+		t.Fatal("expected mid-stream in-band error after length truncation to return an error, got nil")
+	}
+	var ue *upstreamError
+	if !errors.As(err, &ue) {
+		t.Fatalf("expected *upstreamError, got %T: %v", err, err)
+	}
+	if ue.StatusCode != http.StatusBadGateway {
+		t.Errorf("expected 502 status, got %d", ue.StatusCode)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "wz_stream_interrupted") {
+		t.Errorf("expected upstream error payload relayed to client, got %q", body)
+	}
+	if !strings.HasSuffix(body, "data: [DONE]\n\n") {
+		t.Errorf("expected closing [DONE] sentinel after in-band error, got %q", body)
+	}
+}
+
+func TestHandleStreamResponse_PrematureOpenAIEOFEmitsNetworkErrorAndFails(t *testing.T) {
+	h, cleanup := setupHandlerForForward(t)
+	defer cleanup()
+
+	// Upstream closes cleanly after partial OpenAI content with no finish_reason and no [DONE].
+	stream := "data: {\"choices\":[{\"delta\":{\"content\":\"half\"},\"finish_reason\":null,\"index\":0}]}\n\n"
+	rec := httptest.NewRecorder()
+	err := h.handleStreamResponse(context.Background(), rec, strings.NewReader(stream), false, time.Now(), &streamMetrics{})
+	if err == nil {
+		t.Fatal("expected premature OpenAI stream EOF to return an error, got nil")
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"finish_reason":"network_error"`) {
+		t.Errorf("expected synthesized network_error terminal frame, got %q", body)
+	}
+	if !strings.HasSuffix(body, "data: [DONE]\n\n") {
+		t.Errorf("expected closing [DONE] sentinel, got %q", body)
+	}
+}
+
+func TestHandleStreamResponse_ReadErrorEmitsInbandErrorFrame(t *testing.T) {
+	h, cleanup := setupHandlerForForward(t)
+	defer cleanup()
+
+	reader := &failingTailReader{
+		chunks: [][]byte{
+			[]byte("data: {\"choices\":[{\"delta\":{\"content\":\"hello\"},\"index\":0}]}\n\n"),
+		},
+		err: io.ErrUnexpectedEOF,
+	}
+	rec := httptest.NewRecorder()
+	err := h.handleStreamResponse(context.Background(), rec, reader, false, time.Now(), &streamMetrics{})
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("expected io.ErrUnexpectedEOF, got %v", err)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"upstream connection lost"`) {
+		t.Errorf("expected in-band stream abort error frame, got %q", body)
+	}
+	if !strings.HasSuffix(body, "data: [DONE]\n\n") {
+		t.Errorf("expected closing [DONE] sentinel after abort frame, got %q", body)
+	}
+}
+
+func TestSSEToClaudeJSON_RejectsTruncatedStreamWithoutFinishOrDone(t *testing.T) {
+	raw := []byte("data: {\"id\":\"c1\",\"model\":\"m1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"cut off\"}}]}\n\n")
+	if _, ok := sseToClaudeJSON(raw); ok {
+		t.Fatal("expected truncated forced-SSE stream without finish_reason or [DONE] to be rejected")
+	}
+}

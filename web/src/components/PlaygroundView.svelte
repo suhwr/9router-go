@@ -804,8 +804,16 @@
         last.tokens = result.tokens
         last.finish = result.finish || (ac.signal.aborted ? 'stopped' : '')
         last.ms = Math.round((performance.now() - started) / 100) / 10
-        if (ac.signal.aborted) last.note = 'Stopped'
-        if (!result.text && !result.reasoning && !last.note) {
+        if (ac.signal.aborted) {
+          last.note = 'Stopped'
+        } else if (result.finish === 'network_error') {
+          last.note = 'Stream disconnected before completion; the response above may be truncated.'
+        } else if (result.finish === 'length') {
+          last.note =
+            !result.text && result.reasoning
+              ? 'Reached max output tokens during reasoning before emitting a final answer. Increase Max Output Tokens in Settings and retry.'
+              : 'Reached max output tokens limit (response truncated). Increase Max Output Tokens in Settings or ask to continue.'
+        } else if (!result.text && !result.reasoning && !last.note) {
           last.note = 'The model returned no text.'
         }
       }
@@ -819,10 +827,27 @@
           last.ms = Math.round((performance.now() - started) / 100) / 10
         }
       } else {
-        error = message(e)
+        const meta = (
+          e as {
+            streamMeta?: { model: string; tokens: number | null; finish: string; text: string; reasoning: string }
+          }
+        )?.streamMeta
+        const baseErr = message(e)
+        let detail = baseErr
+        if (meta?.finish === 'length') {
+          detail =
+            !meta.text && meta.reasoning
+              ? `${baseErr} (Hit max_tokens during reasoning — increase Max Output Tokens in Settings, e.g. 4096 or 8192.)`
+              : `${baseErr} (Hit max_tokens limit — increase Max Output Tokens in Settings.)`
+        }
+        error = detail
         if (last) {
           last.pending = false
-          last.note = message(e)
+          last.ms = Math.round((performance.now() - started) / 100) / 10
+          if (meta?.model) last.model = meta.model
+          if (meta?.tokens != null) last.tokens = meta.tokens
+          if (meta?.finish) last.finish = meta.finish
+          last.note = detail
         }
       }
     } finally {
@@ -1410,7 +1435,15 @@
                           <span class="rounded-md bg-surface-2 px-1.5 py-0.5 font-mono">{turn.tokens} tok</span>
                         {/if}
                         {#if turn.finish}
-                          <span class="rounded-md bg-surface-2 px-1.5 py-0.5 font-mono">{turn.finish}</span>
+                          <span
+                            class="rounded-md px-1.5 py-0.5 font-mono {turn.finish === 'network_error'
+                              ? 'bg-rose-500/15 text-rose-500'
+                              : turn.finish === 'length'
+                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                : 'bg-surface-2'}"
+                          >
+                            {turn.finish}
+                          </span>
                         {/if}
                         <div class="ml-auto flex items-center gap-1">
                           {#if turn.content}
@@ -1788,17 +1821,41 @@
         </div>
 
         <!-- Max Tokens -->
-        <label class="block space-y-1.5">
-          <span class="text-[11px] font-semibold text-text-muted">Max Output Tokens</span>
-          <input
-            type="number"
-            min="1"
-            step="128"
-            bind:value={maxTokens}
-            placeholder="Model default"
-            class="h-8 w-full rounded-lg border border-border bg-surface px-2.5 font-mono text-xs text-text-main placeholder:font-sans placeholder:text-text-subtle focus:border-brand-500 focus:outline-none"
-          />
-        </label>
+        <div class="space-y-1.5">
+          <label class="block space-y-1.5">
+            <span class="text-[11px] font-semibold text-text-muted">Max Output Tokens</span>
+            <input
+              type="number"
+              min="1"
+              step="128"
+              bind:value={maxTokens}
+              placeholder="Model default"
+              class="h-8 w-full rounded-lg border border-border bg-surface px-2.5 font-mono text-xs text-text-main placeholder:font-sans placeholder:text-text-subtle focus:border-brand-500 focus:outline-none"
+            />
+          </label>
+          <div class="flex flex-wrap gap-1">
+            {#each [
+              { label: 'Auto', value: '' },
+              { label: '2048', value: '2048' },
+              { label: '4096', value: '4096' },
+              { label: '8192', value: '8192' },
+              { label: '16384', value: '16384' },
+            ] as preset (preset.label)}
+              <button
+                type="button"
+                onclick={() => (maxTokens = preset.value)}
+                class="rounded-md border px-2 py-0.5 font-mono text-[10px] font-medium transition-colors cursor-pointer {maxTokens.trim() === preset.value
+                  ? 'border-brand-500/40 bg-brand-500/15 text-brand-600 dark:text-brand-400'
+                  : 'border-border bg-surface text-text-muted hover:border-brand-500/40 hover:text-text-main'}"
+              >
+                {preset.label}
+              </button>
+            {/each}
+          </div>
+          <p class="text-[10px] leading-relaxed text-text-subtle">
+            Reasoning models share this budget between thinking and final output. Set 4096+ if a provider truncates early.
+          </p>
+        </div>
 
         <!-- Reasoning Effort -->
         <div class="space-y-1.5">

@@ -142,6 +142,26 @@ func TestEmptyUpstreamError(t *testing.T) {
 			body:     "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n",
 			wantFail: false,
 		},
+		{
+			name:     "non-streaming chat completion with explicit null finish_reason and truncated content fails",
+			body:     `{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"Tentu"},"finish_reason":null}]}`,
+			wantFail: true,
+		},
+		{
+			name:     "non-streaming chat completion with explicit null finish_reason and reasoning-only fails",
+			body:     `{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"","reasoning_content":"half thought"},"finish_reason":null}]}`,
+			wantFail: true,
+		},
+		{
+			name:     "non-streaming chat completion with network_error finish_reason fails",
+			body:     `{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"partial"},"finish_reason":"network_error"}]}`,
+			wantFail: true,
+		},
+		{
+			name:     "streaming chunk object with null finish_reason is not rejected as incomplete non-stream",
+			body:     `{"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":null}]}`,
+			wantFail: false,
+		},
 	}
 
 	for _, tt := range tests {

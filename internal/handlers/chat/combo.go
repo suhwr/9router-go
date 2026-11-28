@@ -1562,12 +1562,24 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 						}
 						retry.note(ue)
 						lastErr = ue
+						if cw.IsCommitted() {
+							// Response headers (and partial SSE chunks) were
+							// already flushed to the client; stop the chain so
+							// no second upstream response is spliced into the
+							// open stream.
+							inbandError = true
+							break
+						}
 						if isKnownNoAuth {
 							break
 						}
 						continue
 					}
 					lastErr = &upstreamError{StatusCode: http.StatusBadGateway, Body: upstreamErrorBody(fmt.Sprintf("upstream error: %v", fwdErr))}
+					if cw.IsCommitted() {
+						inbandError = true
+						break
+					}
 					if isKnownNoAuth {
 						break
 					}
@@ -2138,12 +2150,24 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 						}
 						retry.note(ue)
 						lastErr = ue
+						if cw.IsCommitted() {
+							// Response headers (and partial SSE chunks) were
+							// already flushed to the client; stop the chain so
+							// no second upstream response is spliced into the
+							// open stream.
+							inbandError = true
+							break
+						}
 						if isKnownNoAuth {
 							break
 						}
 						continue
 					}
 					lastErr = &upstreamError{StatusCode: http.StatusBadGateway, Body: upstreamErrorBody(fmt.Sprintf("upstream error: %v", fwdErr))}
+					if cw.IsCommitted() {
+						inbandError = true
+						break
+					}
 					if isKnownNoAuth {
 						break
 					}

@@ -413,6 +413,12 @@ func (h *ChatHandler) handleAccountFallback(
 				"conn", connObj.ID, "provider", provider, "model", model,
 				"lockKey", lockKey, "status", ue.StatusCode, "cooldown_s", cooldownSec,
 			}, connIdentityKV(connObj)...)...)
+			if writerCommitted(w) {
+				// Headers (and possibly partial SSE chunks) are already on the
+				// wire to the client; dialing a second account would splice a
+				// second response onto the same stream.
+				return lastErr
+			}
 			excludeIDs = append(excludeIDs, connObj.ID)
 			continue
 		}

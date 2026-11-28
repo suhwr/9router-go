@@ -88,6 +88,9 @@ func EmptyUpstreamError(body []byte) error {
 		// status is the gateway's problem, not the provider's.
 		return UpstreamFailure(errorEnvelopeStatus(probe.Error), "upstream answered 200 with an error: "+msg)
 	}
+	if reason := incompleteCompletionReason(probe); reason != "" {
+		return UpstreamFailure(http.StatusBadGateway, "upstream answered 200 with an incomplete completion: "+reason)
+	}
 	if reason := missingCompletion(probe); reason != "" {
 		return UpstreamFailure(http.StatusBadGateway, "upstream answered 200 without a completion: "+reason)
 	}
@@ -99,6 +102,7 @@ func EmptyUpstreamError(body []byte) error {
 // Completions, Claude Messages and Responses — and each carries its content
 // under a different key.
 type completionProbe struct {
+	Object  string         `json:"object"`
 	Error   jsontext.Value `json:"error"`
 	Choices jsontext.Value `json:"choices"`
 	Content jsontext.Value `json:"content"`
@@ -112,8 +116,55 @@ type choiceProbe struct {
 	Message messageProbe `json:"message"`
 	Delta   messageProbe `json:"delta"`
 	Text    string       `json:"text"`
-	// FinishReason is the Chat Completions spelling of why the turn ended.
-	FinishReason string `json:"finish_reason"`
+	// RawFinishReason preserves the distinction between an omitted
+	// finish_reason (len == 0) and an explicit JSON null ("null"), which an
+	// upstream stream-to-JSON aggregator emits when its stream dies mid-turn.
+	RawFinishReason jsontext.Value `json:"finish_reason"`
+}
+
+func (c choiceProbe) finishReason() string {
+	trimmed := bytes.TrimSpace(c.RawFinishReason)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s, handlerutil.UpstreamBody); err != nil {
+		return ""
+	}
+	return s
+}
+
+// incompleteCompletionReason detects a non-streaming Chat Completions 200 body
+// whose upstream inference stream terminated before producing a terminal
+// finish_reason (explicit `"finish_reason": null`, `"network_error"`, `"error"`,
+// `"incomplete"`, or `"in_progress"`). Leaving `"finish_reason"` absent stays
+// allowed so minimal non-streaming mocks/providers are unaffected, and
+// streaming chunks (`object: "chat.completion.chunk"` or delta-only payloads)
+// are excluded because null finish_reason is normal mid-stream.
+func incompleteCompletionReason(p completionProbe) string {
+	if p.Choices == nil || p.Object == "chat.completion.chunk" {
+		return ""
+	}
+	var choices []choiceProbe
+	if err := json.Unmarshal(p.Choices, &choices, handlerutil.UpstreamBody); err != nil || len(choices) == 0 {
+		return ""
+	}
+	c := choices[0]
+	if c.Delta.carriesAnswer() && !c.Message.carriesAnswer() {
+		return ""
+	}
+	rawFR := bytes.TrimSpace(c.RawFinishReason)
+	if len(rawFR) == 0 {
+		return ""
+	}
+	if bytes.Equal(rawFR, []byte("null")) {
+		return "finish_reason is null"
+	}
+	switch fr := strings.ToLower(strings.TrimSpace(c.finishReason())); fr {
+	case "network_error", "error", "incomplete", "in_progress":
+		return "finish_reason is " + fr
+	}
+	return ""
 }
 
 type messageProbe struct {
@@ -152,7 +203,7 @@ func missingCompletion(p completionProbe) string {
 		if choices[0].Message.carriesAnswer() || choices[0].Delta.carriesAnswer() {
 			return ""
 		}
-		if choices[0].FinishReason == "length" {
+		if choices[0].finishReason() == "length" {
 			return "" // cut off by max_tokens: a short turn, not a missing one
 		}
 		return "the first choice carries no content, tool call or reasoning"

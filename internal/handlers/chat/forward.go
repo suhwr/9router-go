@@ -297,7 +297,45 @@ func (h *ChatHandler) handleStreamResponse(ctx context.Context, w http.ResponseW
 		// OpenAI-compatible clients mid-turn (upstream 95c9d03e).
 		toolFill := internalproxy.NewStreamToolCallIDFill()
 		var streamUsage *translator.OpenAIUsage
+		var writeErr error
+		var sawDone bool
+		var sawOpenAIChoices bool
+		var sawFinishReason bool
+		var sawCleanStop bool
+		var sawInbandErr bool
+		var inbandCode int
+		var inbandMsg string
 		err := internalproxy.ScanStream(upstream, func(payload []byte) {
+			if writeErr != nil {
+				return
+			}
+			trimmed := bytes.TrimSpace(payload)
+			if bytes.Equal(trimmed, []byte("[DONE]")) {
+				sawDone = true
+			} else if code, msg, isErr := internalproxy.DetectInbandSSEError(trimmed); isErr {
+				// A provider-injected error arriving after a clean completion
+				// (finish_reason: stop / tool_calls) is ignored so the already-
+				// finished answer stands; any mid-stream error or error after
+				// length truncation must surface to the client and mark the
+				// turn failed instead of logging HTTP 200 success.
+				if sawCleanStop {
+					return
+				}
+				if !sawInbandErr {
+					sawInbandErr = true
+					inbandCode, inbandMsg = code, msg
+				}
+			} else {
+				if !sawOpenAIChoices && bytes.Contains(trimmed, []byte(`"choices"`)) {
+					sawOpenAIChoices = true
+				}
+				if fr := extractSSEFinishReason(trimmed); fr != "" {
+					sawFinishReason = true
+					if fr == "stop" || fr == "tool_calls" || fr == "function_call" {
+						sawCleanStop = true
+					}
+				}
+			}
 			if patched, changed := toolFill.Fill(payload); changed {
 				payload = patched
 			}
@@ -308,7 +346,10 @@ func (h *ChatHandler) handleStreamResponse(ctx context.Context, w http.ResponseW
 			frame = append(frame, '\n', '\n')
 			metrics.ResponseBuf.Write(frame)
 			metrics.NoteOutput(time.Now())
-			_, _ = hw.Write(frame)
+			if _, werr := hw.Write(frame); werr != nil {
+				writeErr = werr
+				return
+			}
 			if flusher != nil {
 				flusher.Flush()
 			}
@@ -327,8 +368,47 @@ func (h *ChatHandler) handleStreamResponse(ctx context.Context, w http.ResponseW
 				}
 			}
 		})
+		if writeErr != nil {
+			return fmt.Errorf("write stream to client: %w", writeErr)
+		}
 		if err != nil {
+			// Headers (200 text/event-stream) are already committed; report the
+			// read abort in-band so clients see an explicit stream error instead
+			// of silently truncated text.
+			if !sawDone && ctx.Err() == nil {
+				code, message := internalproxy.ClassifyStreamAbort(err)
+				errFrame := internalproxy.BuildStreamErrorBytes(code, message, internalproxy.SSEFormatOpenAI)
+				metrics.ResponseBuf.Write(errFrame)
+				_, _ = hw.Write(errFrame)
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
 			return err
+		}
+		if sawInbandErr && !sawCleanStop {
+			if !sawDone {
+				doneFrame := []byte("data: [DONE]\n\n")
+				metrics.ResponseBuf.Write(doneFrame)
+				_, _ = hw.Write(doneFrame)
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+			return internalproxy.UpstreamFailure(inbandCode, inbandMsg)
+		}
+		if sawOpenAIChoices && !sawFinishReason && !sawDone {
+			// Upstream closed an OpenAI-chat stream before sending any
+			// finish_reason or [DONE]. Close with finish_reason="network_error"
+			// + [DONE] and report a failure so telemetry/logs do not mark a
+			// truncated stream as HTTP 200 success.
+			truncFrames := []byte("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"network_error\"}]}\n\ndata: [DONE]\n\n")
+			metrics.ResponseBuf.Write(truncFrames)
+			_, _ = hw.Write(truncFrames)
+			if flusher != nil {
+				flusher.Flush()
+			}
+			return internalproxy.UpstreamFailure(http.StatusBadGateway, "upstream stream closed before completion")
 		}
 		return nil
 	}
@@ -398,26 +478,58 @@ func (h *ChatHandler) handleStreamResponse(ctx context.Context, w http.ResponseW
 	return err
 }
 
+// extractSSEFinishReason reads a non-null choices[0].finish_reason from one
+// OpenAI SSE data payload while skipping JSON decoding on ordinary delta chunks
+// whose finish_reason is absent or null.
+func extractSSEFinishReason(payload []byte) string {
+	const key = `"finish_reason":`
+	idx := bytes.Index(payload, []byte(key))
+	if idx < 0 {
+		return ""
+	}
+	rest := payload[idx+len(key):]
+	for len(rest) > 0 && (rest[0] == ' ' || rest[0] == '\t') {
+		rest = rest[1:]
+	}
+	if len(rest) == 0 || rest[0] != '"' {
+		return ""
+	}
+	var chunk struct {
+		Choices []struct {
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(payload, &chunk); err != nil || len(chunk.Choices) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(chunk.Choices[0].FinishReason)
+}
+
 // sseToClaudeJSON aggregates OpenAI SSE chunks into a single chat.completion JSON for forced-SSE handling.
 // Port of executor/codebuddy.go sseToOpenAIJSON for chatCore forced-SSE fix (decolua/9router#3683).
 func sseToClaudeJSON(raw []byte) ([]byte, bool) {
 	var chunks []map[string]any
-	var streamErr map[string]any
+	var streamErr any
+	sawDone := false
 	for _, line := range strings.Split(string(raw), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if !strings.HasPrefix(trimmed, "data:") {
 			continue
 		}
 		payload := strings.TrimSpace(trimmed[5:])
-		if payload == "" || payload == "[DONE]" {
+		if payload == "" {
+			continue
+		}
+		if payload == "[DONE]" {
+			sawDone = true
 			continue
 		}
 		var chunk map[string]any
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
 			continue
 		}
-		if e, ok := chunk["error"]; ok {
-			streamErr, _ = e.(map[string]any)
+		if e, ok := chunk["error"]; ok && e != nil {
+			streamErr = e
 			continue
 		}
 		chunks = append(chunks, chunk)
@@ -432,7 +544,7 @@ func sseToClaudeJSON(raw []byte) ([]byte, bool) {
 	var contentParts, reasoningParts []string
 	toolCallIdx := map[int]map[string]any{}
 	var toolCalls []map[string]any
-	finishReason := "stop"
+	finishReason := ""
 	var usage any
 	var first map[string]any
 	for _, chunk := range chunks {
@@ -450,8 +562,10 @@ func sseToClaudeJSON(raw []byte) ([]byte, bool) {
 		}
 		if r, ok := delta["reasoning_content"].(string); ok && r != "" {
 			reasoningParts = append(reasoningParts, r)
+		} else if r, ok := delta["reasoning"].(string); ok && r != "" {
+			reasoningParts = append(reasoningParts, r)
 		}
-		if fr, ok := choice["finish_reason"].(string); ok {
+		if fr, ok := choice["finish_reason"].(string); ok && fr != "" {
 			finishReason = fr
 		}
 		if u, ok := chunk["usage"]; ok {
@@ -490,6 +604,15 @@ func sseToClaudeJSON(raw []byte) ([]byte, bool) {
 				}
 			}
 		}
+	}
+	// A forced-SSE stream that ended with neither a finish_reason nor [DONE]
+	// dropped mid-generation; refuse to fabricate finish_reason="stop" over
+	// truncated text so the fallback layer can retry cleanly.
+	if finishReason == "" {
+		if !sawDone {
+			return nil, false
+		}
+		finishReason = "stop"
 	}
 	msg := map[string]any{"role": "assistant"}
 	content := strings.Join(contentParts, "")
