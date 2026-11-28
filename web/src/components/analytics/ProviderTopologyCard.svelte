@@ -424,11 +424,11 @@
 </script>
 
 <div
-  class="flex flex-col bg-[#06080e] border border-[#161d2d] rounded-2xl shadow-2xl overflow-hidden animate-fade-in"
-  style="height: 520px; contain: layout style paint;"
+  class="flex min-w-0 flex-col bg-[#06080e] border border-[#161d2d] rounded-2xl shadow-lg overflow-hidden animate-fade-in h-[460px]"
+  style="contain: layout style paint;"
 >
   <!-- Card Header with status, staged cardiac BPM & controls -->
-  <div class="px-4 py-3 border-b border-[#161d2d] bg-[#0a0e18] flex items-center justify-between shrink-0">
+  <div class="px-4 py-3 border-b border-[#161d2d] bg-[#0a0e18] flex flex-wrap items-center justify-between gap-2 shrink-0">
     <div class="flex items-center gap-2.5 min-w-0">
       <div class="p-1.5 rounded-lg bg-sky-500/10 text-sky-400 flex items-center justify-center">
         <span class="material-symbols-outlined text-[17px]">hub</span>

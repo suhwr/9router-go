@@ -3,11 +3,17 @@
   import { api, getStoredAPIKey, type APIKey, type ProviderConnection, type Settings } from '../../api/client'
   import { emailPrivacy, formatEmailLabel } from '../../lib/privacy'
   import { copyToClipboard } from '../../lib/clipboard'
-  import { getModelKind, getModelsByProviderId, PROVIDER_ID_TO_ALIAS } from '../../lib/models'
-  import { parseCustomModelsResponse, subscribeCustomModelsChanged } from '../../lib/customModels'
+  import { getModelsByProviderId, PROVIDER_ID_TO_ALIAS } from '../../lib/models'
+  import { customModelKeyFor, modelMatchesMediaKind } from '../../lib/modelKindInference'
+  import {
+    notifyCustomModelsChanged,
+    parseCustomModelsResponse,
+    subscribeCustomModelsChanged,
+  } from '../../lib/customModels'
   import type { ProviderCatalogItem } from '../../lib/providers'
   import Badge from '../../lib/ui/Badge.svelte'
-  import ProviderArtwork from '../providers/ProviderArtwork.svelte'
+  import ProviderIcon from '../connections/ProviderIcon.svelte'
+  import ModelModalityIcons from '../shared/ModelModalityIcons.svelte'
   import { pushEscapeHandler } from '../../lib/ui/escapeStack'
   import { type MediaKind, MEDIA_KIND_INFO } from './mediaTypes'
   import NoAuthProxyCard from './NoAuthProxyCard.svelte'
@@ -241,36 +247,110 @@
     }
   }
 
-  // Models state — upstream parity (ModelsCard kindFilter): builtin filtered by
-  // kind + custom models for this provider+kind (providerAlias match, builtin dedupe).
-  let customKindModels = $state<Array<{ id: string; name?: string }>>([])
+  // Models state — builtin + custom models matching this media kind (by explicit
+  // type, output modality caps, or inferred kind so legacy custom rows stored as
+  // type:"llm" still appear accurately).
+  interface MediaModelRow {
+    id: string
+    name?: string
+    type?: string
+    kind?: string
+    providerAlias?: string
+    caps?: Record<string, unknown>
+    isCustom?: boolean
+  }
+  let customKindModels = $state<MediaModelRow[]>([])
+  let modelSearch = $state('')
+  let newMediaModelId = $state('')
+  let isAddingMediaModel = $state(false)
   let rawModels = $derived(getModelsByProviderId(provider.id))
-  let mediaModels = $derived.by(() => {
-    const builtin = rawModels.filter((m) => getModelKind(m) === kind)
+  let mediaModels = $derived.by((): MediaModelRow[] => {
+    const builtin: MediaModelRow[] = rawModels
+      .filter((m) => modelMatchesMediaKind(m, kind))
+      .map((m) => ({ ...m, isCustom: false }))
     const seen = new Set(builtin.map((m) => m.id))
-    return [...builtin, ...customKindModels.filter((m) => m.id && !seen.has(m.id))]
+    const custom: MediaModelRow[] = customKindModels
+      .filter((m) => m.id && !seen.has(m.id))
+      .map((m) => ({ ...m, isCustom: true }))
+    return [...builtin, ...custom]
+  })
+  let filteredMediaModels = $derived.by(() => {
+    const q = modelSearch.trim().toLowerCase()
+    if (!q) return mediaModels
+    return mediaModels.filter(
+      (m) => m.id.toLowerCase().includes(q) || (m.name || '').toLowerCase().includes(q),
+    )
   })
   let selectedModelId = $state('')
-  let selectedModelObj = $derived(mediaModels.find((m: any) => m.id === selectedModelId) ?? null)
+  let selectedModelObj = $derived(mediaModels.find((m) => m.id === selectedModelId) ?? null)
 
-  // Custom media models — upstream SttExampleCard parity: (d.models || [])
-  // filtered by kind + providerAlias (alias or id), reload on focus/changed.
-  // $effect tracks provider.id/kind so navigation between providers reloads.
-  $effect(() => {
+  function reloadCustomKindModels() {
     const pid = provider.id
     const k = kind
     const storageAlias = provider.alias || PROVIDER_ID_TO_ALIAS[pid] || pid
-    const loadCustom = () => {
-      api.getCustomModels?.().then((d: any) => {
-        customKindModels = parseCustomModelsResponse(d).filter(
-          (m: any) => getModelKind(m) === k && (m.providerAlias === storageAlias || m.providerAlias === pid)
+    const prefix = provider.modelPrefix || ''
+    api
+      .getCustomModels?.()
+      .then((d: any) => {
+        customKindModels = (parseCustomModelsResponse(d) as MediaModelRow[]).filter(
+          (m) =>
+            m.id &&
+            (m.providerAlias === storageAlias ||
+              m.providerAlias === pid ||
+              (prefix !== '' && m.providerAlias === prefix)) &&
+            modelMatchesMediaKind(m, k),
         )
-      }).catch(() => {})
-    }
-    loadCustom()
-    const unsub = subscribeCustomModelsChanged(loadCustom)
-    return unsub
+      })
+      .catch(() => {})
+  }
+
+  $effect(() => {
+    void provider.id
+    void kind
+    reloadCustomKindModels()
+    return subscribeCustomModelsChanged(reloadCustomKindModels)
   })
+
+  async function handleAddMediaModel() {
+    const id = newMediaModelId.trim()
+    if (!id || isAddingMediaModel) return
+    isAddingMediaModel = true
+    const storageAlias =
+      provider.category === 'custom'
+        ? provider.id
+        : provider.alias || PROVIDER_ID_TO_ALIAS[provider.id] || provider.id
+    try {
+      await api.saveCustomModel(customModelKeyFor(storageAlias, id, kind), {
+        id,
+        providerAlias: storageAlias,
+        type: kind,
+      })
+      newMediaModelId = ''
+      reloadCustomKindModels()
+      notifyCustomModelsChanged()
+    } catch (err) {
+      alert(`Failed to add model: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      isAddingMediaModel = false
+    }
+  }
+
+  async function handleDeleteMediaModel(m: MediaModelRow) {
+    if (!confirm(`Delete custom model "${m.id}"?`)) return
+    const alias =
+      m.providerAlias ||
+      (provider.category === 'custom'
+        ? provider.id
+        : provider.alias || PROVIDER_ID_TO_ALIAS[provider.id] || provider.id)
+    const key = customModelKeyFor(alias, m.id, m.type || m.kind || kind)
+    try {
+      await api.deleteCustomModel(key)
+      reloadCustomKindModels()
+      notifyCustomModelsChanged()
+    } catch (err) {
+      alert(`Failed to delete model: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
   let selectedVoice = $state('alloy')
   let ttsResponseFormat = $state('json')
   let sttResponseFormat = $state('json')
@@ -643,66 +723,88 @@
 
 </script>
 
-<div class="flex flex-col gap-8 animate-fade-in max-w-7xl mx-auto">
-  <!-- 1. Header (Back button, Provider Avatar, Name, Get Key, Service Badges) -->
-  <div>
+<div class="flex flex-col gap-5 sm:gap-6 animate-fade-in">
+  <!-- 1. Unified Legacy Header Card (matches ProviderDetailView) -->
+  <div class="rounded-[14px] border border-border-subtle bg-surface p-5 shadow-[var(--shadow-soft)]">
     <a
-      class="inline-flex items-center gap-1 text-sm text-text-muted hover:text-primary transition-colors mb-4 cursor-pointer"
+      class="group mb-3 inline-flex items-center gap-1.5 text-xs font-medium text-text-muted hover:text-primary transition-colors cursor-pointer"
       href={parentPath}
       onclick={(e) => { e.preventDefault(); onBack() }}
     >
-      <span class="material-symbols-outlined text-lg">arrow_back</span>
-      {kindTitle}
+      <span class="material-symbols-outlined text-base transition-transform group-hover:-translate-x-0.5">arrow_back</span>
+      <span>Back to {kindTitle}</span>
     </a>
-    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
-      <div
-        class="size-12 rounded-lg flex items-center justify-center shrink-0 border border-border/40 overflow-hidden"
-        style="background-color: {provider.color ? provider.color + '15' : '#88888815'}"
+
+    <div class="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <div class="flex min-w-0 items-start sm:items-center gap-3.5">
+        <ProviderIcon id={provider.id} size="lg" />
+        <div class="min-w-0 flex-1">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <h1 class="truncate text-xl font-bold tracking-tight text-text-main sm:text-2xl">
+              {provider.name}
+            </h1>
+            {#if provider.noAuth}
+              <span class="inline-flex items-center rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                Ready (No Auth)
+              </span>
+            {:else if providerConns.some((c) => c.isActive === 1)}
+              <span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                <span class="size-1.5 rounded-full bg-emerald-500"></span>
+                Active
+              </span>
+            {/if}
+            {#if provider.category === 'custom'}
+              <span class="inline-flex items-center rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-text-muted">
+                Compatible Endpoint
+              </span>
+            {/if}
+          </div>
+
+          <div class="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-text-muted">
+            {#if !provider.noAuth}
+              <span class="inline-flex items-center gap-1 rounded-md border border-border/60 bg-surface-2 px-2 py-0.5 font-medium">
+                <span class="material-symbols-outlined text-[13px]">link</span>
+                {providerConns.length} {providerConns.length === 1 ? 'connection' : 'connections'}
+              </span>
+            {/if}
+            {#if kind !== 'webSearch' && kind !== 'webFetch'}
+              <span class="inline-flex items-center gap-1 rounded-md border border-border/60 bg-surface-2 px-2 py-0.5 font-medium">
+                <span class="material-symbols-outlined text-[13px]">smart_toy</span>
+                {mediaModels.length} {kind} {mediaModels.length === 1 ? 'model' : 'models'}
+              </span>
+            {/if}
+            {#each provider.serviceKinds || [] as sk}
+              <Badge tone={sk.toLowerCase() === kind.toLowerCase() ? 'primary' : 'default'} size="sm">
+                {sk.toUpperCase()}
+              </Badge>
+            {/each}
+            {#if provider.notice?.apiKeyUrl || provider.website}
+              <a
+                href={provider.notice?.apiKeyUrl || provider.website}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-1 text-text-muted hover:text-primary hover:underline transition-colors"
+              >
+                <span class="material-symbols-outlined text-xs">open_in_new</span>
+                <span>{provider.category === 'custom' ? provider.website : 'Get API Key'}</span>
+              </a>
+            {/if}
+          </div>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        onclick={() => emailPrivacy.toggle()}
+        aria-pressed={$emailPrivacy}
+        class="self-start sm:self-auto flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors cursor-pointer {$emailPrivacy
+          ? 'border-brand-500/40 bg-brand-500/10 text-brand-500 font-medium'
+          : 'border-border-subtle bg-surface-2 text-text-muted hover:text-text-main hover:bg-surface-3'}"
+        title={$emailPrivacy ? 'Show full email' : 'Mask / hide email'}
       >
-        <ProviderArtwork
-          id={provider.id}
-          alt={provider.name}
-          class="object-contain size-8 rounded text-sm leading-none font-semibold"
-        />
-      </div>
-      <div class="min-w-0 flex-1">
-        <div class="flex items-center gap-3">
-          <h1 class="text-2xl sm:text-3xl font-semibold tracking-tight text-text-main">{provider.name}</h1>
-          {#if provider.notice?.apiKeyUrl || provider.website}
-            <a
-              href={provider.notice?.apiKeyUrl || provider.website}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="text-xs text-primary hover:underline inline-flex items-center gap-1"
-            >
-              <span class="material-symbols-outlined text-sm">open_in_new</span>
-              Get API Key
-            </a>
-          {/if}
-          <!-- Media tabs never mount the Providers view, so without a toggle
-               here the masking applied elsewhere is unreachable from the
-               seven tabs that mount this component. -->
-          <button
-            type="button"
-            onclick={() => emailPrivacy.toggle()}
-            aria-pressed={$emailPrivacy}
-            class="ml-auto flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2 text-xs transition-colors cursor-pointer {$emailPrivacy
-              ? 'border-brand-500/40 bg-brand-500/10 text-brand-500 font-medium'
-              : 'border-border-subtle bg-surface text-text-muted hover:text-text-main hover:bg-surface-2'}"
-            title={$emailPrivacy ? 'Show full email' : 'Mask / hide email'}
-          >
-            <span class="material-symbols-outlined text-[16px]">{$emailPrivacy ? 'visibility_off' : 'visibility'}</span>
-            <span class="hidden sm:inline">{$emailPrivacy ? 'Email Masked' : 'Mask Email'}</span>
-          </button>
-        </div>
-        <div class="flex items-center gap-1.5 mt-1 flex-wrap">
-          {#each provider.serviceKinds || [] as sk}
-            <Badge tone={sk.toLowerCase() === kind.toLowerCase() ? 'primary' : 'default'} size="sm">
-              {sk.toUpperCase()}
-            </Badge>
-          {/each}
-        </div>
-      </div>
+        <span class="material-symbols-outlined text-[15px]">{$emailPrivacy ? 'visibility_off' : 'visibility'}</span>
+        <span>{$emailPrivacy ? 'Email Masked' : 'Mask Email'}</span>
+      </button>
     </div>
   </div>
 
@@ -846,61 +948,130 @@
     </div>
   {/if}
 
-  <!-- 4. Models Card (for kinds that have models) -->
-  {#if kind !== 'tts' && kind !== 'webSearch' && kind !== 'webFetch'}
-    <div class="bg-surface border border-border-subtle rounded-[14px] shadow-[var(--shadow-soft)] p-6">
-      <div class="flex items-center justify-between mb-4">
-        <h2 class="text-lg font-semibold text-text-main">Models — {kind.toUpperCase()}</h2>
-      </div>
-      {#if mediaModels.length === 0}
-        <p class="text-xs text-text-muted italic">No models registered for this kind.</p>
-      {:else}
-        <div class="flex flex-wrap gap-3">
-          {#each mediaModels as m (m.id)}
-            {@const verdict = modelTestResults[m.id]}
-            <div
-              class="group px-3 py-2 rounded-lg border flex items-center gap-2 hover:bg-sidebar/50
-                {verdict?.ok ? 'border-green-500/40' : verdict ? 'border-red-500/40' : 'border-border'}"
+  <!-- 4. Unified Legacy Models Card (shown for Image, Video, TTS, STT, Embedding, SystemOne) -->
+  {#if kind !== 'webSearch' && kind !== 'webFetch'}
+    <div class="rounded-[14px] border border-border-subtle bg-surface p-5 sm:p-6 shadow-[var(--shadow-soft)] flex flex-col gap-3.5">
+      <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <div class="flex items-center gap-2">
+          <h2 class="text-base font-semibold text-text-main">Available Models</h2>
+          <span class="rounded-full bg-surface-2 border border-border/60 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-text-muted">
+            {mediaModels.length}
+          </span>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          {#if mediaModels.length > 5}
+            <div class="relative">
+              <span class="material-symbols-outlined pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[15px] text-text-subtle">search</span>
+              <input
+                type="text"
+                bind:value={modelSearch}
+                placeholder="Filter models..."
+                class="h-8 w-44 rounded-lg border border-border bg-background pl-8 pr-2.5 text-xs text-text-main placeholder:text-text-subtle focus:border-brand-500 focus:outline-none"
+              />
+            </div>
+          {/if}
+          <div class="flex items-center gap-1.5">
+            <input
+              type="text"
+              bind:value={newMediaModelId}
+              onkeydown={(e) => { if (e.key === 'Enter') handleAddMediaModel() }}
+              placeholder="Add {kind} model ID..."
+              aria-label="Add custom {kind} model ID"
+              class="h-8 w-44 sm:w-52 rounded-lg border border-border bg-background px-2.5 font-mono text-xs text-text-main placeholder:font-sans placeholder:text-text-subtle focus:border-brand-500 focus:outline-none"
+            />
+            <button
+              type="button"
+              onclick={handleAddMediaModel}
+              disabled={!newMediaModelId.trim() || isAddingMediaModel}
+              class="inline-flex h-8 items-center gap-1 rounded-lg bg-brand-500 px-2.5 text-xs font-semibold text-white hover:bg-brand-600 disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed transition-colors"
             >
-              <span
-                class="material-symbols-outlined text-base text-text-muted"
-                style="color: {verdict?.ok ? '#22c55e' : verdict ? '#ef4444' : 'inherit'}"
-              >
-                {verdict?.ok ? 'check_circle' : verdict ? 'cancel' : 'smart_toy'}
-              </span>
-              <div class="flex flex-col gap-1 min-w-0">
-                <code class="text-xs text-text-muted font-mono bg-sidebar px-1.5 py-0.5 rounded">{m.id}</code>
-                <span class="text-[9px] text-text-muted/70 italic pl-1">{m.name || m.id}</span>
-                {#if verdict}
-                  <span
-                    class="text-[9px] pl-1 max-w-[220px] truncate {verdict.ok ? 'text-green-600 dark:text-green-400' : 'text-red-500'}"
-                    title={verdict.error || verdict.note || ''}
+              <span class="material-symbols-outlined text-[15px]">add</span>
+              Add
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {#if filteredMediaModels.length === 0}
+        <p class="py-4 text-center text-xs text-text-muted">
+          {mediaModels.length > 0 ? 'No models match your search.' : `No ${kind} models registered yet. Add a model ID above to register one.`}
+        </p>
+      {:else}
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+          {#each filteredMediaModels as m (m.id)}
+            {@const verdict = modelTestResults[m.id]}
+            {@const qualifiedId = resolveQualifiedModel(m.id)}
+            <div
+              class="group flex flex-col justify-between rounded-xl border bg-surface/80 p-2.5 hover:bg-surface-2/40 transition-colors shadow-2xs {verdict?.ok ? 'border-emerald-500/40' : verdict ? 'border-rose-500/40' : 'border-border/70 hover:border-border'}"
+            >
+              <div class="flex items-start justify-between gap-2 min-w-0">
+                <div class="min-w-0 flex-1">
+                  <code class="break-all font-mono text-xs font-semibold text-text-main leading-snug select-all">
+                    {qualifiedId}
+                  </code>
+                  {#if m.name && m.name !== m.id}
+                    <div class="mt-0.5 truncate text-[10px] text-text-muted" title={m.name}>
+                      {m.name}
+                    </div>
+                  {/if}
+                </div>
+
+                <div class="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onclick={() => handleTestModel(m.id)}
+                    disabled={testingModelId === m.id}
+                    class="flex size-6 items-center justify-center rounded text-text-muted hover:bg-surface-3 hover:text-text-main transition-colors cursor-pointer disabled:opacity-50"
+                    title={verdict?.error || (verdict?.ok ? `Test passed in ${verdict.latency ?? 0} ms` : 'Test Model')}
                   >
-                    {verdict.ok
-                      ? `${verdict.latency ?? 0} ms${verdict.note ? ` · ${verdict.note}` : ''}`
-                      : verdict.error || 'Test failed'}
+                    <span class="material-symbols-outlined notranslate text-[14px] {testingModelId === m.id ? 'animate-spin text-primary' : verdict?.ok ? 'text-emerald-500' : verdict ? 'text-rose-500' : ''}" translate="no">
+                      {testingModelId === m.id ? 'sync' : verdict?.ok ? 'check_circle' : verdict ? 'error' : 'science'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onclick={() => handleCopyModel(m.id)}
+                    class="flex size-6 items-center justify-center rounded text-text-muted hover:bg-surface-3 hover:text-text-main transition-colors cursor-pointer"
+                    title="Copy Model ID"
+                  >
+                    <span class="material-symbols-outlined notranslate text-[14px] {copiedModelId === m.id ? 'text-emerald-500' : ''}" translate="no">
+                      {copiedModelId === m.id ? 'check' : 'content_copy'}
+                    </span>
+                  </button>
+                  {#if m.isCustom}
+                    <button
+                      type="button"
+                      onclick={() => handleDeleteMediaModel(m)}
+                      class="flex size-6 items-center justify-center rounded text-text-muted hover:bg-rose-500/10 hover:text-rose-500 transition-colors cursor-pointer"
+                      title="Delete custom model"
+                    >
+                      <span class="material-symbols-outlined notranslate text-[14px]" translate="no">delete</span>
+                    </button>
+                  {/if}
+                </div>
+              </div>
+
+              <!-- Bottom Row: Icon-only Input | Output Modalities + Status -->
+              <div class="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border-subtle/50 pt-1.5">
+                <ModelModalityIcons modelId={m.id} model={{ ...m, type: kind }} size="sm" />
+                {#if m.isCustom}
+                  <span class="rounded border border-border/60 bg-surface-2 px-1.5 py-0.5 text-[9px] font-medium text-text-muted">
+                    Custom
+                  </span>
+                {/if}
+                {#if verdict?.ok}
+                  <span class="ml-auto font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                    {verdict.latency ?? 0}ms
                   </span>
                 {/if}
               </div>
-              <div class="flex items-center gap-1 ml-2">
-                <button
-                  type="button"
-                  onclick={() => handleTestModel(m.id)}
-                  disabled={testingModelId === m.id}
-                  class="p-1 hover:bg-surface-2 rounded text-text-muted hover:text-primary transition-colors cursor-pointer disabled:cursor-not-allowed"
-                  title={verdict?.error || (verdict?.ok ? `Test passed in ${verdict.latency ?? 0} ms` : 'Test Model')}
-                >
-                  <span class="material-symbols-outlined text-sm {testingModelId === m.id ? 'animate-spin' : ''}">science</span>
-                </button>
-                <button
-                  type="button"
-                  onclick={() => handleCopyModel(m.id)}
-                  class="p-1 hover:bg-surface-2 rounded text-text-muted hover:text-primary transition-colors cursor-pointer"
-                  title="Copy Model ID"
-                >
-                  <span class="material-symbols-outlined text-sm">{copiedModelId === m.id ? 'check' : 'content_copy'}</span>
-                </button>
-              </div>
+
+              {#if verdict && !verdict.ok}
+                <div class="mt-1.5 rounded border border-rose-500/20 bg-rose-500/10 px-2 py-1 text-[10px] text-rose-600 dark:text-rose-400 break-words">
+                  {verdict.error || 'Test failed'}
+                </div>
+              {/if}
             </div>
           {/each}
         </div>

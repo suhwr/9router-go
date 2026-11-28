@@ -41,8 +41,14 @@
   let failed = $state(false)
   let hovered = $state<number | null>(null)
 
-  const WIDTH = 640
-  const HEIGHT = 200
+  const WIDTH = 680
+  const HEIGHT = 210
+  const PAD_LEFT = 58
+  const PAD_RIGHT = 14
+  const PAD_TOP = 14
+  const PAD_BOTTOM = 22
+  const PLOT_WIDTH = WIDTH - PAD_LEFT - PAD_RIGHT
+  const PLOT_HEIGHT = HEIGHT - PAD_TOP - PAD_BOTTOM
   const MAX_SERIES = 6
   const FAMILY_COLORS = ['#6366f1', '#f59e0b', '#10b981', '#ef4444', '#8b5cf6', '#06b6d4', '#f43f5e', '#84cc16']
   const OTHER_COLOR = '#64748b'
@@ -153,14 +159,14 @@
 
   const maxTotal = $derived(Math.max(viewMode === 'costs' ? 0.0001 : 1, ...stack.map((s) => s.total)))
   const hasData = $derived(stack.some((s) => s.total > 0))
-  const step = $derived(buckets.length > 1 ? WIDTH / (buckets.length - 1) : WIDTH)
+  const step = $derived(buckets.length > 1 ? PLOT_WIDTH / (buckets.length - 1) : PLOT_WIDTH)
 
   function xAt(index: number): number {
-    return buckets.length > 1 ? index * step : WIDTH / 2
+    return buckets.length > 1 ? PAD_LEFT + index * step : PAD_LEFT + PLOT_WIDTH / 2
   }
 
   function yAt(value: number): number {
-    return HEIGHT - 20 - (value / maxTotal) * (HEIGHT - 35)
+    return PAD_TOP + PLOT_HEIGHT - (value / maxTotal) * PLOT_HEIGHT
   }
 
   let focusedPoint = $state(0)
@@ -231,36 +237,51 @@
     <div class="py-10 text-center text-xs text-text-muted">No usage recorded in this period.</div>
   {:else}
     <div class="min-w-0">
-      <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} class="w-full h-auto overflow-visible" role="img" aria-label="Usage trend chart">
-        <!-- Horizontal Grid Lines and Y-Axis Scale Reference -->
-        <g class="text-[10px] fill-text-muted/60 stroke-border-subtle/50 font-mono" stroke-dasharray="3 3">
+      <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} class="block w-full h-auto" role="img" aria-label="Usage trend chart">
+        <!-- Horizontal Grid Lines and Y-Axis Scale Reference (outside plot gutter so labels never overlap series) -->
+        <g class="text-[10px] fill-text-muted stroke-border-subtle/70 font-mono" stroke-dasharray="3 3">
           <!-- Top line 100% -->
-          <line x1="0" y1={yAt(maxTotal)} x2={WIDTH} y2={yAt(maxTotal)} />
-          <text x="4" y={Math.max(yAt(maxTotal) - 4, 10)} fill="currentColor" stroke="none">{formatValue(maxTotal)}</text>
-          
+          <line x1={PAD_LEFT} y1={yAt(maxTotal)} x2={WIDTH - PAD_RIGHT} y2={yAt(maxTotal)} />
+          <text x={PAD_LEFT - 8} y={yAt(maxTotal) + 3} text-anchor="end" fill="currentColor" stroke="none">
+            {formatValue(maxTotal)}
+          </text>
+
           <!-- Middle line 50% -->
-          <line x1="0" y1={yAt(maxTotal / 2)} x2={WIDTH} y2={yAt(maxTotal / 2)} />
-          <text x="4" y={yAt(maxTotal / 2) - 4} fill="currentColor" stroke="none">{formatValue(maxTotal / 2)}</text>
-          
+          <line x1={PAD_LEFT} y1={yAt(maxTotal / 2)} x2={WIDTH - PAD_RIGHT} y2={yAt(maxTotal / 2)} />
+          <text x={PAD_LEFT - 8} y={yAt(maxTotal / 2) + 3} text-anchor="end" fill="currentColor" stroke="none">
+            {formatValue(maxTotal / 2)}
+          </text>
+
           <!-- Baseline 0 -->
-          <line x1="0" y1={HEIGHT - 20} x2={WIDTH} y2={HEIGHT - 20} stroke-dasharray="none" class="stroke-border/70" />
-          <text x="4" y={HEIGHT - 24} fill="currentColor" stroke="none">0</text>
+          <line
+            x1={PAD_LEFT}
+            y1={PAD_TOP + PLOT_HEIGHT}
+            x2={WIDTH - PAD_RIGHT}
+            y2={PAD_TOP + PLOT_HEIGHT}
+            stroke-dasharray="none"
+            class="stroke-border"
+          />
+          <text x={PAD_LEFT - 8} y={PAD_TOP + PLOT_HEIGHT + 3} text-anchor="end" fill="currentColor" stroke="none">
+            0
+          </text>
         </g>
 
         <!-- Stacked Areas -->
         {#each families as s, band (s.family)}
-          <path d={areaPath(band)} fill={s.color} fill-opacity="0.45" stroke={s.color} stroke-width="1.5" />
+          <path d={areaPath(band)} fill={s.color} fill-opacity="0.42" stroke={s.color} stroke-width="1.5" />
         {/each}
 
         <!-- Interactive Columns -->
         {#each stack as _point, i}
+          {@const colX = Math.max(PAD_LEFT, xAt(i) - step / 2)}
+          {@const colW = Math.min(step, WIDTH - PAD_RIGHT - colX)}
           <rect
             tabindex={i === focusedPoint ? 0 : -1}
             aria-label="{stack[i].bucket.label}: {formatValue(stack[i].total)}"
-            x={xAt(i) - step / 2}
-            y="0"
-            width={step}
-            height={HEIGHT - 20}
+            x={colX}
+            y={PAD_TOP}
+            width={Math.max(colW, 4)}
+            height={PLOT_HEIGHT}
             fill="transparent"
             onmouseenter={() => (hovered = i)}
             onmouseleave={() => (hovered = null)}
@@ -278,14 +299,28 @@
           <line
             x1={xAt(hovered)}
             x2={xAt(hovered)}
-            y1="0"
-            y2={HEIGHT - 20}
+            y1={PAD_TOP}
+            y2={PAD_TOP + PLOT_HEIGHT}
             stroke="currentColor"
             stroke-width="1"
             stroke-dasharray="3 3"
             opacity="0.5"
           />
         {/if}
+
+        <!-- X-Axis Timeline Labels aligned cleanly to SVG coordinates -->
+        <g class="text-[10px] fill-text-muted font-mono">
+          {#each xTickIndices as idx, tPos}
+            <text
+              x={xAt(idx)}
+              y={HEIGHT - 4}
+              text-anchor={tPos === 0 ? 'start' : tPos === xTickIndices.length - 1 ? 'end' : 'middle'}
+              fill="currentColor"
+            >
+              {buckets[idx]?.label || ''}
+            </text>
+          {/each}
+        </g>
       </svg>
 
       <!-- Hover Tooltip -->
@@ -335,15 +370,8 @@
       {/if}
     </div>
 
-    <!-- Timeline Labels (Distributed) -->
-    <div class="flex justify-between items-center text-[10px] text-text-muted font-mono pt-1 px-1">
-      {#each xTickIndices as idx}
-        <span>{buckets[idx]?.label || ''}</span>
-      {/each}
-    </div>
-
     <!-- Series Legend & Peak -->
-    <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-text-muted pt-2 border-t border-border-subtle">
+    <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-text-muted pt-2 border-t border-border-subtle">
       {#each families as s (s.family)}
         <span class="flex items-center gap-1.5">
           <span class="w-2.5 h-2.5 rounded-xs" style="background: {s.color}"></span>

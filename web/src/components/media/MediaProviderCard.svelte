@@ -1,16 +1,19 @@
 <script lang="ts">
+  import { PauseCircle } from 'lucide-svelte'
   import type { ProviderConnection } from '../../api/client'
   import type { ProviderCatalogItem } from '../../lib/providers'
   import Badge from '../../lib/ui/Badge.svelte'
   import Card from '../../lib/ui/Card.svelte'
   import Toggle from '../../lib/ui/Toggle.svelte'
-  import ProviderArtwork from '../providers/ProviderArtwork.svelte'
+  import ProviderIcon from '../connections/ProviderIcon.svelte'
 
   interface Props {
     provider: ProviderCatalogItem
     kind: string
     connections: ProviderConnection[]
     isCustom?: boolean
+    apiType?: string
+    modelCount?: number
     onToggle?: (providerId: string, newActive: boolean) => void
     onSelect?: () => void
   }
@@ -20,6 +23,8 @@
     kind,
     connections = [],
     isCustom = false,
+    apiType = undefined,
+    modelCount = undefined,
     onToggle,
     onSelect,
   }: Props = $props()
@@ -35,24 +40,20 @@
   let providerConns = $derived(connections.filter((c) => c.provider === provider.id))
   let connected = $derived(
     providerConns.filter((c) => {
+      if (c.isActive === 0) return false
       const s = getEffectiveStatus(c)
       return s === 'active' || s === 'success'
     }).length
   )
   let error = $derived(
     providerConns.filter((c) => {
+      if (c.isActive === 0) return false
       const s = getEffectiveStatus(c)
       return s === 'error' || s === 'expired' || s === 'unavailable'
     }).length
   )
   let total = $derived(providerConns.length)
   let allDisabled = $derived(total > 0 && providerConns.every((c) => c.isActive === 0))
-
-  let bgColor = $derived(
-    provider.color && provider.color.length > 7
-      ? provider.color
-      : (provider.color ?? '#888888') + '15'
-  )
 
   function handleToggleClick(e: MouseEvent | KeyboardEvent) {
     e.preventDefault()
@@ -71,52 +72,64 @@
 <a
   href={`/dashboard/media-providers/${kind}/${provider.id}`}
   onclick={handleClick}
-  class="group block text-left focus:outline-none"
+  class="group block min-w-0 text-left focus:outline-none"
 >
   <Card
     padding="xs"
-    class="h-full hover:bg-black/[0.01] dark:hover:bg-white/[0.01] transition-colors cursor-pointer {allDisabled ? 'opacity-50' : ''}"
+    class="h-full p-3 rounded-xl border transition-colors cursor-pointer hover:bg-black/[0.02] dark:hover:bg-white/[0.02] {allDisabled
+      ? 'border-border bg-surface opacity-50'
+      : error > 0
+        ? 'border-red-500/50 bg-red-500/[0.02]'
+        : connected > 0 || isNoAuth
+          ? 'border-emerald-500/40 bg-emerald-500/[0.02]'
+          : 'border-border bg-surface'}"
   >
     <div class="flex min-w-0 items-center justify-between gap-3">
       <div class="flex min-w-0 items-center gap-3">
-        <div
-          class="size-8 rounded-lg flex items-center justify-center shrink-0"
-          style="background-color: {bgColor}"
-        >
-          <ProviderArtwork
-            id={provider.id}
-            class="object-contain rounded-lg max-w-[30px] max-h-[30px]"
-          />
-        </div>
+        <ProviderIcon id={provider.id} {apiType} size="md" />
         <div class="min-w-0">
-          <h3 class="font-semibold text-sm text-text-main truncate">{provider.name}</h3>
-          <div class="flex items-center gap-2 mt-0.5 flex-wrap">
-            {#if isCustom}
-              <Badge variant="default" size="sm">Custom</Badge>
-            {/if}
-            {#if isNoAuth}
-              <Badge variant="success" size="sm">Ready</Badge>
-            {:else if allDisabled}
-              <Badge variant="default" size="sm">Disabled</Badge>
-            {:else if total === 0}
-              <span class="text-xs text-text-muted">No connections</span>
-            {:else}
+          <h3 class="truncate font-semibold text-sm text-text-main group-hover:text-brand-500 transition-colors">
+            {provider.name}
+          </h3>
+          <div class="mt-0.5 flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
+            {#if allDisabled}
+              <Badge variant="default" size="sm">
+                <span class="flex items-center gap-1">
+                  <PauseCircle class="w-3 h-3" />
+                  Disabled
+                </span>
+              </Badge>
+            {:else if error > 0}
+              <Badge variant="error" size="sm" dot>{error} Error</Badge>
               {#if connected > 0}
                 <Badge variant="success" size="sm" dot>{connected} Connected</Badge>
               {/if}
-              {#if error > 0}
-                <Badge variant="error" size="sm" dot>{error} Error</Badge>
-              {/if}
-              {#if connected === 0 && error === 0}
-                <Badge variant="default" size="sm">{total} Added</Badge>
-              {/if}
+            {:else if isNoAuth}
+              <Badge variant="success" size="sm" dot>Ready</Badge>
+            {:else if connected > 0}
+              <Badge variant="success" size="sm" dot>{connected} Connected</Badge>
+            {:else if total > 0}
+              <Badge variant="default" size="sm">{total} Added</Badge>
+            {:else}
+              <span class="text-text-muted">No connections</span>
+            {/if}
+
+            {#if isCustom}
+              <Badge variant="neutral" size="sm">Compatible</Badge>
+            {/if}
+
+            {#if modelCount !== undefined && modelCount > 0}
+              <span class="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-text-muted border border-border/50">
+                {modelCount} {modelCount === 1 ? 'model' : 'models'}
+              </span>
             {/if}
           </div>
         </div>
       </div>
+
       {#if total > 0}
         <div
-          class="shrink-0 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100"
+          class="shrink-0 opacity-100 transition-opacity sm:opacity-70 sm:group-hover:opacity-100"
           onclick={handleToggleClick}
           onkeydown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') handleToggleClick(e)

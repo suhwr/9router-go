@@ -18,8 +18,14 @@ func TestResolveUsagePeriodMonth(t *testing.T) {
 	if !got.since.Equal(want) {
 		t.Errorf("since = %v, want the 1st at local midnight (%v)", got.since, want)
 	}
-	if got.daily {
-		t.Error("a month-to-date window must read raw history: the daily rollup cannot express the part of today inside it")
+	if !got.daily {
+		t.Error("a month-to-date window must read usageDaily so totals remain complete past raw usageHistory retention")
+	}
+	if got.sinceDateKey != "2026-03-01" {
+		t.Errorf("sinceDateKey = %q, want %q", got.sinceDateKey, "2026-03-01")
+	}
+	if got.days != monthTestNow.Day() {
+		t.Errorf("days = %d, want %d", got.days, monthTestNow.Day())
 	}
 	// The window is anchored, not sliding: every poll in the month must share
 	// one cache key or the aggregate cache would miss on every request.

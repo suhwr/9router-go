@@ -125,6 +125,7 @@
   })
 </script>
 
+<div class="flex min-w-0 flex-col gap-5">
 <UsageDashboard />
 
 {#if isPanelVisible('details.requests')}
@@ -183,7 +184,7 @@
     </div>
   {:else}
     <div class="overflow-x-auto">
-      <table class="w-full text-left border-collapse text-xs font-body">
+      <table class="w-full min-w-[840px] text-left border-collapse text-xs font-body">
         <thead class="bg-surface-2 border-b border-border text-text-muted uppercase text-[10px] font-semibold tracking-wider">
           <tr>
             <th class="py-3 px-4 w-2"></th>
@@ -321,17 +322,18 @@
   {/if}
 </Card>
 {/if}
+</div>
 
-<!-- Detail Modal (OmniRoute style) -->
+<!-- Detail Modal -->
 {#if selectedDetail && isPanelVisible('details.payload')}
   {@const acc = resolveAccount(selectedDetail)}
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40"
     onclick={(e) => {
       if (e.target === e.currentTarget) closeDetail()
     }}
   >
-    <div class="w-full max-w-4xl lg:max-w-5xl max-h-[90vh] rounded-2xl bg-surface border border-border shadow-2xl flex flex-col overflow-hidden">
+    <div class="w-full max-w-3xl max-h-[82vh] rounded-2xl bg-surface border border-border shadow-xl flex flex-col overflow-hidden">
       <!-- Modal Header -->
       <div class="px-6 py-4 border-b border-border flex items-center justify-between bg-surface-2">
         <div class="flex flex-wrap items-center gap-2">

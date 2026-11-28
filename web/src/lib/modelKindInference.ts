@@ -15,9 +15,11 @@
 /** Service kinds a custom-model row can carry. */
 export type ModelServiceKind = 'llm' | 'embedding' | 'tts' | 'stt' | 'image' | 'video'
 
-const EMBEDDING_HINT = /embed/i
-const TTS_HINT = /tts|speech|audio|voice|kokoro|fastpitch|tacotron/i
-const IMAGE_HINT = /image|imagen|dall-?e|flux|sdxl|sd-|stable-diffusion|nano-?banana/i
+const EMBEDDING_HINT = /embed|\bbge-|\bvoyage-\d|\bnvclip\b/i
+const TTS_HINT =
+  /tts|speech|audio|voice|kokoro|fastpitch|tacotron|elevenlabs|eleven_(v\d|flash|multilingual|turbo)|cosyvoice|chatterbox|orpheus|playdialog|inworld-tts/i
+const IMAGE_HINT =
+  /image|imagen|dall-?e|flux|sdxl|sd-|stable-diffusion|nano-?banana|seedream|midjourney|ideogram|recraft|kontext|hidream|krea|kolors|pixart|cogview|wanx|z-image|playground-v\d/i
 
 // A chat model whose id merely contains a media word. Checked before every
 // positive hint, because upstream's `audio` branch claims ids like
@@ -31,24 +33,16 @@ const IMAGE_HINT = /image|imagen|dall-?e|flux|sdxl|sd-|stable-diffusion|nano-?ba
 const CHAT_DESPITE_MEDIA_WORD =
   /-(chat|instruct|realtime|thinking|reasoner)\b|\bchat-|native-?audio|audio-preview/i
 
-// Not upstream's: upstream has no video hint, so a video id falls through to
-// "llm" there. Veo and Sora are reachable through this gateway's media lanes,
-// and a generation model in the chat list is one a client will call and get
-// nothing usable back from. The registry agrees independently —
-// ProviderModelKinds files veo-3.1-generate-preview as "video".
-//
-// Music is deliberately absent. Lyria outputs audio on /v1/audio/music, so
-// "video" would be a lie, and the honest kind does not help: "music" is a
-// serviceKindLabels entry but not a nonLLMServiceKinds one, so a row filed that
-// way stays in the LLM list regardless — which is also what upstream does, its
-// MODEL_TYPE_TO_KIND having no music entry either. Giving music its own lane in
-// the listing is a gateway change, not something to encode in a name guess.
-const VIDEO_HINT = /\bveo\b|veo-|\bsora\b|sora-|video/i
+// Video generation models reachable through /v1/videos/generations.
+// Image-specialized models from video vendors (e.g. kling-image-4.0, gen4_image)
+// are excluded so they stay in IMAGE_HINT.
+const VIDEO_HINT =
+  /\bveo\b|veo-|\bsora\b|sora-|video|seedance|hailuo|vidu|luma-ray|ray-2|cogvideo|mochi-1|pika-|gen[34]a?_turbo|\bwan\d|\bkling\b/i
 
 // Speech recognition is the opposite direction of TTS and must not be caught by
 // the "speech" or "audio" hints. Checked first, like notTTSName in the Go
 // providers package.
-const STT_HINT = /speech[-_]?to[-_]?text|\b(stt|asr|whisper)\b|transcri/i
+const STT_HINT = /speech[-_]?to[-_]?text|\b(stt|asr|whisper)\b|transcri|parakeet|scribe[-_]v\d/i
 
 /**
  * Infers the service kind of a model from its id alone.
@@ -71,9 +65,68 @@ export function inferModelKind(modelId: string): ModelServiceKind {
 
   if (EMBEDDING_HINT.test(id)) return 'embedding'
   if (TTS_HINT.test(id)) return 'tts'
+  // Explicit image markers beat video vendor names (e.g. kling-image-4.0, gen4_image).
+  if (/image|imagen/i.test(id) && !/video/i.test(id)) return 'image'
   if (VIDEO_HINT.test(id)) return 'video'
   if (IMAGE_HINT.test(id)) return 'image'
   return 'llm'
+}
+
+const NON_LLM_KINDS = new Set<ModelServiceKind>(['embedding', 'tts', 'stt', 'image', 'video'])
+
+/**
+ * Resolves the effective service kind of a model row (builtin or custom).
+ *
+ * Explicit non-LLM stored types (`image`, `video`, `tts`, `stt`, `embedding`)
+ * are trusted verbatim. Rows stored as `llm`/`chat`/empty (including legacy
+ * custom-model imports that hardcoded `type: 'llm'`) are re-inferred from
+ * their model id so media models still surface accurately in Media Providers.
+ */
+export function effectiveModelKind(model: unknown, fallback: ModelServiceKind = 'llm'): ModelServiceKind {
+  if (typeof model === 'string') {
+    const inferred = inferModelKind(model)
+    return inferred || fallback
+  }
+  if (!model || typeof model !== 'object') return fallback
+  const obj = model as Record<string, unknown>
+  const rawType = String(obj.type || obj.kind || '').trim().toLowerCase()
+  if (NON_LLM_KINDS.has(rawType as ModelServiceKind)) {
+    return rawType as ModelServiceKind
+  }
+  const id = String(obj.id || obj.name || '').trim()
+  if (id) {
+    const inferred = inferModelKind(id)
+    if (inferred !== 'llm') return inferred
+  }
+  return fallback
+}
+
+/**
+ * Reports whether a model (custom or builtin) should appear under a given media
+ * provider kind tab (`image`, `video`, `tts`, `stt`, `embedding`).
+ *
+ * Matches either by `effectiveModelKind` OR by explicit output modality flags
+ * (e.g. a compatible model tagged with `caps.imageOutput` or `caps.audioOutput`
+ * on the Providers page).
+ */
+export function modelMatchesMediaKind(
+  model: unknown,
+  kind: string,
+  serverCaps?: {
+    imageOutput?: boolean
+    audioOutput?: boolean
+    videoOutput?: boolean
+  } | null,
+): boolean {
+  const k = kind.trim().toLowerCase()
+  if (!k) return false
+  if (effectiveModelKind(model) === k) return true
+  const obj = model && typeof model === 'object' ? (model as Record<string, unknown>) : null
+  const caps = obj?.caps && typeof obj.caps === 'object' ? (obj.caps as Record<string, unknown>) : null
+  if (k === 'image' && (caps?.imageOutput === true || serverCaps?.imageOutput === true)) return true
+  if (k === 'video' && (caps?.videoOutput === true || serverCaps?.videoOutput === true)) return true
+  if (k === 'tts' && (caps?.audioOutput === true || serverCaps?.audioOutput === true)) return true
+  return false
 }
 
 /**

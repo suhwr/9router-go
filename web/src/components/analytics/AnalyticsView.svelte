@@ -9,6 +9,7 @@
   } from '../../lib/router'
   import {
     fmt,
+    providerDisplayName,
     timeAgo,
     type Period,
     type StatsData,
@@ -614,15 +615,9 @@
 {/snippet}
 
 
-<div class="flex min-w-0 flex-col gap-6 px-1 sm:px-0">
-  <!-- The section picker and the window selector. Cache Analytics and
-       Compression Analytics each put the picker in their own header, beside the
-       controls they own (issue #209). Details shares this row's control, which
-       windows the request table through ?period; the panels above it keep the
-       window they label in place (lifetime is all time, Node Health is 7 days),
-       so no number here changes meaning silently. -->
+<div class="flex min-w-0 flex-col gap-5 px-1 sm:px-0">
   {#if section === 'overview' || section === 'details'}
-    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-3.5 py-2.5 shadow-[var(--shadow-soft)]">
       {@render sectionMenu()}
 
       <PeriodSelect value={period} busy={isFetching} onChange={(next) => (period = next)} />
@@ -699,7 +694,7 @@
           {/if}
         </Card>
       {:else if block.key === 'overview.topology+overview.recent'}
-        <div class="grid min-w-0 grid-cols-1 items-stretch gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(320px,1fr)]">
+        <div class="grid min-w-0 grid-cols-1 items-stretch gap-4 xl:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
           {@render topologyMap()}
           {@render recentRequestsCard()}
         </div>
@@ -812,76 +807,66 @@
 
 {#snippet recentRequestsCard()}
   <div
-    class="flex flex-col bg-surface border border-border-subtle rounded-[14px] shadow-[var(--shadow-soft)] overflow-hidden"
-    style="height: 480px"
+    class="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-surface shadow-[var(--shadow-soft)] h-[460px]"
   >
-    <div class="px-4 py-3 border-b border-border-subtle bg-surface-2/30 flex items-center justify-between shrink-0">
-      <div class="flex items-center gap-2 min-w-0">
-        <div class="p-1.5 rounded-lg bg-surface-2 text-text-muted flex items-center justify-center">
-          <span class="material-symbols-outlined text-[17px]">history</span>
+    <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2/50 px-4 py-3">
+      <div class="flex min-w-0 items-center gap-2">
+        <div class="flex shrink-0 items-center justify-center rounded-lg bg-surface-2 p-1.5 text-text-muted border border-border/50">
+          <span class="material-symbols-outlined text-[16px]">history</span>
         </div>
         <div class="min-w-0">
-          <h2 class="text-xs font-bold text-text-main tracking-tight uppercase">Recent Requests</h2>
-          <p class="text-[11px] text-text-muted truncate">Latest stream executions</p>
+          <h2 class="truncate text-xs font-bold uppercase tracking-wider text-text-main">Recent Requests</h2>
+          <p class="truncate text-[11px] text-text-muted">Latest stream executions</p>
         </div>
       </div>
-      <span class="text-[10px] text-text-muted bg-surface px-2 py-0.5 rounded-full border border-border-subtle">
+      <span class="shrink-0 rounded-full border border-border bg-surface px-2 py-0.5 text-[10px] font-medium text-text-muted tabular-nums">
         {stats.recentRequests?.length || 0} recent
       </span>
     </div>
 
     {#if !stats.recentRequests || stats.recentRequests.length === 0}
-      <div class="flex-1 flex items-center justify-center text-text-muted text-xs">
+      <div class="flex flex-1 items-center justify-center p-6 text-xs text-text-muted">
         No requests recorded yet.
       </div>
     {:else}
-      <div class="flex-1 overflow-y-auto p-2">
-        <table class="w-full table-fixed min-w-[280px] border-collapse text-xs">
-          <colgroup>
-            <col class="w-[20px]" />
-            <col />
-            <col class="w-[96px]" />
-            <col class="w-[56px]" />
-          </colgroup>
-          <thead class="sticky top-0 bg-bg z-10">
-            <tr class="border-b border-border">
-              <th class="py-1.5 pl-3 text-left font-semibold text-text-muted"></th>
-              <th class="py-1.5 text-left font-semibold text-text-muted">Model</th>
-              <th class="py-1.5 text-right font-semibold text-text-muted whitespace-nowrap">In / Out</th>
-              <th class="py-1.5 pr-3 text-right font-semibold text-text-muted whitespace-nowrap">When</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-border/50 font-mono text-[11px]">
-            {#each stats.recentRequests as req}
-              <tr class="hover:bg-bg-subtle transition-colors">
-                <td class="py-1.5 pl-3 align-middle">
-                  <span
-                    class="mx-auto block w-1.5 h-1.5 rounded-full {req.status === 'ok' || req.status === 'success'
-                      ? 'bg-success'
-                      : req.status === 'canceled'
-                        ? 'bg-text-muted'
-                        : 'bg-red-500'}"
-                  ></span>
-                </td>
-                <td class="py-1.5 pr-2 min-w-0">
-                  <span class="inline-flex items-center gap-1 max-w-full truncate font-mono text-[11px]" title={req.loopWarning ? `Warning: ${req.loopWarning} · ${req.model}` : req.model}>
-                    {#if req.loopWarning}
-                      <span class="material-symbols-outlined notranslate text-amber-500 text-[12px] shrink-0" translate="no">warning</span>
-                    {/if}
-                    <span class="truncate">{req.model}</span>
-                  </span>
-                </td>
-                <td class="py-1.5 pr-3 text-right whitespace-nowrap">
-                  <span class="text-primary">{fmt(req.promptTokens)}↑</span>
-                  <span class="text-success">{fmt(req.completionTokens)}↓</span>
-                </td>
-                <td class="py-1.5 pr-3 text-right text-text-muted whitespace-nowrap text-[10px]">
-                  {timeAgo(req.timestamp)}
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
+      <div class="flex-1 divide-y divide-border/50 overflow-y-auto px-3 py-1">
+        {#each stats.recentRequests as req, rIdx (`${req.timestamp}-${req.model}-${rIdx}`)}
+          <div class="flex items-center justify-between gap-3 py-2 text-xs transition-colors hover:bg-surface-2/40 rounded-lg px-1.5">
+            <div class="flex min-w-0 flex-1 items-center gap-2">
+              <span
+                class="size-2 shrink-0 rounded-full {req.status === 'ok' || req.status === 'success'
+                  ? 'bg-success'
+                  : req.status === 'canceled'
+                    ? 'bg-text-muted'
+                    : 'bg-red-500'}"
+                title={req.status}
+              ></span>
+              <div class="min-w-0 flex-1">
+                <div class="flex min-w-0 items-center gap-1" title={req.loopWarning ? `Warning: ${req.loopWarning} · ${req.model}` : req.model}>
+                  {#if req.loopWarning}
+                    <span class="material-symbols-outlined notranslate shrink-0 text-[13px] text-amber-500" translate="no">warning</span>
+                  {/if}
+                  <span class="truncate font-mono text-[11px] font-medium text-text-main">{req.model}</span>
+                </div>
+                {#if req.provider}
+                  <div class="truncate text-[10px] text-text-muted">
+                    {providerDisplayName(req.provider, providerNodes)}
+                  </div>
+                {/if}
+              </div>
+            </div>
+
+            <div class="flex shrink-0 flex-col items-end gap-0.5 font-mono">
+              <div class="flex items-center gap-1.5 text-[11px] whitespace-nowrap">
+                <span class="text-primary">{fmt(req.promptTokens)}↑</span>
+                <span class="text-success">{fmt(req.completionTokens)}↓</span>
+              </div>
+              <span class="text-[10px] text-text-muted whitespace-nowrap">
+                {timeAgo(req.timestamp)}
+              </span>
+            </div>
+          </div>
+        {/each}
       </div>
     {/if}
   </div>

@@ -41,7 +41,13 @@ func isModelFree(provider, modelID string) bool {
 // dashboard uses for the "Thinking: <level>" picker and the "(level)" suffix.
 type modelCaps struct {
 	Vision         bool     `json:"vision"`
+	PDF            bool     `json:"pdf"`
+	AudioInput     bool     `json:"audioInput"`
+	VideoInput     bool     `json:"videoInput"`
+	ImageOutput    bool     `json:"imageOutput"`
+	AudioOutput    bool     `json:"audioOutput"`
 	Search         bool     `json:"search"`
+	Tools          bool     `json:"tools,omitempty"`
 	Reasoning      bool     `json:"reasoning"`
 	Jailbreak      bool     `json:"jailbreak"`
 	ContextWindow  int      `json:"contextWindow"`
@@ -72,7 +78,13 @@ func (h *DashboardHandler) HandleGetModelCaps(w http.ResponseWriter, r *http.Req
 		detail := providers.GetCapabilitiesDetailForModel(resolved, model)
 		entry := modelCaps{
 			Vision:        detail.Vision,
+			PDF:           detail.PDF,
+			AudioInput:    detail.AudioInput,
+			VideoInput:    detail.VideoInput,
+			ImageOutput:   detail.ImageOutput,
+			AudioOutput:   detail.AudioOutput,
 			Search:        detail.Search,
+			Tools:         detail.Tools,
 			Reasoning:     detail.Reasoning,
 			Jailbreak:     detail.Jailbreak,
 			ContextWindow: detail.ContextWindow,
@@ -152,7 +164,13 @@ func (h *DashboardHandler) customModelCaps(provider, resolved string, staticMode
 		detail := providers.GetCapabilitiesDetailForModel(cm.ProviderAlias, cm.ID)
 		entry := modelCaps{
 			Vision:        detail.Vision,
+			PDF:           detail.PDF,
+			AudioInput:    detail.AudioInput,
+			VideoInput:    detail.VideoInput,
+			ImageOutput:   detail.ImageOutput,
+			AudioOutput:   detail.AudioOutput,
 			Search:        detail.Search,
+			Tools:         detail.Tools,
 			Reasoning:     detail.Reasoning,
 			Jailbreak:     detail.Jailbreak,
 			ContextWindow: detail.ContextWindow,
@@ -190,8 +208,12 @@ func publishCustomModelCaps(cm *db.CustomModel) {
 			caps.Tools = on
 		case "image", "imageOutput":
 			caps.ImageOutput = on
-		case "audio":
+		case "audio", "audioInput":
 			caps.AudioInput = on
+		case "videoInput":
+			caps.VideoInput = on
+		case "audioOutput":
+			caps.AudioOutput = on
 		case "pdf":
 			caps.PDF = on
 		}

@@ -21,81 +21,104 @@
     const total = s.totalRequests ?? 0
     if (total === 0) return 'No requests recorded'
     const errors = s.totalErrors ?? 0
-    const successful = total - errors
+    const successful = Math.max(0, total - errors)
+    if (errors > 0) {
+      return `${successful.toLocaleString()} ok · ${errors.toLocaleString()} err`
+    }
     return `${successful.toLocaleString()}/${total.toLocaleString()} success`
   }
 </script>
 
-<div class="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 sm:gap-3.5">
+<div class="grid min-w-0 grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
   <!-- Card 1: Total Requests -->
-  <div class="relative overflow-hidden rounded-2xl border border-border/70 bg-gradient-to-b from-surface to-surface-2/40 p-3.5 sm:p-4 shadow-[var(--shadow-soft)] hover:border-border hover:shadow-xs transition-all flex min-w-0 flex-col justify-between">
-    <div class="flex items-center justify-between gap-1 mb-1">
-      <span class="text-[11px] font-semibold text-text-muted tracking-wide">Total Requests</span>
-      <span class="material-symbols-outlined text-[15px] text-text-muted/60">swap_horiz</span>
+  <div class="flex min-w-0 flex-col justify-between gap-1.5 rounded-xl border border-border bg-surface p-3.5 shadow-[var(--shadow-soft)]">
+    <div class="flex items-center justify-between gap-1.5">
+      <span class="truncate text-[11px] font-semibold uppercase tracking-wide text-text-muted">Requests</span>
+      <span class="material-symbols-outlined shrink-0 text-[16px] text-text-muted/70">swap_horiz</span>
     </div>
-    <span class="truncate text-2xl font-bold tracking-tight text-text-main tabular-nums" title={fmtTokens(stats.totalRequests)}>
+    <span
+      class="truncate text-xl font-bold tracking-tight text-text-main tabular-nums sm:text-2xl"
+      title={(stats.totalRequests ?? 0).toLocaleString()}
+    >
       {fmtTokens(stats.totalRequests)}
     </span>
-    <span class="text-[10px] text-text-muted/70 truncate mt-0.5">All incoming</span>
+    <span class="truncate text-[11px] text-text-muted">All attempts</span>
   </div>
 
   <!-- Card 2: Success Rate -->
-  <div class="relative overflow-hidden rounded-2xl border border-border/70 bg-gradient-to-b from-surface to-surface-2/40 p-3.5 sm:p-4 shadow-[var(--shadow-soft)] hover:border-border hover:shadow-xs transition-all flex min-w-0 flex-col justify-between">
-    <div class="flex items-center justify-between gap-1 mb-1">
-      <span class="text-[11px] font-semibold text-text-muted tracking-wide">Success Rate</span>
-      <span class="material-symbols-outlined text-[15px] text-emerald-500/80">check_circle</span>
+  <div class="flex min-w-0 flex-col justify-between gap-1.5 rounded-xl border border-border bg-surface p-3.5 shadow-[var(--shadow-soft)]">
+    <div class="flex items-center justify-between gap-1.5">
+      <span class="truncate text-[11px] font-semibold uppercase tracking-wide text-text-muted">Success Rate</span>
+      <span class="material-symbols-outlined shrink-0 text-[16px] text-emerald-500/80">check_circle</span>
     </div>
-    <span class="truncate text-2xl font-bold tracking-tight {rateColor(stats.successRate)} tabular-nums" title={fmtSuccessRate(stats.successRate)}>
+    <span
+      class="truncate text-xl font-bold tracking-tight tabular-nums sm:text-2xl {rateColor(stats.successRate)}"
+      title={fmtSuccessRate(stats.successRate)}
+    >
       {fmtSuccessRate(stats.successRate)}
     </span>
-    <span class="text-[10px] text-text-muted/70 truncate mt-0.5">{fmtSuccessSubtext(stats)}</span>
+    <span class="truncate text-[11px] text-text-muted" title={fmtSuccessSubtext(stats)}>
+      {fmtSuccessSubtext(stats)}
+    </span>
   </div>
 
-  <!-- Card 3: Total Input Tokens -->
-  <div class="relative overflow-hidden rounded-2xl border border-border/70 bg-gradient-to-b from-surface to-surface-2/40 p-3.5 sm:p-4 shadow-[var(--shadow-soft)] hover:border-border hover:shadow-xs transition-all flex min-w-0 flex-col justify-between">
-    <div class="flex items-center justify-between gap-1 mb-1">
-      <span class="text-[11px] font-semibold text-text-muted tracking-wide">Input Tokens</span>
-      <span class="material-symbols-outlined text-[15px] text-primary/80">login</span>
+  <!-- Card 3: Input Tokens -->
+  <div class="flex min-w-0 flex-col justify-between gap-1.5 rounded-xl border border-border bg-surface p-3.5 shadow-[var(--shadow-soft)]">
+    <div class="flex items-center justify-between gap-1.5">
+      <span class="truncate text-[11px] font-semibold uppercase tracking-wide text-text-muted">Input Tokens</span>
+      <span class="material-symbols-outlined shrink-0 text-[16px] text-primary/80">login</span>
     </div>
-    <span class="truncate text-2xl font-bold tracking-tight text-primary tabular-nums" title={fmtTokens(stats.totalPromptTokens)}>
+    <span
+      class="truncate text-xl font-bold tracking-tight text-primary tabular-nums sm:text-2xl"
+      title={(stats.totalPromptTokens ?? 0).toLocaleString()}
+    >
       {fmtTokens(stats.totalPromptTokens)}
     </span>
-    <span class="text-[10px] text-text-muted/70 truncate mt-0.5">Prompt payload</span>
+    <span class="truncate text-[11px] text-text-muted">Prompt payload</span>
   </div>
 
   <!-- Card 4: Cached Tokens -->
-  <div class="relative overflow-hidden rounded-2xl border border-border/70 bg-gradient-to-b from-surface to-surface-2/40 p-3.5 sm:p-4 shadow-[var(--shadow-soft)] hover:border-border hover:shadow-xs transition-all flex min-w-0 flex-col justify-between">
-    <div class="flex items-center justify-between gap-1 mb-1">
-      <span class="text-[11px] font-semibold text-text-muted tracking-wide">Cached Tokens</span>
-      <span class="material-symbols-outlined text-[15px] text-sky-500/80">bolt</span>
+  <div class="flex min-w-0 flex-col justify-between gap-1.5 rounded-xl border border-border bg-surface p-3.5 shadow-[var(--shadow-soft)]">
+    <div class="flex items-center justify-between gap-1.5">
+      <span class="truncate text-[11px] font-semibold uppercase tracking-wide text-text-muted">Cached Tokens</span>
+      <span class="material-symbols-outlined shrink-0 text-[16px] text-sky-500/80">bolt</span>
     </div>
-    <span class="truncate text-2xl font-bold tracking-tight text-info tabular-nums" title={fmtTokens(stats.totalCachedTokens)}>
+    <span
+      class="truncate text-xl font-bold tracking-tight text-info tabular-nums sm:text-2xl"
+      title={(stats.totalCachedTokens ?? 0).toLocaleString()}
+    >
       {fmtTokens(stats.totalCachedTokens)}
     </span>
-    <span class="text-[10px] text-text-muted/70 truncate mt-0.5">Cost-saving hits</span>
+    <span class="truncate text-[11px] text-text-muted">Cache hits</span>
   </div>
 
   <!-- Card 5: Output Tokens -->
-  <div class="relative overflow-hidden rounded-2xl border border-border/70 bg-gradient-to-b from-surface to-surface-2/40 p-3.5 sm:p-4 shadow-[var(--shadow-soft)] hover:border-border hover:shadow-xs transition-all flex min-w-0 flex-col justify-between">
-    <div class="flex items-center justify-between gap-1 mb-1">
-      <span class="text-[11px] font-semibold text-text-muted tracking-wide">Output Tokens</span>
-      <span class="material-symbols-outlined text-[15px] text-emerald-500/80">logout</span>
+  <div class="flex min-w-0 flex-col justify-between gap-1.5 rounded-xl border border-border bg-surface p-3.5 shadow-[var(--shadow-soft)]">
+    <div class="flex items-center justify-between gap-1.5">
+      <span class="truncate text-[11px] font-semibold uppercase tracking-wide text-text-muted">Output Tokens</span>
+      <span class="material-symbols-outlined shrink-0 text-[16px] text-emerald-500/80">logout</span>
     </div>
-    <span class="truncate text-2xl font-bold tracking-tight text-success tabular-nums" title={fmtTokens(stats.totalCompletionTokens)}>
+    <span
+      class="truncate text-xl font-bold tracking-tight text-success tabular-nums sm:text-2xl"
+      title={(stats.totalCompletionTokens ?? 0).toLocaleString()}
+    >
       {fmtTokens(stats.totalCompletionTokens)}
     </span>
-    <span class="text-[10px] text-text-muted/70 truncate mt-0.5">Generated output</span>
+    <span class="truncate text-[11px] text-text-muted">Generated output</span>
   </div>
 
   <!-- Card 6: Estimated Cost -->
-  <div class="relative overflow-hidden rounded-2xl border border-border/70 bg-gradient-to-b from-surface to-surface-2/40 p-3.5 sm:p-4 shadow-[var(--shadow-soft)] hover:border-border hover:shadow-xs transition-all flex min-w-0 flex-col justify-between">
-    <div class="flex items-center justify-between gap-1 mb-1">
-      <span class="text-[11px] font-semibold text-text-muted tracking-wide">Est. Cost</span>
-      <span class="material-symbols-outlined text-[15px] text-amber-500/80">payments</span>
+  <div class="flex min-w-0 flex-col justify-between gap-1.5 rounded-xl border border-border bg-surface p-3.5 shadow-[var(--shadow-soft)]">
+    <div class="flex items-center justify-between gap-1.5">
+      <span class="truncate text-[11px] font-semibold uppercase tracking-wide text-text-muted">Est. Cost</span>
+      <span class="material-symbols-outlined shrink-0 text-[16px] text-amber-500/80">payments</span>
     </div>
-    <span class="truncate text-2xl font-bold tracking-tight text-warning tabular-nums">
+    <span
+      class="truncate text-xl font-bold tracking-tight text-warning tabular-nums sm:text-2xl"
+      title={costIn(stats.totalCost ?? 0)}
+    >
       ~{costIn(stats.totalCost ?? 0)}
     </span>
-    <span class="text-[10px] text-text-muted/70 truncate mt-0.5">Estimated, not billed</span>
+    <span class="truncate text-[11px] text-text-muted">Estimated spend</span>
   </div>
 </div>

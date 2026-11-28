@@ -10,6 +10,8 @@
   // Collapsing them would make a stray click on a model name write to the
   // store, with no undo.
   import type { ModelTestStatus } from './modelCheckAll'
+  import { inferModelKind } from '../../lib/modelKindInference'
+  import ModelModalityIcons from '../shared/ModelModalityIcons.svelte'
   import {
     filterImportPreviewModels,
     filterImportPreviewByState,
@@ -172,12 +174,12 @@
   })
 
   function kindIcon(id: string): string {
-    // Mirrors inferModelKind's lanes, kept visual-only: a chip needs a glyph,
-    // not the service kind the gateway stores.
-    if (/embed/i.test(id)) return 'database'
-    if (/tts|speech|audio|voice/i.test(id)) return 'volume_up'
-    if (/image|imagen|dall|flux|sdxl|banana/i.test(id)) return 'image'
-    if (/veo|sora|video/i.test(id)) return 'movie'
+    const k = inferModelKind(id)
+    if (k === 'embedding') return 'database'
+    if (k === 'tts') return 'volume_up'
+    if (k === 'stt') return 'mic'
+    if (k === 'image') return 'image'
+    if (k === 'video') return 'movie'
     return 'smart_toy'
   }
 
@@ -198,22 +200,12 @@
   })
 </script>
 
-<div class="fixed inset-0 z-50 flex items-center justify-center p-4">
-  <div
-    class="absolute inset-0 bg-black/60 backdrop-blur-[2px] fade-in"
-    onclick={onClose}
-    role="presentation"
-  ></div>
-  <!-- A fixed header / scrolling body / fixed footer column: with 460 chips the
-       controls must stay reachable without scrolling back to the top, and the
-       footer is where the running totals belong. -->
-  <div
-    class="relative flex max-h-[96vh] w-full max-w-5xl flex-col overflow-hidden rounded-[14px] border border-border-subtle bg-surface shadow-[var(--shadow-elevated)] fade-in"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="import-preview-title"
-    onkeydown={(e) => { if (e.key === 'Escape') onClose() }}
-  >
+<div
+  class="my-2 flex max-h-[460px] w-full flex-col overflow-hidden rounded-xl border border-brand-500/35 bg-surface shadow-[var(--shadow-soft)]"
+  role="dialog"
+  aria-labelledby="import-preview-title"
+  onkeydown={(e) => { if (e.key === 'Escape') onClose() }}
+>
     <!-- Header: identity only. The search owns the row below it, full width,
          because it is the primary way through a catalogue this size. -->
     <header class="flex shrink-0 items-center gap-2 border-b border-border-subtle px-4 py-2.5">
@@ -441,8 +433,11 @@
                 aria-pressed={isSelected}
               >
                 <span class="material-symbols-outlined text-sm {isActive ? 'text-green-500' : 'text-text-muted'}">{kindIcon(m.id)}</span>
-                <span class="max-w-[240px] truncate" class:font-bold={isSelected}>{m.id}</span>
+                <span class="max-w-[220px] truncate" class:font-bold={isSelected}>{m.id}</span>
               </button>
+              <span class="hidden sm:inline-flex shrink-0 items-center">
+                <ModelModalityIcons modelId={m.id} caps={m.caps ?? null} size="xs" showExtras={false} />
+              </span>
               <!-- Latency is kept beside the id, the same number the latency
                    sort orders by: a chip that reads "fast" only in a tooltip
                    hides the one number the operator is choosing on. -->
@@ -581,5 +576,4 @@
         </span>
       {/if}
     </footer>
-  </div>
 </div>

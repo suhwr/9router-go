@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { ArrowDown, ArrowUp, Brain, Eye, Headphones, X } from 'lucide-svelte'
+  import { ArrowDown, ArrowUp, Eye, Headphones, X } from 'lucide-svelte'
   import Button from '../../lib/ui/Button.svelte'
   import Card from '../../lib/ui/Card.svelte'
   import Toggle from '../../lib/ui/Toggle.svelte'
+  import ModelModalityIcons from '../shared/ModelModalityIcons.svelte'
   import type { CapacityAdapterState } from './types'
-  import { getModelCaps } from '../../lib/models'
 
   interface Props {
     capacityAdapter: CapacityAdapterState
@@ -119,23 +119,13 @@
         {:else}
           <div class="flex flex-col gap-1 max-h-[220px] overflow-y-auto custom-scrollbar pr-0.5">
             {#each capacityAdapter.vision.models as model, idx}
-              {@const vcaps = getModelCaps(model)}
               <div
                 class="flex items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-surface-2/60 px-2.5 py-1.5 text-xs font-mono text-text-main transition-colors hover:bg-surface-2"
               >
                 <div class="flex items-center gap-1.5 min-w-0 flex-1">
                   <span class="text-[10px] font-semibold text-text-muted w-4 shrink-0 font-sans">#{idx + 1}</span>
                   <span class="truncate max-w-[160px] sm:max-w-[220px]">{model}</span>
-                  {#if vcaps.vision}
-                    <span class="inline-flex shrink-0" title="Vision">
-                      <Eye class="w-3 h-3 text-blue-500" />
-                    </span>
-                  {/if}
-                  {#if vcaps.reasoning}
-                    <span class="inline-flex shrink-0" title="Reasoning">
-                      <Brain class="w-3 h-3 text-amber-500" />
-                    </span>
-                  {/if}
+                  <ModelModalityIcons modelId={model} size="xs" showExtras={false} />
                 </div>
 
                 <!-- Touch-friendly Reorder controls (Always Visible!) -->

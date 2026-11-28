@@ -98,7 +98,14 @@ export interface ComboRulesPreview {
 /** Resolved server-side capabilities for one catalog model. */
 export interface ModelCaps {
   vision: boolean
+  pdf?: boolean
+  audioInput?: boolean
+  videoInput?: boolean
+  imageOutput?: boolean
+  audioOutput?: boolean
+  videoOutput?: boolean
   search: boolean
+  tools?: boolean
   reasoning: boolean
   /** Uncensored / unrestricted — accepts prompts a filtered model refuses. */
   jailbreak: boolean

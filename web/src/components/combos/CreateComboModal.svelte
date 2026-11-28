@@ -2,8 +2,6 @@
   import {
     ArrowDown,
     ArrowUp,
-    Brain,
-    Eye,
     GripVertical,
     Layers,
     Loader2,
@@ -12,7 +10,7 @@
   } from 'lucide-svelte'
   import type { Combo, ComboRulesPreview, SmartRule } from '../../api/client'
   import { api } from '../../api/client'
-  import { getModelCaps } from '../../lib/models'
+  import ModelModalityIcons from '../shared/ModelModalityIcons.svelte'
   import Button from '../../lib/ui/Button.svelte'
   import Input from '../../lib/ui/Input.svelte'
   import Modal from '../../lib/ui/Modal.svelte'
@@ -505,7 +503,6 @@
         {:else}
           <div class="flex flex-col gap-1.5 max-h-[380px] overflow-y-auto custom-scrollbar pr-1">
             {#each models as model, idx}
-              {@const caps = getModelCaps(model)}
               {@const res = draftTestResults[model]}
               {@const isModelActive = isTestingDraft && draftActiveModel === model}
               <div
@@ -558,26 +555,9 @@
                   </div>
                 {/if}
 
-                <!-- Consistent Capability Badges -->
-                <div class="flex items-center gap-1 shrink-0">
-                  {#if caps.vision}
-                    <span
-                      class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20"
-                      title="Vision — Supports image and visual inputs"
-                    >
-                      <Eye class="w-3 h-3 shrink-0" />
-                      <span>Vision</span>
-                    </span>
-                  {/if}
-                  {#if caps.reasoning}
-                    <span
-                      class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20"
-                      title="Reasoning — Supports step-by-step thinking/reasoning"
-                    >
-                      <Brain class="w-3 h-3 shrink-0" />
-                      <span>Reasoning</span>
-                    </span>
-                  {/if}
+                <!-- Icon-only Input | Output Modalities -->
+                <div class="flex items-center shrink-0">
+                  <ModelModalityIcons modelId={model} size="xs" />
                 </div>
 
                 <!-- Reorder buttons -->

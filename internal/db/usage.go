@@ -140,6 +140,29 @@ func (r *Repo) GetUsageDailyRecent(limit int) ([]string, error) {
 	return res, nil
 }
 
+// GetUsageDailySince returns all daily usage records with dateKey >= sinceDateKey
+// (inclusive, YYYY-MM-DD), ordered newest first.
+func (r *Repo) GetUsageDailySince(sinceDateKey string) ([]string, error) {
+	rows, err := r.db.Query(`SELECT data FROM usageDaily WHERE dateKey >= ? ORDER BY dateKey DESC`, sinceDateKey)
+	if err != nil {
+		return nil, fmt.Errorf("query usageDaily since %s: %w", sinceDateKey, err)
+	}
+	defer rows.Close()
+
+	var res []string
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			return nil, fmt.Errorf("scan usageDaily since %s: %w", sinceDateKey, err)
+		}
+		res = append(res, data)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate usageDaily since %s: %w", sinceDateKey, err)
+	}
+	return res, nil
+}
+
 // UsageDailyRow is one usageDaily row: the local date key plus its aggregate
 // payload. The chart endpoint needs the key (the existing
 // GetUsageDailyRecent drops it), so this keeps both.

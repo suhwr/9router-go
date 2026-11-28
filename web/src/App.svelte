@@ -339,7 +339,22 @@
   )
   let selectedMediaCatalogItem = $derived.by(() => {
     if (!catalogLoaded || !selectedMedia) return null
-    return PROVIDER_CATALOG.find((p) => p.id === selectedMedia!.providerId) || null
+    const cat = PROVIDER_CATALOG.find((p) => p.id === selectedMedia!.providerId)
+    if (cat) return cat
+    const node = providerNodes.find((n) => n.id === selectedMedia!.providerId)
+    if (!node) return null
+    return {
+      id: node.id,
+      name: node.name || node.id,
+      category: 'custom' as const,
+      alias: node.prefix || node.id,
+      modelPrefix: node.prefix || node.id,
+      color: '#6366F1',
+      icon: node.type === 'custom-embedding' ? 'data_array' : 'hub',
+      serviceKinds: [selectedMedia.kind],
+      noAuth: node.type === 'custom-embedding',
+      website: node.baseUrl,
+    }
   })
   let selectedProviderMeta = $derived.by(() => {
     if (selectedMedia && selectedMediaCatalogItem) {
@@ -610,6 +625,7 @@
                 <MediaKindView
                   kind="embedding"
                   {connections}
+                  {providerNodes}
                   {apiKeys}
                   {settings}
                   {combos}
@@ -635,6 +651,7 @@
                 <MediaKindView
                   kind="image"
                   {connections}
+                  {providerNodes}
                   {apiKeys}
                   {settings}
                   {combos}
@@ -660,6 +677,7 @@
                 <MediaKindView
                   kind="tts"
                   {connections}
+                  {providerNodes}
                   {apiKeys}
                   {settings}
                   {combos}
@@ -685,6 +703,7 @@
                 <MediaKindView
                   kind="stt"
                   {connections}
+                  {providerNodes}
                   {apiKeys}
                   {settings}
                   {combos}
@@ -710,6 +729,7 @@
                 <MediaKindView
                   kind="video"
                   {connections}
+                  {providerNodes}
                   {apiKeys}
                   {settings}
                   {combos}
@@ -735,6 +755,7 @@
                 <MediaKindView
                   kind="systemone"
                   {connections}
+                  {providerNodes}
                   {apiKeys}
                   {settings}
                   {combos}

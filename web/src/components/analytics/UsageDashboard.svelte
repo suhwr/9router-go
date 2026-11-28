@@ -164,20 +164,20 @@
     {#each detailBlocks as block (block.key)}
       {#if block.key === 'details.lifetime'}
     {#if cards.length > 0}
-      <div class="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 sm:gap-4">
+      <div class="grid min-w-0 grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         {#each cards as c (c.label)}
-          <div class="bg-surface border border-border-subtle rounded-[14px] shadow-[var(--shadow-soft)] flex min-w-0 flex-col gap-1 px-4 py-3">
-            <span class="truncate text-text-muted text-sm uppercase font-semibold">{c.label}</span>
+          <div class="flex min-w-0 flex-col justify-between gap-1.5 rounded-xl border border-border bg-surface p-3.5 shadow-[var(--shadow-soft)]">
+            <span class="truncate text-[11px] font-semibold uppercase tracking-wide text-text-muted">{c.label}</span>
             <div class="flex h-8 items-center min-w-0">
               <span
-                class="whitespace-nowrap font-bold truncate {c.shrink ? 'text-sm' : 'text-2xl'} {c.valueClass}"
+                class="whitespace-nowrap font-bold truncate tabular-nums {c.shrink ? 'text-xs sm:text-sm font-mono' : 'text-xl sm:text-2xl'} {c.valueClass}"
                 title={c.value}
               >{c.value}</span>
             </div>
             {#if c.sub}
-              <span class="truncate text-[10px] text-text-muted">{c.sub}</span>
+              <span class="truncate text-[11px] text-text-muted" title={c.sub}>{c.sub}</span>
             {:else}
-              <span class="text-[10px] invisible select-none leading-none">&nbsp;</span>
+              <span class="text-[11px] invisible select-none leading-none">&nbsp;</span>
             {/if}
           </div>
         {/each}

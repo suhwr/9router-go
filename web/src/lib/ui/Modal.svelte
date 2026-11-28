@@ -57,7 +57,7 @@
   <div class="fixed inset-0 z-50 flex items-center justify-center p-4">
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
-      class="absolute inset-0 bg-black/50 backdrop-blur-[2px] fade-in"
+      class="absolute inset-0 bg-black/40 fade-in"
       onclick={closeOnOverlay ? () => onClose?.() : undefined}
       onkeydown={(e) => e.key === 'Escape' && onClose?.()}
       role="presentation"

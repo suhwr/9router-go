@@ -3,19 +3,18 @@
     Check,
     Clock,
     Copy,
-    Eye,
     Gavel,
     Globe,
     Layers,
     Loader2,
     Play,
     SlidersHorizontal,
-    Sparkles,
     Wand2,
     X
   } from 'lucide-svelte'
   import type { Combo, ProviderNode } from '../../api/client'
   import Card from '../../lib/ui/Card.svelte'
+  import ModelModalityIcons from '../shared/ModelModalityIcons.svelte'
   import ComboActionsMenu from './ComboActionsMenu.svelte'
   import {
     BUDGET_CALLS_HELP,
@@ -25,8 +24,6 @@
     displayModelInCombo,
     effectiveComboStrategy,
     getComboModels,
-    hasReasoning,
-    hasVision,
     INHERIT_STRATEGY,
     MAX_BUDGET_CALLS,
     MAX_BUDGET_WINDOW_MINUTES,
@@ -322,12 +319,9 @@
             {#if isAutoMember(combo, model)}
               <span class="text-[9px] uppercase tracking-wide text-brand-500 font-semibold ml-0.5" title="Added by a smart rule">auto</span>
             {/if}
-            {#if hasVision(model)}
-              <Eye class="w-3 h-3 text-blue-500 shrink-0 ml-0.5" role="img" aria-label="Vision support" />
-            {/if}
-            {#if hasReasoning(model)}
-              <Sparkles class="w-3 h-3 text-amber-500 shrink-0 ml-0.5" role="img" aria-label="Reasoning support" />
-            {/if}
+            <span class="ml-0.5 inline-flex items-center">
+              <ModelModalityIcons modelId={model} size="xs" showExtras={false} />
+            </span>
           </div>
         {/each}
 

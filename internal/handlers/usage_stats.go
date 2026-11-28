@@ -19,12 +19,17 @@ import (
 // usagePeriod is the window /api/usage/stats aggregates over.
 type usagePeriod struct {
 	// daily reports whether the window is aggregated from usageDaily rows. The
-	// two sub-day windows instead scan raw usageHistory, because a daily rollup
+	// sub-day windows instead scan raw usageHistory, because a daily rollup
 	// cannot express "since 14:00 yesterday".
 	daily bool
-	// days is the usageDaily row limit for a daily window.
+	// days is the usageDaily row limit for a rolling daily window.
 	days int
-	// since is the usageHistory cutoff for a raw-history window.
+	// sinceDateKey anchors a daily window to a calendar date (YYYY-MM-DD),
+	// used by month-to-date so all days from the 1st through today are included
+	// from usageDaily even after usageHistory's 7-day retention prune.
+	sinceDateKey string
+	// since is the usageHistory cutoff for a raw-history window (and fallback
+	// cutoff if usageDaily has no rows for an anchored window).
 	since time.Time
 	// shape names the window for the aggregate cache. It is decided here because
 	// this is where the difference is actually known: `today` starts at midnight
@@ -57,12 +62,17 @@ func resolveUsagePeriod(raw string, now time.Time) usagePeriod {
 	case "24h":
 		return usagePeriod{since: now.Add(-24 * time.Hour), shape: slidingShape(24 * time.Hour)}
 	case "month":
-		// Month-to-date: the window opens at local midnight on the 1st, so it
-		// answers "this calendar month" and stays distinguishable from 30d. Raw
-		// history rather than the daily rollup, because the window includes
-		// today and the rollup cannot express the part of a day.
+		// Month-to-date: the window opens on the 1st of the calendar month and
+		// reads from usageDaily (which is updated live on every request, including
+		// today) so totals stay complete past usageHistory's 7-day retention window.
 		monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
-		return usagePeriod{since: monthStart, shape: anchoredShape(monthStart)}
+		return usagePeriod{
+			daily:        true,
+			days:         now.Day(),
+			sinceDateKey: monthStart.Format("2006-01-02"),
+			since:        monthStart,
+			shape:        anchoredShape(monthStart),
+		}
 	case "all":
 		return usagePeriod{daily: true, days: allUsageDays}
 	}
@@ -362,13 +372,37 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 			resp.ByApiKey[bucketKey] = cur
 		}
 
+		usedDaily := false
 		if window.daily {
-			dailyRows, err := repo.GetUsageDailyRecent(window.days)
+			var (
+				dailyRows []string
+				err       error
+			)
+			if window.sinceDateKey != "" {
+				dailyRows, err = repo.GetUsageDailySince(window.sinceDateKey)
+			} else {
+				dailyRows, err = repo.GetUsageDailyRecent(window.days)
+			}
 			if err != nil {
 				handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
-			for _, rowJSON := range dailyRows {
+			if len(dailyRows) == 0 && !window.since.IsZero() {
+				// Fallback to raw usageHistory when usageDaily has not been populated
+				// yet for an anchored calendar window (e.g. fresh DB or raw-only seed).
+				agg, err := rawWindows.getRawWindow(repo, window)
+				if err != nil {
+					handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				applyRawAggregate(&resp, agg, nodeNameMap, connMap, keyNames, views)
+				cutoff := window.since.UTC().Format("2006-01-02T15:04:05.000Z")
+				if errCount, err := repo.GetRequestDetailsErrorCountSince(r.Context(), cutoff); err == nil {
+					resp.TotalErrors = errCount
+				}
+			} else {
+				usedDaily = true
+				for _, rowJSON := range dailyRows {
 				var dayData map[string]any
 				if err := json.Unmarshal([]byte(rowJSON), &dayData); err != nil {
 					continue
@@ -523,6 +557,7 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 					}
 				}
 			}
+			}
 		} else {
 			// Sub-day windows read raw history: a daily rollup cannot express
 			// "since 14:00 yesterday".
@@ -567,16 +602,37 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 			}
 		}
 
-		// Calculate total aggregates from byProvider
+		// Calculate total aggregates from byProvider.
+		// In usageDaily, upsertDailyUsageError increments both requests and errors,
+		// so p.Requests already equals total attempts (successful + errors).
+		// In raw usageHistory, only successful requests are stored, while errors are
+		// counted separately from requestDetails.
 		successfulRequests := 0
-		for _, p := range resp.ByProvider {
-			successfulRequests += p.Requests
-			resp.TotalPromptTokens += p.PromptTokens
-			resp.TotalCompletionTokens += p.CompletionTokens
-			resp.TotalCachedTokens += p.CachedTokens
-			resp.TotalCost += p.Cost
+		if usedDaily {
+			totalAttempts := 0
+			for _, p := range resp.ByProvider {
+				totalAttempts += p.Requests
+				resp.TotalErrors += p.Errors
+				resp.TotalPromptTokens += p.PromptTokens
+				resp.TotalCompletionTokens += p.CompletionTokens
+				resp.TotalCachedTokens += p.CachedTokens
+				resp.TotalCost += p.Cost
+			}
+			successfulRequests = totalAttempts - resp.TotalErrors
+			if successfulRequests < 0 {
+				successfulRequests = 0
+			}
+			resp.TotalRequests = totalAttempts
+		} else {
+			for _, p := range resp.ByProvider {
+				successfulRequests += p.Requests
+				resp.TotalPromptTokens += p.PromptTokens
+				resp.TotalCompletionTokens += p.CompletionTokens
+				resp.TotalCachedTokens += p.CachedTokens
+				resp.TotalCost += p.Cost
+			}
+			resp.TotalRequests = successfulRequests + resp.TotalErrors
 		}
-		resp.TotalRequests = successfulRequests + resp.TotalErrors
 		if resp.TotalRequests > 0 {
 			rate := math.Round(float64(successfulRequests)/float64(resp.TotalRequests)*1000) / 10
 			resp.SuccessRate = &rate
