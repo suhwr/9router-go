@@ -580,7 +580,7 @@
             {#if activeTab === 'endpoint'}
               <EndpointView {apiKeys} {settings} onRefresh={loadData} navigate={(tab) => navigate(tab)} />
             {:else if activeTab === 'playground'}
-              <PlaygroundView />
+              <PlaygroundView {connections} {providerNodes} />
             {:else if activeTab === 'connections'}
               <ConnectionsView
                 {connections}

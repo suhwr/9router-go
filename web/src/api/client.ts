@@ -1900,9 +1900,10 @@ export const api = {
   playgroundChatStream: async (
     payload: {
       model: string
-      messages: { role: string; content: string }[]
+      messages: { role: string; content: string | unknown[] }[]
       temperature?: number
       maxTokens?: number
+      reasoningEffort?: string
       keyId?: string
     },
     handlers: {

@@ -35,7 +35,9 @@ func (h *DashboardHandler) HandlePlaygroundChat(w http.ResponseWriter, r *http.R
 		handlerutil.WriteJSONError(w, http.StatusServiceUnavailable, "chat engine unavailable")
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	// Allow up to 32 MiB so multimodal playground turns (images, PDFs, audio, short video)
+	// travel cleanly without failing the body read.
+	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "failed to read body")
 		return
@@ -43,12 +45,13 @@ func (h *DashboardHandler) HandlePlaygroundChat(w http.ResponseWriter, r *http.R
 	defer func() { _ = r.Body.Close() }()
 
 	var req struct {
-		Model       string `json:"model"`
-		Messages    []any  `json:"messages"`
-		Stream      bool   `json:"stream"`
-		Temperature *any   `json:"temperature"`
-		MaxTokens   *int   `json:"maxTokens"`
-		KeyID       string `json:"keyId"`
+		Model           string `json:"model"`
+		Messages        []any  `json:"messages"`
+		Stream          bool   `json:"stream"`
+		Temperature     *any   `json:"temperature"`
+		MaxTokens       *int   `json:"maxTokens"`
+		ReasoningEffort string `json:"reasoningEffort"`
+		KeyID           string `json:"keyId"`
 	}
 	if len(body) == 0 || json.Unmarshal(body, &req) != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid JSON")
@@ -94,6 +97,9 @@ func (h *DashboardHandler) HandlePlaygroundChat(w http.ResponseWriter, r *http.R
 	}
 	if req.Temperature != nil {
 		payload["temperature"] = *req.Temperature
+	}
+	if req.ReasoningEffort != "" {
+		payload["reasoning_effort"] = req.ReasoningEffort
 	}
 	// Deterministic: chat.go hashes the raw body for the prompt cache, so the
 	// same turn must always produce the same bytes to hit it.
