@@ -352,6 +352,15 @@ func prepareWebMediaForwardRequest(
 			if b, err := json.Marshal(map[string]string{"query": qText}); err == nil {
 				finalBody = b
 			}
+		} else if method == http.MethodGet && provider == "brave-search" {
+			// Brave reads every parameter from the query string (count,
+			// freshness, news lane); braveSearchParams is the upstream mapping.
+			braveURL, err := braveSearchParams(targetURL, origBody)
+			if err != nil {
+				return targetURL, method, finalBody, extraHeaders, err
+			}
+			targetURL = braveURL
+			finalBody = nil
 		} else if method == http.MethodGet && qText != "" {
 			if u, err := url.Parse(targetURL); err == nil {
 				q := u.Query()

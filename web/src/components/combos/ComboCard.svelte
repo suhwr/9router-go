@@ -173,6 +173,14 @@
   let isFusion = $derived(effectiveComboStrategy(strategyInfo.fallbackStrategy, globalStrategy) === 'fusion')
   let isSmart = $derived(effectiveComboStrategy(strategyInfo.fallbackStrategy, globalStrategy) === 'smart')
   let isCascade = $derived(effectiveComboStrategy(strategyInfo.fallbackStrategy, globalStrategy) === 'cascade')
+  // Tokenmaxxing and expiry-first rank by quota, so the stored order is not a
+  // fallback chain for them either — the backend exempts both.
+  let isTokenmaxxing = $derived(
+    effectiveComboStrategy(strategyInfo.fallbackStrategy, globalStrategy) === 'tokenmaxxing'
+  )
+  let isExpiryFirst = $derived(
+    effectiveComboStrategy(strategyInfo.fallbackStrategy, globalStrategy) === 'expiry-first'
+  )
   let routerModel = $derived(strategyInfo.routerModel || '')
   let policyLabel = $derived(smartPolicyLabel(strategyInfo))
   let strategyOptions = $derived(comboStrategyOptions(globalStrategy))
@@ -471,7 +479,7 @@
     {#if tuningOpen}
       <div class="mt-1 pt-3 border-t border-border/50 bg-surface-2/40 rounded-lg p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
         <!-- 1. Respect Stored Order -->
-        {#if !isSmart && !isCascade}
+        {#if !isSmart && !isCascade && !isTokenmaxxing && !isExpiryFirst}
           <div class="flex flex-col gap-1">
             <span class="font-medium text-text-main">Model Order</span>
             <label

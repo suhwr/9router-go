@@ -1533,7 +1533,7 @@
                     {#if getConnectionSecondaryLabel(conn)}
                       <p class="truncate text-[10px] text-text-muted/80 leading-tight">{formatEmailLabel(getConnectionSecondaryLabel(conn), $emailPrivacy)}</p>
                     {/if}
-                    {#if conn.provider === 'codex' || conn.provider === 'claude'}
+                    {#if conn.provider === 'codex' || conn.provider === 'claude' || conn.provider === 'antigravity' || conn.provider === 'agy-acp'}
                       {@const badge = planBadgeOf(conn.id)}
                       {@const tierLabel = planLabel(badge?.plan)}
                       {@const expiry = formatPlanExpiry(badge?.expiresAt)}
@@ -1606,7 +1606,7 @@
 
               <!-- Action buttons row -->
               <div class="flex shrink-0 items-center justify-end gap-1 pt-1 sm:pt-0 border-t border-border-subtle/40 sm:border-0 flex-wrap">
-                {#if conn.provider === 'codex' || conn.provider === 'claude'}
+                {#if conn.provider === 'codex' || conn.provider === 'claude' || conn.provider === 'antigravity' || conn.provider === 'agy-acp'}
                   {@const resetCreditCount = getCodexResetCreditCount(quota)}
                   <button
                     type="button"

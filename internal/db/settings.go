@@ -206,14 +206,35 @@ type SettingsData struct {
 	// with no dependency, "external" posts to HeadroomUrl. Empty means "builtin",
 	// so an existing settings row that never set the field gets the in-process
 	// engine rather than a proxy nobody installed.
-	HeadroomEngine          string `json:"headroomEngine,omitempty"`
-	HeadroomCodeAware       bool   `json:"headroomCodeAware"`
-	HeadroomKompress        bool   `json:"headroomKompress"`
-	HeadroomTimeoutMs       int    `json:"headroomTimeoutMs"`
-	ReaAllowEnabled         bool   `json:"reaAllowEnabled"`
-	SemanticCacheEnabled    bool   `json:"semanticCacheEnabled"`
-	SemanticCacheTTL        int    `json:"semanticCacheTTL,omitempty"`
-	SemanticCacheMaxEntries int    `json:"semanticCacheMaxEntries,omitempty"`
+	HeadroomEngine    string `json:"headroomEngine,omitempty"`
+	HeadroomCodeAware bool   `json:"headroomCodeAware"`
+	HeadroomKompress  bool   `json:"headroomKompress"`
+	HeadroomTimeoutMs int    `json:"headroomTimeoutMs"`
+	ReaAllowEnabled   bool   `json:"reaAllowEnabled"`
+	// ToolDedupEnabled folds a tool result that repeats an identical earlier
+	// one in the same conversation into a short reference. Off by default:
+	// it rewrites request content, so the operator turns it on.
+	ToolDedupEnabled bool `json:"toolDedupEnabled"`
+	// CompactEnabled folds tool outputs older than the protected head and tail
+	// of the conversation into head/tail stubs once the request exceeds the
+	// serving model's context budget. Off by default: like the other lossy
+	// savers, it rewrites request content, so the operator turns it on.
+	CompactEnabled bool `json:"compactEnabled"`
+	// SafeCleanupEnabled merges blank-line runs, strips trailing line
+	// whitespace (fenced code stays byte-identical) and drops a later
+	// system/developer message equal to an earlier one. Lossless formatting
+	// cleanup ported from OmniRoute's lite mode; off by default like every
+	// stage that rewrites request content, so the operator turns it on.
+	SafeCleanupEnabled bool `json:"safeCleanupEnabled"`
+	// PromptCacheEnabled arms the exact-match response cache on its own
+	// switch. It used to be reachable only through SemanticCacheEnabled, which
+	// made the safest cache layer hostage to the riskiest one; every reference
+	// router (OpenRouter, Cloudflare AI Gateway, LiteLLM) ships exact matching
+	// as its own setting. Off by default, like the semantic cache.
+	PromptCacheEnabled      bool `json:"promptCacheEnabled"`
+	SemanticCacheEnabled    bool `json:"semanticCacheEnabled"`
+	SemanticCacheTTL        int  `json:"semanticCacheTTL,omitempty"`
+	SemanticCacheMaxEntries int  `json:"semanticCacheMaxEntries,omitempty"`
 	// ClaudeCacheTTL picks the prompt-cache window for the head anchors 9router
 	// writes onto Claude requests: "5m" (default) or "1h". The two are billed
 	// differently — a cache write costs 1.25x at 5m and 2x at 1h — and which is
@@ -332,6 +353,8 @@ func DefaultSettings() *SettingsData {
 		SemanticCacheEnabled:    false,
 		SemanticCacheTTL:        1440,
 		SemanticCacheMaxEntries: 1000,
+		CompactEnabled:          false,
+		PromptCacheEnabled:      false,
 		AutoUpdate:              false,
 		CapacityAdapter: map[string]CapacityAdapterEntry{
 			"vision":     {Enabled: true, RoundRobin: false, Models: []string{}},

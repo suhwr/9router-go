@@ -218,7 +218,17 @@ func DetectRequiredCapabilities(body []byte) map[string]bool {
 			if !ok {
 				continue
 			}
-			if tm["type"] == "function" || tm["function"] != nil || tm["functionDeclarations"] != nil {
+			// Three spellings of one tool declaration, because three
+			// surfaces reach this loop: the OpenAI wrapper
+			// ({"type":"function","function":{...}}), Gemini's
+			// functionDeclarations, and the native Anthropic Messages
+			// shape ({"name":...,"input_schema":{...}}) Claude Code
+			// sends on /v1/messages. A detector that only knew the first
+			// left the whole requirement unarmed on that surface, so a
+			// steered request passed every candidate there.
+			if tm["type"] == "function" || tm["function"] != nil ||
+				tm["functionDeclarations"] != nil || tm["name"] != nil ||
+				tm["input_schema"] != nil {
 				required["tools"] = true
 				break
 			}
@@ -932,6 +942,17 @@ func (h *ChatHandler) applyComboStrategyForConversation(strategy string, models 
 		// only to start that walk at the cheapest member. See
 		// OrderModelsByCascade.
 		return OrderModelsByCascade(models)
+	case "lkgp":
+		// Last-known-good: the member that led the previous order tries first.
+		return h.orderLkgp(orderStateKey(comboName, convKey), models)
+	case "least-used":
+		// Spread the chain: the least scheduled member leads.
+		return h.orderLeastUsed(orderStateKey(comboName, convKey), models)
+	case "random":
+		return orderRandom(models)
+	case "strict-random":
+		// Deal from a shuffled deck: every member leads once before repeats.
+		return h.orderStrictRandom(orderStateKey(comboName, convKey), models)
 	case "capacity":
 		fallthrough
 	default:
@@ -1077,7 +1098,11 @@ func (h *ChatHandler) comboEntrySendable(modelInfo *ModelInfo, excludeIDs []stri
 		if h.connectionModelBlocked(c, modelInfo.Provider, modelInfo.Model) {
 			continue
 		}
-		if until, ok := db.ConnectionBlockedUntil(c.Data); ok && until.After(now) {
+		// A reauth park or an account ban is never bypassed, even flagged.
+		if _, binding := bindingParkBlocked(c, now); binding {
+			continue
+		}
+		if until, ok := accountParkBlocked(c, now); ok && until.After(now) {
 			continue
 		}
 		return true
@@ -1146,14 +1171,16 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 		//
 		// RespectStoredOrder skips the rotation and walks the stored list as-is,
 		// so the order the operator arranged in the editor is the fallback chain.
-		// The smart, tokenmaxxing, and cascade strategies are exempt: they compute
-		// dynamic ranking (by task suitability, quota allowance, and unit price
-		// respectively), so honoring stored order would defeat the evaluation they
-		// exist to perform.
+		// The smart, tokenmaxxing, expiry-first, and cascade strategies are
+		// exempt: they compute dynamic ranking (by task suitability, quota
+		// allowance, quota deadline, and unit price respectively), so honoring
+		// stored order would defeat the evaluation they exist to perform.
 		if strategy == "smart" {
 			ctx, models = h.applySmartRouting(ctx, body, comboModels, comboName)
 		} else if strategy == "tokenmaxxing" {
 			models = h.applyTokenmaxxingRouting(ctx, comboModels)
+		} else if strategy == "expiry-first" {
+			models = h.applyExpiryFirstRouting(ctx, comboModels)
 		} else if strategy == "cascade" {
 			models = OrderModelsByCascade(comboModels)
 		} else if h.comboRespectsStoredOrder(comboName) {
@@ -1177,6 +1204,15 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 		}
 		// A model that recently timed out sits out its grace period.
 		models = h.withoutBenchedModels(comboName, models, timeoutGrace)
+		// A request-level provider.order outranks every ranking above: the
+		// strategies reorder by their own logic (smart evaluation, cascade
+		// price, rotation), so the client's steer is reapplied last. Its
+		// first choice is tried first; everything else keeps the strategy's
+		// relative order behind it.
+		if prefs := providerPreferencesFromContext(ctx); prefs.active() {
+			prefixToNode, _ := h.nodePrefixToIDMap()
+			models = prefs.reorder(models, prefixToNode)
+		}
 	}
 
 	// If every model fails, retry the whole pass once after a bounded
@@ -1308,13 +1344,17 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 				// Skip a connection that is already locked for this model.
 				// picked.Data is already in memory — the repo call re-fetched
 				// and re-parsed the same row per connection attempt.
+				// ignoreRateLimit lifts the lock: the operator chose to ride
+				// out rate-limit windows on this connection instead of
+				// skipping them (recordModelCooldown still writes the lock,
+				// and the dashboard badge keeps showing it).
 				if picked != nil {
 					lockKey := canonicalLockModel(modelInfo.Provider, modelInfo.Model)
 					locked := db.ConnectionModelLockedData(picked.Data, lockKey)
 					if !locked && lockKey != modelInfo.Model {
 						locked = db.ConnectionModelLockedData(picked.Data, modelInfo.Model)
 					}
-					if locked {
+					if locked && !ignoresRateLimit(picked) {
 						log.Warn("combo", "skip locked connection", "provider", modelInfo.Provider, "model", modelInfo.Model, "lockKey", lockKey, "conn", picked.ID)
 						excludeIDs = append(excludeIDs, picked.ID)
 						continue
@@ -1666,6 +1706,25 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 				if err != nil || len(flattened) == 0 {
 					continue
 				}
+				// The fallback combo's members are fresh entries that never
+				// passed the request's steer, so they face the same filter
+				// here — an excluded provider must not become reachable
+				// through a fallback combo after the primary one failed. A
+				// survivor-empty set skips this fallback rather than
+				// dispatching to an excluded provider.
+				if prefs := providerPreferencesFromContext(ctx); prefs.active() {
+					prefixToNode, nerr := h.nodePrefixToIDMap()
+					if nerr != nil {
+						log.Warn("combo", "fallback combo skipped, provider preferences cannot be enforced", "combo", fbComboName, "error", nerr)
+						continue
+					}
+					kept, ferr := prefs.filterCandidates(flattened, prefixToNode)
+					if ferr != nil {
+						log.Info("combo", "fallback combo excluded by provider preferences", "combo", fbComboName, "reason", ferr)
+						continue
+					}
+					flattened = kept
+				}
 				strat, sticky, _ := h.resolveComboRouting(combo.Name, combo.Strategy)
 
 				nextVisited := make(map[string]bool, len(visited)+1)
@@ -1781,11 +1840,13 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 	if len(comboModels) == 0 {
 		lastErr = allComboModelsUnavailableError()
 	} else {
-		// smart, tokenmaxxing, and cascade compute dynamic rankings and override stored order.
+		// smart, tokenmaxxing, expiry-first, and cascade compute dynamic rankings and override stored order.
 		if strategy == "smart" {
 			ctx, models = h.applySmartRouting(ctx, bodyJSON, comboModels, comboName)
 		} else if strategy == "tokenmaxxing" {
 			models = h.applyTokenmaxxingRouting(ctx, comboModels)
+		} else if strategy == "expiry-first" {
+			models = h.applyExpiryFirstRouting(ctx, comboModels)
 		} else if strategy == "cascade" {
 			models = OrderModelsByCascade(comboModels)
 		} else if h.comboRespectsStoredOrder(comboName) {
@@ -1803,6 +1864,15 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 		}
 		// A model that recently timed out sits out its grace period.
 		models = h.withoutBenchedModels(comboName, models, timeoutGrace)
+		// A request-level provider.order outranks every ranking above: the
+		// strategies reorder by their own logic (smart evaluation, cascade
+		// price, rotation), so the client's steer is reapplied last. Its
+		// first choice is tried first; everything else keeps the strategy's
+		// relative order behind it.
+		if prefs := providerPreferencesFromContext(ctx); prefs.active() {
+			prefixToNode, _ := h.nodePrefixToIDMap()
+			models = prefs.reorder(models, prefixToNode)
+		}
 	}
 
 	// If every model fails, retry the whole pass once after a bounded
@@ -1906,13 +1976,14 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 				}
 				// Skip a connection already locked for this model, reading the
 				// blob picked already carries — same rationale as the chat loop.
+				// ignoreRateLimit lifts the lock (see the chat loop's twin).
 				if picked != nil {
 					lockKey := canonicalLockModel(modelInfo.Provider, modelInfo.Model)
 					locked := db.ConnectionModelLockedData(picked.Data, lockKey)
 					if !locked && lockKey != modelInfo.Model {
 						locked = db.ConnectionModelLockedData(picked.Data, modelInfo.Model)
 					}
-					if locked {
+					if locked && !ignoresRateLimit(picked) {
 						log.Warn("combo", "skip locked connection", "provider", modelInfo.Provider, "model", modelInfo.Model, "lockKey", lockKey, "conn", picked.ID)
 						excludeIDs = append(excludeIDs, picked.ID)
 						continue
@@ -1953,7 +2024,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 					targetWriter = streamPeeker
 				}
 				var providerCfg *providers.ProviderConfig
-				if cfg, err := h.GetProviderConfig(modelInfo.Provider, nil); err == nil {
+				if cfg, err := h.getProviderConfigCtx(candidateCtx, modelInfo.Provider, nil); err == nil {
 					providerCfg = cfg
 				}
 				upstreamClaude := modelInfo.Provider == "claude" || modelInfo.Provider == "anthropic" || servesClaudeMessages(modelInfo.Provider, providerCfg)
@@ -2252,6 +2323,25 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 				if err != nil || len(flattened) == 0 {
 					continue
 				}
+				// The fallback combo's members are fresh entries that never
+				// passed the request's steer, so they face the same filter
+				// here — an excluded provider must not become reachable
+				// through a fallback combo after the primary one failed. A
+				// survivor-empty set skips this fallback rather than
+				// dispatching to an excluded provider.
+				if prefs := providerPreferencesFromContext(ctx); prefs.active() {
+					prefixToNode, nerr := h.nodePrefixToIDMap()
+					if nerr != nil {
+						log.Warn("combo", "fallback combo skipped, provider preferences cannot be enforced", "combo", fbComboName, "error", nerr)
+						continue
+					}
+					kept, ferr := prefs.filterCandidates(flattened, prefixToNode)
+					if ferr != nil {
+						log.Info("combo", "fallback combo excluded by provider preferences", "combo", fbComboName, "reason", ferr)
+						continue
+					}
+					flattened = kept
+				}
 				strat, sticky, _ := h.resolveComboRouting(combo.Name, combo.Strategy)
 
 				nextVisited := make(map[string]bool, len(visited)+1)
@@ -2371,21 +2461,40 @@ func (h *ChatHandler) comboLockRetryable(ctx context.Context, excludeIDs *[]stri
 	}
 	cooldownSec := retryableCooldownSec(ue.StatusCode, time.Duration(cls.CooldownMs)*time.Millisecond, ue, provider)
 	lockKey := canonicalLockModel(provider, model)
-	if err := h.Repo.LockConnectionModel(ctx, connID, lockKey, cooldownSec, cls.NewBackoffLevel); err != nil {
-		log.Warn("combo", "lock failed", "conn", connID, "provider", provider, "model", lockKey, "error", err)
-	}
-	if lockKey != model {
-		_ = h.Repo.LockConnectionModel(ctx, connID, model, cooldownSec, cls.NewBackoffLevel)
+	// ignoreRateLimit skips the per-model locks too: on a custom endpoint a
+	// model-scoped 429 is the same upstream window as an account one, and a
+	// lock written here would block the next request the toggle promised to
+	// keep serving. Within this request the connection is still excluded
+	// below, so the turn does not re-dial the same exhausted account.
+	skipParks := h.connectionIgnoresRateLimitByID(connID)
+	if !skipParks {
+		if err := h.Repo.LockConnectionModel(ctx, connID, lockKey, cooldownSec, cls.NewBackoffLevel); err != nil {
+			log.Warn("combo", "lock failed", "conn", connID, "provider", provider, "model", lockKey, "error", err)
+		}
+		if lockKey != model {
+			_ = h.Repo.LockConnectionModel(ctx, connID, model, cooldownSec, cls.NewBackoffLevel)
+		}
 	}
 	// Account-scoped cooldown alongside the per-model locks, so the selector
 	// can skip this account before spending a request (upstream applyErrorState).
 	// Only lock if error is account-scoped, not model-scoped (e.g. 401 auth
 	// issues, or a rule that declared itself model-scoped such as an NVIDIA
 	// NIM degraded cluster), so unrelated models stay available.
+	//
+	// ignoreRateLimit keeps the park off entirely: the operator flagged this
+	// connection to keep serving while rate limited, so a 429 here only
+	// excludes it for the rest of this pass and the next request tries it
+	// again.
 	if cls.ModelScoped || isModelScopedError(ue.StatusCode, extractErrorText(ue.Body), model, ue.Body) {
 		if recErr := h.Repo.RecordConnectionScopedError(ctx, connID, model, "chat", ue.StatusCode, extractErrorText(ue.Body), cls.NewBackoffLevel); recErr != nil {
 			log.Warn("combo", "record connection error failed", "conn", connID, "error", recErr)
 		}
+	} else if skipParks {
+		if recErr := h.Repo.RecordConnectionScopedError(ctx, connID, model, "chat", ue.StatusCode, extractErrorText(ue.Body), cls.NewBackoffLevel); recErr != nil {
+			log.Warn("combo", "record connection error failed", "conn", connID, "error", recErr)
+		}
+		log.Info("combo", "ignoring rate-limit park on flagged connection",
+			"provider", provider, "model", model, "conn", connID, "status", ue.StatusCode)
 	} else {
 		until := time.Now().UTC().Add(time.Duration(cooldownSec) * time.Second)
 		if err := h.Repo.LockConnectionRateLimit(ctx, connID, until, cls.NewBackoffLevel, ue.StatusCode, extractErrorText(ue.Body)); err != nil {

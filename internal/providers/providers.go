@@ -904,6 +904,12 @@ var KnownProviders = map[string]ProviderConfig{
 		Format:               "openai",
 		PreserveCacheControl: true,
 	},
+	"autoclaw": {
+		BaseURL:    "https://autoglm-api.autoglm.ai",
+		AuthHeader: "Authorization",
+		AuthScheme: "bearer",
+		Format:     "openai",
+	},
 	"fish-audio": {
 		BaseURL:    "https://api.fish.audio/v1/tts",
 		AuthHeader: "Authorization",
@@ -1349,6 +1355,14 @@ var KnownProviders = map[string]ProviderConfig{
 	// Qoder CN is a distinct deployment with its own gateway and credentials.
 	// It is never aliased onto qoder (AGENTS.md section 3.A).
 	"qoder-cn": {
+		BaseURL:    "https://gateway.qoder.com.cn/algo/api/v2/service/pro/sse/agent_chat_generation",
+		AuthHeader: "Authorization",
+		AuthScheme: "bearer",
+	},
+	// Qoder Teams is a third, strictly separate deployment: its own gateway,
+	// its own credentials, and its own organization identity. It is never
+	// aliased onto qoder or qoder-cn (AGENTS.md section 3.A).
+	"qoder-team": {
 		BaseURL:    "https://gateway.qoder.com.cn/algo/api/v2/service/pro/sse/agent_chat_generation",
 		AuthHeader: "Authorization",
 		AuthScheme: "bearer",

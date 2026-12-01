@@ -86,7 +86,7 @@ func fetchProviderUsage(ctx context.Context, provider string, data map[string]an
 		return fetchOllamaUsage(ctx, apiKey), true
 	case "qoder":
 		return fetchQoderUsage(ctx, firstNonEmptyStr(accessToken, apiKey)), true
-	case "qoder-cn":
+	case "qoder-cn", "qoder-team":
 		return fetchQoderUsageAt(ctx, firstNonEmptyStr(accessToken, apiKey), "https://openapi.qoder.com.cn/api/v2/quota/usage"), true
 	case "codebuddy-intl":
 		return fetchCodeBuddyIntlUsage(ctx, accessToken, apiKey), true
@@ -375,6 +375,13 @@ var usageHTTPClient = &http.Client{Transport: proxy.NewFallbackTransport(http.De
 const usageUserAgent = "9router-go"
 
 func usageDo(ctx context.Context, method, rawURL string, headers map[string]string, body []byte) (int, http.Header, []byte, error) {
+	return usageDoWithClient(ctx, usageHTTPClient, method, rawURL, headers, body)
+}
+
+// usageDoWithClient is usageDo over a caller-scoped client, so a connection
+// bound to a proxy pool is read through that pool instead of the shared
+// direct client.
+func usageDoWithClient(ctx context.Context, client *http.Client, method, rawURL string, headers map[string]string, body []byte) (int, http.Header, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, usageHTTPTimeout)
 	defer cancel()
 	var reader io.Reader
@@ -391,7 +398,7 @@ func usageDo(ctx context.Context, method, rawURL string, headers map[string]stri
 	if req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", usageUserAgent)
 	}
-	resp, err := usageHTTPClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -699,6 +706,12 @@ func fetchSyntheticUsage(ctx context.Context, apiKey string) usageResult {
 }
 
 // ---------- groq: rate-limit headers on GET /openai/v1/models ----------
+
+// freeTierRe classifies subscription tiers that carry no paid capacity. It
+// sits at package scope because the grok usage parsers run it per billing
+// record: recompiling per call cost 15.4 us and 92 allocations per check
+// (issue #1630), against ~0.2 us and no allocations for the compiled form.
+var freeTierRe = regexp.MustCompile(`^(?i)(free|none|null)$`)
 
 var groqDurationRe = regexp.MustCompile(`(\d+(?:\.\d+)?)(ms|s|m|h)`)
 
@@ -1841,7 +1854,7 @@ func subAccessOf(billing, user map[string]any) bool {
 			tier = grokSubscriptionTier(user, config)
 		}
 	}
-	return tier != "" && !regexp.MustCompile(`^(?i)(free|none|null)$`).MatchString(tier)
+	return tier != "" && !freeTierRe.MatchString(tier)
 }
 
 func parseGrokCliBilling(billing, user map[string]any) (map[string]any, string) {
@@ -1866,7 +1879,7 @@ func parseGrokCliBilling(billing, user map[string]any) (map[string]any, string) 
 	)
 	quotas := map[string]any{"_config": config}
 	tier := grokSubscriptionTier(user, config)
-	subAccess := tier != "" && !regexp.MustCompile(`^(?i)(free|none|null)$`).MatchString(tier)
+	subAccess := tier != "" && !freeTierRe.MatchString(tier)
 
 	monthlyLimit := usageNum(firstNonEmptyAny(config["monthlyLimit"], config["monthly_limit"], billing["monthlyLimit"], billing["monthly_limit"]), math.NaN())
 	includedUsed := usageNum(firstNonEmptyAny(config["includedUsed"], config["included_used"], billing["includedUsed"], billing["included_used"]), math.NaN())
@@ -2059,10 +2072,9 @@ func fetchAntigravityDashboardUsage(ctx context.Context, accessToken, projectID 
 	if pid == "" {
 		pid = sub.projectID
 	}
+	// An absent tier stays absent: the dashboard has to tell "the provider
+	// reported no plan" apart from a plan literally named "Unknown".
 	plan := sub.plan
-	if plan == "" {
-		plan = "Unknown"
-	}
 	headers := antigravityDashboardHeaders(accessToken)
 	reqBody := map[string]any{}
 	if pid != "" {

@@ -2,6 +2,7 @@ package translator
 
 import (
 	"9router/proxy/internal/log"
+	"9router/proxy/internal/providers"
 	"9router/proxy/internal/thinking"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	json "encoding/json/v2"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -110,6 +112,15 @@ func convertClaudeSystemPrompt(systemRaw jsontext.Value, preserveCacheControl bo
 	for _, block := range sysBlocks {
 		text := stripAnthropicBillingHeader(block.Text)
 		if text == "" && len(block.CacheControl) == 0 {
+			continue
+		}
+		// Billing-header-only system block retaining a cache_control marker:
+		// do not emit an empty text block; move the marker onto the last
+		// retained block (upstream #2069).
+		if text == "" && len(block.CacheControl) > 0 {
+			if len(blocks) > 0 {
+				blocks[len(blocks)-1].CacheControl = block.CacheControl
+			}
 			continue
 		}
 		tb := OpenAIContentBlock{
@@ -515,7 +526,7 @@ func TranslateClaudeToOpenAI(claudeBody []byte, targetProvider, targetModel stri
 		oreq.MaxTokens = creq.MaxTokens
 	}
 	oreq.Stream = creq.Stream
-	preserveCacheControl := PreservesOpenRouterAnthropicCacheControl(targetProvider, targetModel)
+	preserveCacheControl := PreservesClaudeCacheControl(targetProvider, targetModel)
 
 	sysContent := convertClaudeSystemPrompt(creq.System, preserveCacheControl)
 	if !isEmptySystemContent(sysContent) {
@@ -613,6 +624,19 @@ func TranslateClaudeToOpenAI(claudeBody []byte, targetProvider, targetModel stri
 		return nil, fmt.Errorf("marshal OpenAI request: %w", err)
 	}
 	return out, nil
+}
+
+// PreservesClaudeCacheControl reports whether a Claude→OpenAI conversion must
+// carry the Claude cache_control breakpoints through to the request body. This
+// covers OpenRouter models served by Anthropic (provider "openrouter" with a
+// wire model under the "anthropic/" prefix) and the DashScope providers that
+// declare PreserveCacheControl (alicode, alicode-intl, alitp-intl, qwencloud,
+// alims-intl). Stripping the markers on those lanes costs the prompt cache.
+func PreservesClaudeCacheControl(provider, wireModel string) bool {
+	if providers.PreservesCacheControl(provider) {
+		return true
+	}
+	return provider == "openrouter" && strings.HasPrefix(strings.ToLower(wireModel), "anthropic/")
 }
 
 // PreservesOpenRouterAnthropicCacheControl reports whether a Claude→OpenAI
@@ -836,6 +860,61 @@ func (d *sanitizeDrops) report() {
 	log.Debug("translator", "claude sanitize removed", "items", line)
 }
 
+// adaptiveThinkingUnsupportedHaiku matches the major version around "haiku",
+// in either id shape the registries use: after it (haiku-4-5, haiku-4.5) or
+// before it (claude-4.5-haiku, claude-3-5-haiku-20241022). Go's regexp has no
+// lookbehind, so the leading boundary is a capture group instead of the
+// upstream `(?<![\d.])`.
+var adaptiveThinkingUnsupportedHaiku = regexp.MustCompile(`(?i)haiku[-._]?(\d+)|(?:^|[^0-9.])(\d+)(?:[-._]\d+)?[-._]?haiku`)
+
+// isAdaptiveThinkingUnsupported reports whether model is a Haiku that rejects
+// thinking.type "adaptive" and output_config.effort. Haiku 3.x/4.x reject both;
+// Haiku 5+ accepts only adaptive, so it must not be downgraded (upstream
+// decolua/9router@0ad0a722b, #5183). An unversioned "haiku" keeps the old safe
+// downgrade, and a non-Haiku model is never touched.
+func isAdaptiveThinkingUnsupported(model string) bool {
+	if !strings.Contains(strings.ToLower(model), "haiku") {
+		return false
+	}
+	m := adaptiveThinkingUnsupportedHaiku.FindStringSubmatch(model)
+	if m == nil {
+		return true
+	}
+	major := m[1]
+	if major == "" {
+		major = m[2]
+	}
+	n, err := strconv.Atoi(major)
+	if err != nil {
+		return true
+	}
+	return n < 5
+}
+
+// downgradeUnsupportedHaikuThinking rewrites the two fields a pre-5 Haiku
+// refuses, and reports whether it changed anything. Other output_config keys
+// survive; the object goes only when effort was its last key.
+func downgradeUnsupportedHaikuThinking(req map[string]any) bool {
+	model, _ := req["model"].(string)
+	if !isAdaptiveThinkingUnsupported(model) {
+		return false
+	}
+	changed := false
+	if thinking, ok := req["thinking"].(map[string]any); ok && thinking["type"] == "adaptive" {
+		req["thinking"] = map[string]any{"type": "enabled", "budget_tokens": 10000}
+		changed = true
+	}
+	outCfg, ok := req["output_config"].(map[string]any)
+	if !ok || outCfg["effort"] == nil {
+		return changed
+	}
+	delete(outCfg, "effort")
+	if len(outCfg) == 0 {
+		delete(req, "output_config")
+	}
+	return true
+}
+
 func SanitizeClaudePassthrough(body []byte, intentionalPrefill bool) []byte {
 	var req map[string]any
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -848,6 +927,14 @@ func SanitizeClaudePassthrough(body []byte, intentionalPrefill bool) []byte {
 	droppedIDs := make(map[string]bool)
 	changed := false
 	var drops sanitizeDrops
+
+	// A pre-5 Haiku answers 400 to thinking.type "adaptive" and to
+	// output_config.effort, so the pair the client sent is downgraded before
+	// the body goes upstream (upstream #5183). Haiku 5+ accepts only adaptive
+	// and is left alone.
+	if downgradeUnsupportedHaikuThinking(req) {
+		changed = true
+	}
 
 	// A system turn is only valid at the head, or as the directive form (empty
 	// content plus output_config) which the API accepts anywhere. Clients and

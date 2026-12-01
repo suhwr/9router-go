@@ -233,6 +233,15 @@ func forwardOpenAISDK(ctx context.Context, client *http.Client, cfg *providers.P
 		headers["Accept-Encoding"] = "identity"
 	}
 
+	// Large bodies bound for api.anthropic.com go out gzip-compressed through
+	// the shared helper (upstream parity); the SDK path below sends identity.
+	if _, ok := shouldGzipRequest(client, cfg.BaseURL, headers, body); ok {
+		resp, err := DoRequestWithGzip(ctx, client, "POST", cfg.BaseURL, headers, body)
+		if err != nil {
+			return nil, fmt.Errorf("forward to %s: %w", cfg.BaseURL, err)
+		}
+		return resp, nil
+	}
 	baseURL = strings.TrimRight(baseURL, "/")
 	doer := &sdkDoer{client: client, headers: headers, body: body, rawURL: cfg.BaseURL}
 	return retryTransientUpstream(ctx, func(c context.Context) (*http.Response, error) {
