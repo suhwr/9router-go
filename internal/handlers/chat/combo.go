@@ -1561,7 +1561,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 						if providers.IsModelUnavailableError(ue.StatusCode, ue.Body) {
 							log.Warn("combo", "model temporarily paused/unavailable across provider, next member",
 								"provider", modelInfo.Provider, "model", modelInfo.Model, "status", ue.StatusCode)
-							h.lockProviderModelAllConnections(ctx, modelInfo.Provider, modelInfo.Model, providers.ModelCooldownSec)
+							h.lockProviderModelAllConnections(ctx, modelInfo.Provider, modelInfo.Model, providers.ModelPausedCooldownSec)
 							retry.note(ue)
 							lastErr = ue
 							break
@@ -2179,7 +2179,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 						if providers.IsModelUnavailableError(ue.StatusCode, ue.Body) {
 							log.Warn("combo", "model temporarily paused/unavailable across provider, next member",
 								"provider", modelInfo.Provider, "model", modelInfo.Model, "status", ue.StatusCode)
-							h.lockProviderModelAllConnections(ctx, modelInfo.Provider, modelInfo.Model, providers.ModelCooldownSec)
+							h.lockProviderModelAllConnections(ctx, modelInfo.Provider, modelInfo.Model, providers.ModelPausedCooldownSec)
 							retry.note(ue)
 							lastErr = ue
 							break

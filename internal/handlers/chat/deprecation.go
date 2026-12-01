@@ -116,7 +116,7 @@ func (h *ChatHandler) recordModelCooldown(ctx context.Context, provider, model, 
 	// dashboard keeps showing the upstream condition.)
 	if connID != "" && !h.connectionIgnoresRateLimitByID(connID) {
 		lockKey := canonicalLockModel(provider, model)
-		cooldownSec := providers.ModelCooldownSec
+		cooldownSec := modelCooldownLockSec(ue)
 		if err := h.Repo.LockConnectionModel(ctx, connID, lockKey, cooldownSec, 0); err != nil {
 			log.Warn("cooldown", "model lock failed", "conn", connID, "provider", provider, "model", model, "error", err)
 		}
@@ -137,7 +137,19 @@ func (h *ChatHandler) recordModelCooldown(ctx context.Context, provider, model, 
 		return
 	}
 	h.markCooldownWritten(provider, model)
-	log.Info("cooldown", "model cooling down", "provider", provider, "model", model, "for", providers.ModelCooldownSec, "seconds")
+	log.Info("cooldown", "model cooling down", "provider", provider, "model", model, "lock_s", modelCooldownLockSec(ue))
+}
+
+// modelCooldownLockSec is how long recordModelCooldown locks the failed
+// connection's model. A 404 or a model-scoped 429 is a statement about the
+// model and keeps the full window; a gateway fault (500–504) is usually
+// transient upstream load and gets the short one, so a single busy moment
+// cannot bench every key of a provider for minutes.
+func modelCooldownLockSec(ue *upstreamError) int {
+	if ue != nil && ue.StatusCode >= 500 && ue.StatusCode <= 504 {
+		return providers.GatewayFaultModelLockSec
+	}
+	return providers.ModelCooldownSec
 }
 
 // lockProviderModelAllConnections parks every active connection for a provider
@@ -155,6 +167,11 @@ func (h *ChatHandler) lockProviderModelAllConnections(ctx context.Context, provi
 	lockKey := canonicalLockModel(provider, model)
 	for _, c := range conns {
 		if c == nil || c.ID == "" {
+			continue
+		}
+		// The operator flagged this connection to keep serving through
+		// upstream windows; the provider-wide lock must respect that too.
+		if ignoresRateLimit(c) {
 			continue
 		}
 		_ = h.Repo.LockConnectionModel(ctx, c.ID, lockKey, cooldownSec, 0)

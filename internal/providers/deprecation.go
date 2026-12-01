@@ -32,6 +32,22 @@ const modelCooldownSec = 5 * 60 // 5 minutes
 // ModelCooldownSec is the exported cooldown duration in seconds.
 const ModelCooldownSec = modelCooldownSec
 
+// GatewayFaultModelLockSec is how long one connection's model stays locked
+// after a gateway fault (500–504). A 5xx is usually a moment of upstream
+// load ("server busy, please retry"), not a verdict on the model, so it gets
+// a short window instead of the full ModelCooldownSec: long enough that the
+// same request does not re-dial the account, short enough that a provider
+// with several keys is not taken out of rotation for minutes. The account
+// backoff written by the classification layer still escalates repeat faults.
+const GatewayFaultModelLockSec = 30
+
+// ModelPausedCooldownSec is how long every connection of a provider stays
+// locked on a model the upstream reported as paused provider-wide (e.g.
+// model_temporarily_paused). The pause applies to all keys, so they are
+// locked together, but its length is unknown: a short window re-probes the
+// model soon instead of benching it for the full ModelCooldownSec.
+const ModelPausedCooldownSec = 90
+
 // ModelDeprecation is what the gateway knows about one provider's model: when
 // it was found dead, and what the upstream said about it.
 //
