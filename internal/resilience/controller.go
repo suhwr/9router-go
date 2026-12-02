@@ -83,10 +83,21 @@ func (c *Controller) Reserve(ctx context.Context, provider, accountKey, proxyHas
 	release, err := Acquire(ctx, SemaphoreKey(provider, accountKey, proxyHash), c.Semaphore)
 	if err != nil {
 		// The slot was refused, which is not a provider failure: the breaker
-		// must not be charged for this account's queue being full.
+		// must not be charged for this account's queue being full, and any
+		// HALF_OPEN probe ticket consumed above must remain available.
+		BreakerForKey(provider, proxyHash, c.Breaker).RequeueHalfOpenProbe()
 		return nil, false
 	}
 	return release, true
+}
+
+// ReleaseProbe releases the account slot without recording a failure or closing
+// the breaker, returning any consumed HALF_OPEN probe ticket.
+func (c *Controller) ReleaseProbe(provider, accountKey, proxyHash string, release func()) {
+	if release != nil {
+		release()
+	}
+	BreakerForKey(provider, proxyHash, c.Breaker).RequeueHalfOpenProbe()
 }
 
 // ReportSuccess records a successful upstream call against the provider breaker
@@ -111,6 +122,7 @@ func (c *Controller) ReportFailure(provider, accountKey, proxyHash string, relea
 		release()
 	}
 	if status != 0 && !IsProviderFailureStatus(status) {
+		BreakerForKey(provider, proxyHash, c.Breaker).RequeueHalfOpenProbe()
 		return
 	}
 	BreakerForKey(provider, proxyHash, c.Breaker).RecordFailure()

@@ -1,8 +1,11 @@
 package chat
 
 import (
+	json "encoding/json/v2"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -385,4 +388,174 @@ func TestPromptCacheNilHandlerSafe(t *testing.T) {
 		t.Fatal("test setup failed")
 	}
 	_ = httptest.NewRecorder()
+}
+
+func TestForwardRequest_Non5xxAndModelPauseDoNotTripProviderBreaker(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(raw, &payload)
+		model, _ := payload["model"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		switch model {
+		case "busy-400":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Server sedang sibuk.","code":"wz_upstream_busy"}}`))
+		case "paused-tier":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"type":"service_unavailable","code":"regular_temporarily_paused","message":"Layanan model Reguler sedang dalam perbaikan."}}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"ok","choices":[{"message":{"role":"assistant","content":"healthy"}}]}`))
+		}
+	}))
+	defer srv.Close()
+
+	h, provider := newResilienceTestHandler(t)
+	h.Resilience = resilience.NewController(resilience.BreakerOptions{
+		FailureThreshold: 2,
+		ResetTimeout:     time.Minute,
+	}, resilience.SemaphoreOptions{MaxConcurrency: 4, Timeout: 2 * time.Second})
+	cfg := &providers.ProviderConfig{
+		BaseURL:    srv.URL + "/v1/chat/completions",
+		AuthHeader: "Authorization",
+		AuthScheme: "bearer",
+	}
+
+	for range 4 {
+		rec := httptest.NewRecorder()
+		err := h.forwardRequest(t.Context(), rec, cfg, "sk-k1", []byte(`{"model":"busy-400","messages":[{"role":"user","content":"hi"}]}`), false, false, &streamMetrics{}, srv.Client(), provider, false, false)
+		if err == nil {
+			t.Fatal("expected error for 400 response")
+		}
+	}
+	for range 4 {
+		rec := httptest.NewRecorder()
+		err := h.forwardRequest(t.Context(), rec, cfg, "sk-k1", []byte(`{"model":"paused-tier","messages":[{"role":"user","content":"hi"}]}`), false, false, &streamMetrics{}, srv.Client(), provider, false, false)
+		if err == nil {
+			t.Fatal("expected error for paused-tier response")
+		}
+	}
+
+	// Healthy sibling model on the same provider must not be blocked by the breaker.
+	rec := httptest.NewRecorder()
+	if err := h.forwardRequest(t.Context(), rec, cfg, "sk-k1", []byte(`{"model":"premium-ok","messages":[{"role":"user","content":"hi"}]}`), false, false, &streamMetrics{}, srv.Client(), provider, false, false); err != nil {
+		t.Fatalf("healthy sibling blocked or failed: %v", err)
+	}
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "healthy") {
+		t.Fatalf("healthy sibling status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCombo_RegularPausedFailsOverAndAllCooldownReturns503(t *testing.T) {
+	var pausedHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(raw, &payload)
+		model, _ := payload["model"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		if model == "wz/gemma-4-31b" {
+			pausedHits.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"type":"service_unavailable","code":"regular_temporarily_paused","message":"Layanan model Reguler sedang dalam perbaikan."}}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"ok","choices":[{"message":{"role":"assistant","content":"from-premium"}}]}`))
+	}))
+	defer srv.Close()
+
+	resilience.ResetAllBreakers()
+	resilience.ResetSemaphores()
+	t.Cleanup(func() {
+		resilience.ResetAllBreakers()
+		resilience.ResetSemaphores()
+	})
+
+	database, cleanup := setupChatTestDB(t)
+	defer cleanup()
+	if _, err := database.Exec(`DELETE FROM providerConnections WHERE id IN ('conn-1', 'conn-2')`); err != nil {
+		t.Fatalf("clear seeded connections: %v", err)
+	}
+	repo := db.NewRepo(database)
+	nodeID := "openai-compatible-chat-weize-test"
+	if _, err := repo.CreateProviderNode(nodeID, "openai-compatible", "Weize Test",
+		`{"prefix":"wzt","apiType":"openai-compatible","baseUrl":"`+srv.URL+`"}`); err != nil {
+		t.Fatalf("CreateProviderNode: %v", err)
+	}
+	for _, id := range []string{"k1", "k2"} {
+		data, _ := json.Marshal(map[string]any{"apiKey": "sk-" + id, "baseUrl": srv.URL})
+		if _, err := database.Exec(`INSERT INTO providerConnections (id, provider, authType, name, priority, isActive, data, createdAt, updatedAt) VALUES
+			(?, ?, 'apikey', ?, 0, 1, ?, '2026-07-18T00:00:00Z', '2026-07-18T00:00:00Z')`,
+			id, nodeID, id, string(data)); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+	comboModels, _ := json.Marshal([]string{"wzt/wz/gemma-4-31b", "wzt/cx/gpt-6-sol"})
+	if _, err := database.Exec(`INSERT INTO combos (id, name, kind, models, createdAt, updatedAt) VALUES
+		('combo-weize-tier', 'combo-weize-tier', 'fallback', ?, '2026-07-18T00:00:00Z', '2026-10-23T00:00:00Z')`,
+		string(comboModels)); err != nil {
+		t.Fatalf("insert combo: %v", err)
+	}
+
+	h := NewChatHandler(repo)
+	h.Resilience = resilience.NewController(
+		resilience.BreakerOptions{FailureThreshold: 1, ResetTimeout: time.Minute},
+		resilience.SemaphoreOptions{MaxConcurrency: 4, Timeout: 2 * time.Second},
+	)
+
+	// 1. Paused Reguler hits upstream once (no walking k2 or 8s retry) and fails
+	// over cleanly to cx/gpt-6-sol on the same provider without poisoning keys.
+	rec := httptest.NewRecorder()
+	h.HandleChatCompletions(rec, httptest.NewRequest("POST", "/v1/chat/completions",
+		strings.NewReader(`{"model":"combo-weize-tier","messages":[{"role":"user","content":"hi"}],"stream":false}`)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "from-premium") {
+		t.Fatalf("first turn status=%d body=%s, want 200 from-premium", rec.Code, rec.Body.String())
+	}
+	if pausedHits.Load() != 1 {
+		t.Errorf("paused model hit count = %d, want 1 (should fail over immediately without walking all keys)", pausedHits.Load())
+	}
+
+	// 2. Subsequent request while wz/gemma-4-31b is model-locked skips it (0 hits)
+	// and serves cx/gpt-6-sol directly.
+	pausedHits.Store(0)
+	recSecond := httptest.NewRecorder()
+	h.HandleChatCompletions(recSecond, httptest.NewRequest("POST", "/v1/chat/completions",
+		strings.NewReader(`{"model":"combo-weize-tier","messages":[{"role":"user","content":"hi"}],"stream":false}`)))
+	if recSecond.Code != http.StatusOK || !strings.Contains(recSecond.Body.String(), "from-premium") {
+		t.Fatalf("second turn status=%d body=%s, want 200 from-premium", recSecond.Code, recSecond.Body.String())
+	}
+	if pausedHits.Load() != 0 {
+		t.Errorf("second turn hit locked model %d times, want 0", pausedHits.Load())
+	}
+
+	// 3. When all connections are in rateLimitedUntil cooldown, custom node prefix
+	// resolution must keep the node ID so combo returns 429/503, never 502 "no valid entries".
+	until := time.Now().UTC().Add(30 * time.Second)
+	for _, id := range []string{"k1", "k2"} {
+		if err := repo.LockConnectionRateLimit(t.Context(), id, until, 1, http.StatusServiceUnavailable, "busy"); err != nil {
+			t.Fatalf("lock %s: %v", id, err)
+		}
+	}
+	recCooldown := httptest.NewRecorder()
+	h.HandleChatCompletions(recCooldown, httptest.NewRequest("POST", "/v1/chat/completions",
+		strings.NewReader(`{"model":"combo-weize-tier","messages":[{"role":"user","content":"hi"}],"stream":false}`)))
+	if recCooldown.Code != http.StatusTooManyRequests && recCooldown.Code != http.StatusServiceUnavailable {
+		t.Fatalf("cooldown status = %d, want 429 or 503; body=%s", recCooldown.Code, recCooldown.Body.String())
+	}
+	if strings.Contains(recCooldown.Body.String(), "no valid entries") {
+		t.Errorf("unexpected 502 no valid entries message: %s", recCooldown.Body.String())
+	}
+
+	// 4. Same all-in-cooldown check with no modelLock set must return 503 directly.
+	if err := repo.ResetProviderHealth(t.Context(), nodeID, ""); err != nil {
+		t.Fatalf("ResetProviderHealth: %v", err)
+	}
+	recCooldownOnly := httptest.NewRecorder()
+	h.HandleChatCompletions(recCooldownOnly, httptest.NewRequest("POST", "/v1/chat/completions",
+		strings.NewReader(`{"model":"combo-weize-tier","messages":[{"role":"user","content":"hi"}],"stream":false}`)))
+	if recCooldownOnly.Code != http.StatusServiceUnavailable {
+		t.Fatalf("cooldown-only status = %d, want 503; body=%s", recCooldownOnly.Code, recCooldownOnly.Body.String())
+	}
 }

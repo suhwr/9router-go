@@ -172,6 +172,18 @@ func (b *Breaker) RecordSuccess() {
 	}
 }
 
+// RequeueHalfOpenProbe restores the probe ticket when an admitted HALF_OPEN
+// request received a non-provider-failure response (e.g. 4xx, 429, or a
+// model-scoped pause) or was canceled locally, preventing the breaker from
+// stalling until effectiveTimeout() and counting the wait as a failed probe.
+func (b *Breaker) RequeueHalfOpenProbe() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.state == StateHalfOpen && b.halfOpenRemaining == 0 {
+		b.halfOpenRemaining = 1
+	}
+}
+
 // RecordFailure reports a failed request. Callers must only pass failures that
 // IsProviderFailureStatus accepted, or a transport error.
 func (b *Breaker) RecordFailure() {

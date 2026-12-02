@@ -33,13 +33,18 @@ import (
 // allowed=false means the request must not go out. The caller reports it to the
 // client as a 503, which is what the caller would have received from the
 // failing provider anyway — the breaker only saves the round trip.
+func (h *ChatHandler) resilienceKeys(provider string, cfg *providers.ProviderConfig) (string, string, string) {
+	return providers.ResolveAlias(provider),
+		resilienceAccountKey(cfg, h.apiKeyForResilience(cfg)),
+		resilienceProxyKey(cfg)
+}
+
 func (h *ChatHandler) resilienceAdmit(ctx context.Context, provider string, cfg *providers.ProviderConfig) (func(), bool) {
 	if h.Resilience == nil {
 		return func() {}, true
 	}
-	account := resilienceAccountKey(cfg, h.apiKeyForResilience(cfg))
-	proxy := resilienceProxyKey(cfg)
-	release, ok := h.Resilience.Reserve(ctx, providers.ResolveAlias(provider), account, proxy)
+	prov, account, proxy := h.resilienceKeys(provider, cfg)
+	release, ok := h.Resilience.Reserve(ctx, prov, account, proxy)
 	if !ok {
 		return nil, false
 	}
@@ -57,27 +62,39 @@ func (h *ChatHandler) resilienceReport(provider string, cfg *providers.ProviderC
 	if h.Resilience == nil {
 		return
 	}
+	prov, account, proxy := h.resilienceKeys(provider, cfg)
 	if status == 0 {
 		// No response was produced: a dial failure, a reset connection, a
 		// context that expired before headers. There is no status to classify,
 		// and from the breaker's side the provider did not answer — which is
 		// exactly what a 503 means. Counting it is what lets a provider that
 		// stopped accepting connections be held back.
-		h.Resilience.ReportFailure(providers.ResolveAlias(provider),
-			resilienceAccountKey(cfg, h.apiKeyForResilience(cfg)), resilienceProxyKey(cfg), nil, 0)
+		h.Resilience.ReportFailure(prov, account, proxy, nil, 0)
 		return
 	}
 	if !resilienceIsProviderFailure(status) {
 		// Not a provider failure: the breaker is neither charged nor cleared.
-		// A 2xx still counts as success, which is what lets a provider recover.
+		// A 2xx still counts as success, which is what lets a provider recover;
+		// non-2xx client/account verdicts return any HALF_OPEN probe ticket so
+		// another candidate can probe immediately.
 		if status >= 200 && status < 300 {
-			h.Resilience.ReportSuccess(providers.ResolveAlias(provider),
-				resilienceAccountKey(cfg, h.apiKeyForResilience(cfg)), resilienceProxyKey(cfg), nil)
+			h.Resilience.ReportSuccess(prov, account, proxy, nil)
+		} else {
+			h.Resilience.ReleaseProbe(prov, account, proxy, nil)
 		}
 		return
 	}
-	h.Resilience.ReportFailure(providers.ResolveAlias(provider),
-		resilienceAccountKey(cfg, h.apiKeyForResilience(cfg)), resilienceProxyKey(cfg), nil, status)
+	h.Resilience.ReportFailure(prov, account, proxy, nil, status)
+}
+
+// resilienceReleaseNonFailure ends an admitted request without charging or
+// closing the provider breaker (used for model-scoped pauses and client cancels).
+func (h *ChatHandler) resilienceReleaseNonFailure(provider string, cfg *providers.ProviderConfig) {
+	if h.Resilience == nil {
+		return
+	}
+	prov, account, proxy := h.resilienceKeys(provider, cfg)
+	h.Resilience.ReleaseProbe(prov, account, proxy, nil)
 }
 
 // resilienceIsProviderFailure reports whether a status counts against the

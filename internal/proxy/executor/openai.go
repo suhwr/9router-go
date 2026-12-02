@@ -110,6 +110,120 @@ func renameMaxTokensBody(body []byte) []byte {
 	return out
 }
 
+// isStrictOpenAIReasoningModel reports whether model on OpenAI rejects custom
+// sampling parameters (top_p, penalties, logprobs, and non-default temperature).
+func isStrictOpenAIReasoningModel(model string, hasEffort bool, effort string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if idx := strings.LastIndexByte(m, '/'); idx >= 0 {
+		m = m[idx+1:]
+	}
+	if idx := strings.IndexByte(m, '['); idx >= 0 {
+		m = m[:idx]
+	}
+	switch {
+	case m == "o1" || strings.HasPrefix(m, "o1-"),
+		m == "o3" || strings.HasPrefix(m, "o3-"),
+		m == "o4" || strings.HasPrefix(m, "o4-"):
+		return true
+	case m == "gpt-5" || strings.HasPrefix(m, "gpt-5-2025"),
+		strings.HasPrefix(m, "gpt-5-mini"),
+		strings.HasPrefix(m, "gpt-5-nano"),
+		strings.HasPrefix(m, "gpt-5-pro"),
+		strings.HasPrefix(m, "gpt-5-codex"):
+		return true
+	case strings.HasPrefix(m, "gpt-5") && !strings.HasPrefix(m, "gpt-5-chat"):
+		return hasEffort && effort != "" && effort != "none"
+	default:
+		return false
+	}
+}
+
+// stripOpenAISamplingParams deletes sampling fields unsupported by OpenAI
+// reasoning models, preserving temperature only when it equals 1.
+func stripOpenAISamplingParams(body []byte, force bool) ([]byte, bool) {
+	var m map[string]jsontext.Value
+	if err := json.Unmarshal(body, &m); err != nil || len(m) == 0 {
+		return body, false
+	}
+	if !force {
+		var model string
+		if rawModel, ok := m["model"]; ok {
+			_ = json.Unmarshal(rawModel, &model)
+		}
+		var effort string
+		var hasEffort bool
+		if rawEffort, ok := m["reasoning_effort"]; ok {
+			_ = json.Unmarshal(rawEffort, &effort)
+			hasEffort = true
+		} else if rawReasoning, ok := m["reasoning"]; ok {
+			var r struct {
+				Effort string `json:"effort"`
+			}
+			if json.Unmarshal(rawReasoning, &r) == nil && r.Effort != "" {
+				effort = r.Effort
+				hasEffort = true
+			}
+		}
+		if !isStrictOpenAIReasoningModel(model, hasEffort, effort) {
+			return body, false
+		}
+	}
+	changed := false
+	for _, key := range []string{"top_p", "frequency_penalty", "presence_penalty", "logprobs", "top_logprobs"} {
+		if _, ok := m[key]; ok {
+			delete(m, key)
+			changed = true
+		}
+	}
+	if rawTemp, ok := m["temperature"]; ok {
+		var temp float64
+		if err := json.Unmarshal(rawTemp, &temp); err != nil || temp != 1 {
+			delete(m, "temperature")
+			changed = true
+		}
+	}
+	if !changed {
+		return body, false
+	}
+	out, err := marshalStable(m)
+	if err != nil {
+		return body, false
+	}
+	return out, true
+}
+
+func sanitizeOpenAIReasoningBody(body []byte) []byte {
+	out, changed := stripOpenAISamplingParams(body, false)
+	if !changed {
+		return body
+	}
+	return out
+}
+
+func repairUnsupportedOpenAISamplingParams(body, detail []byte) ([]byte, bool) {
+	lower := strings.ToLower(string(detail))
+	if !strings.Contains(lower, "unsupported parameter") &&
+		!strings.Contains(lower, "only the default (1) value is supported") &&
+		!strings.Contains(lower, "not supported with this model") {
+		return nil, false
+	}
+	mentionsSamplingParam := false
+	for _, name := range []string{"temperature", "top_p", "frequency_penalty", "presence_penalty", "logprobs", "top_logprobs"} {
+		if strings.Contains(lower, name) {
+			mentionsSamplingParam = true
+			break
+		}
+	}
+	if !mentionsSamplingParam {
+		return nil, false
+	}
+	out, changed := stripOpenAISamplingParams(body, true)
+	if !changed {
+		return nil, false
+	}
+	return out, true
+}
+
 // SanitizeGeminiOpenAICompatBody removes parameters rejected by Google's
 // /v1beta/openai/chat/completions endpoint (frequency_penalty, presence_penalty,
 // logit_bias, logprobs, top_logprobs).
@@ -352,9 +466,11 @@ func ForwardOpenAI(w http.ResponseWriter, req *Request) error {
 	// Provider-scoped param rules from upstream paramSupport strip unsupported
 	// params on the outgoing body (executors/default.js:91). The openai rule
 	// renames max_tokens because current OpenAI models answer 400 "Use
-	// 'max_completion_tokens' instead".
+	// 'max_completion_tokens' instead", and strips unsupported sampling params
+	// on OpenAI reasoning models (o1/o3/o4/gpt-5-nano/mini/base) in one pass.
 	if req.Provider == "openai" {
 		req.Body = renameMaxTokensBody(req.Body)
+		req.Body = sanitizeOpenAIReasoningBody(req.Body)
 	}
 	if req.Provider == "deepseek" {
 		req.Body = DowngradeJsonSchemaToJSONObject(req.Body)
@@ -382,6 +498,14 @@ func ForwardOpenAI(w http.ResponseWriter, req *Request) error {
 				}
 				return snapMistralVibeReasoningEffort(body, detail)
 			}
+		}
+	}
+	if req.Provider == "openai" && req.OnUpstreamError == nil {
+		req.OnUpstreamError = func(status int, detail []byte) ([]byte, bool) {
+			if status != http.StatusBadRequest && status != http.StatusUnprocessableEntity {
+				return nil, false
+			}
+			return repairUnsupportedOpenAISamplingParams(body, detail)
 		}
 	}
 	if req.Provider == "gemini" || (req.Config != nil && req.Config.IsGeminiOpenAICompat()) {

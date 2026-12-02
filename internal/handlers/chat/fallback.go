@@ -381,6 +381,12 @@ func (h *ChatHandler) handleAccountFallback(
 		// cache inside recordModelCooldown.
 		if errors.As(lastErr, &ue) {
 			h.recordModelCooldown(ctx, provider, model, connObj.ID, ue)
+			if providers.IsModelUnavailableError(ue.StatusCode, ue.Body) {
+				log.Warn("fallback", "model temporarily paused/unavailable across provider",
+					"provider", provider, "model", model, "status", ue.StatusCode)
+				h.lockProviderModelAllConnections(ctx, provider, model, providers.ModelPausedCooldownSec)
+				return lastErr
+			}
 		}
 		modelScoped := errors.As(lastErr, &ue) && providers.RetryModelScopedError(ue.StatusCode, extractErrorText(ue.Body), provider)
 		if modelScoped || (errors.As(lastErr, &ue) && providers.RetryableStatusCodes[ue.StatusCode]) {
@@ -407,12 +413,12 @@ func (h *ChatHandler) handleAccountFallback(
 				excludeIDs = append(excludeIDs, connObj.ID)
 				continue
 			}
-			// A local queue refusal is not an upstream verdict: the account never
-			// saw the request, so cooling it would park a healthy connection
-			// because our own admission queue was busy.
+			// A local admission refusal (queue full or breaker open) is not an
+			// upstream verdict: the account never saw the request, so skip
+			// writing cooldowns for this pass.
 			if isLocalQueueRefusal(ue) {
-				log.Warn("fallback", "local queue full, not locking the account",
-					"conn", connObj.ID, "provider", provider, "model", model)
+				log.Warn("fallback", "local admission refusal, not locking the account",
+					"conn", connObj.ID, "provider", provider, "model", model, "status", ue.StatusCode)
 				excludeIDs = append(excludeIDs, connObj.ID)
 				continue
 			}

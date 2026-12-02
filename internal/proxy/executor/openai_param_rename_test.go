@@ -69,3 +69,49 @@ func TestSanitizeGeminiOpenAICompatBody(t *testing.T) {
 		t.Errorf("body without unsupported fields changed: %s", got)
 	}
 }
+
+func TestSanitizeOpenAIReasoningBody(t *testing.T) {
+	in := []byte(`{"model":"gpt-5-nano","messages":[{"role":"user","content":"hi"}],"temperature":0.55,"top_p":0.9,"frequency_penalty":0.2,"presence_penalty":0.4,"logprobs":true,"top_logprobs":3}`)
+	out := sanitizeOpenAIReasoningBody(in)
+
+	var m map[string]jsontext.Value
+	if err := json.Unmarshal(out, &m); err != nil {
+		t.Fatalf("sanitized body does not parse: %v", err)
+	}
+	for _, key := range []string{"temperature", "top_p", "frequency_penalty", "presence_penalty", "logprobs", "top_logprobs"} {
+		if _, exists := m[key]; exists {
+			t.Errorf("expected %s to be stripped on gpt-5-nano", key)
+		}
+	}
+
+	tempOne := []byte(`{"model":"gpt-5-nano","messages":[],"temperature":1,"top_p":0.8}`)
+	outOne := sanitizeOpenAIReasoningBody(tempOne)
+	if err := json.Unmarshal(outOne, &m); err != nil {
+		t.Fatalf("parse outOne: %v", err)
+	}
+	if string(m["temperature"]) != "1" {
+		t.Errorf("expected default temperature=1 preserved, got %s", m["temperature"])
+	}
+	if _, exists := m["top_p"]; exists {
+		t.Error("expected top_p stripped even when temperature=1")
+	}
+
+	gpt4o := []byte(`{"model":"gpt-4o","messages":[],"temperature":0.55,"top_p":0.9,"presence_penalty":0.1}`)
+	if got := sanitizeOpenAIReasoningBody(gpt4o); string(got) != string(gpt4o) {
+		t.Errorf("gpt-4o body modified unexpectedly: %s", got)
+	}
+
+	repaired, ok := repairUnsupportedOpenAISamplingParams(gpt4o, []byte(`{"error":{"message":"Unsupported parameter: 'presence_penalty' is not supported with this model."}}`))
+	if !ok {
+		t.Fatal("expected repairUnsupportedOpenAISamplingParams to repair sampling params")
+	}
+	m = nil
+	if err := json.Unmarshal(repaired, &m); err != nil {
+		t.Fatalf("parse repaired: %v", err)
+	}
+	for _, key := range []string{"temperature", "top_p", "presence_penalty"} {
+		if _, exists := m[key]; exists {
+			t.Errorf("expected %s stripped on repair", key)
+		}
+	}
+}

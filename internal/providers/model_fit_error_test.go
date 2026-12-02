@@ -122,6 +122,18 @@ func TestIsModelUnavailableError(t *testing.T) {
 			want:   true,
 		},
 		{
+			name:   "weize regular_temporarily_paused 503",
+			status: http.StatusServiceUnavailable,
+			body:   `{"error":{"type":"service_unavailable","code":"regular_temporarily_paused","message":"Layanan model Reguler sedang dalam perbaikan."}}`,
+			want:   true,
+		},
+		{
+			name:   "weize reguler indonesian maintenance 503",
+			status: http.StatusServiceUnavailable,
+			body:   `{"error":{"message":"Seluruh model Reguler sedang dalam pemeliharaan sementara."}}`,
+			want:   true,
+		},
+		{
 			name:   "generic model currently unavailable 503",
 			status: http.StatusServiceUnavailable,
 			body:   `{"error":{"message":"This model is currently unavailable"}}`,
@@ -146,5 +158,14 @@ func TestIsModelUnavailableError(t *testing.T) {
 				t.Errorf("IsModelUnavailableError(%d, %q) = %v, want %v", tt.status, tt.body, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestIsTransientBusyError(t *testing.T) {
+	if !IsTransientBusyError(http.StatusBadRequest, []byte(`{"error":{"code":"wz_upstream_busy","message":"Server sedang sibuk."}}`)) {
+		t.Error("expected 400 wz_upstream_busy to be classified as transient busy")
+	}
+	if IsTransientBusyError(http.StatusBadRequest, []byte(`{"error":{"message":"invalid parameter"}}`)) {
+		t.Error("did not expect plain 400 invalid parameter to match transient busy")
 	}
 }

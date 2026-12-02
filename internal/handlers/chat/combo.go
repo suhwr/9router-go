@@ -65,7 +65,27 @@ func isRequestScopedComboError(ue *upstreamError) bool {
 	if ue.StatusCode == http.StatusConflict && providers.FreePiIsConcurrentSessionCode(ue.Body) {
 		return false
 	}
+	if ue.StatusCode == http.StatusBadRequest && providers.IsTransientBusyError(ue.StatusCode, ue.Body) {
+		return false
+	}
 	return !providers.RetryableStatusCodes[ue.StatusCode]
+}
+
+// noteComboUnavailableConnection preserves an accurate retryable 503 when
+// getBestConnectionWithContext or a per-model lock skips every connection of a
+// resolved provider, preventing the loop from falling through to 502
+// "all combo models failed: no valid entries".
+func noteComboUnavailableConnection(lastErr **upstreamError, err error) {
+	if *lastErr != nil || err == nil {
+		return
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "all in cooldown") || strings.Contains(msg, "all excluded") {
+		*lastErr = &upstreamError{
+			StatusCode: http.StatusServiceUnavailable,
+			Body:       upstreamErrorBody(msg),
+		}
+	}
 }
 
 // noteRequestScoped records the pass's first request-scoped refusal when ue is
@@ -1335,6 +1355,8 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 							if refusedErr != nil {
 								lastErr = refusedErr
 							}
+						} else {
+							noteComboUnavailableConnection(&lastErr, err)
 						}
 						break
 					}
@@ -1357,6 +1379,9 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 					if locked && !ignoresRateLimit(picked) {
 						log.Warn("combo", "skip locked connection", "provider", modelInfo.Provider, "model", modelInfo.Model, "lockKey", lockKey, "conn", picked.ID)
 						excludeIDs = append(excludeIDs, picked.ID)
+						if connAttempt == 9 {
+							noteComboUnavailableConnection(&lastErr, fmt.Errorf("no available connections for provider: %s (all excluded)", modelInfo.Provider))
+						}
 						continue
 					}
 				}
@@ -1968,6 +1993,8 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 							if refusedErr != nil {
 								lastErr = refusedErr
 							}
+						} else {
+							noteComboUnavailableConnection(&lastErr, err)
 						}
 						break
 					}
@@ -1986,6 +2013,9 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 					if locked && !ignoresRateLimit(picked) {
 						log.Warn("combo", "skip locked connection", "provider", modelInfo.Provider, "model", modelInfo.Model, "lockKey", lockKey, "conn", picked.ID)
 						excludeIDs = append(excludeIDs, picked.ID)
+						if connAttempt == 9 {
+							noteComboUnavailableConnection(&lastErr, fmt.Errorf("no available connections for provider: %s (all excluded)", modelInfo.Provider))
+						}
 						continue
 					}
 				}
@@ -2443,12 +2473,12 @@ func (h *ChatHandler) comboLockRetryable(ctx context.Context, excludeIDs *[]stri
 			"provider", provider, "model", model, "conn", connID, "status", ue.StatusCode)
 		return
 	}
-	// Our own queue was full: exclude the connection for this pass and try the
-	// next entry, but leave its cooldown and backoff alone.
+	// Local admission refusal (queue full or breaker open): exclude the
+	// connection for this pass and try the next entry without writing DB locks.
 	if isLocalQueueRefusal(ue) {
 		*excludeIDs = append(*excludeIDs, connID)
-		log.Warn("combo", "local queue full, not locking the account",
-			"provider", provider, "model", model, "conn", connID)
+		log.Warn("combo", "local admission refusal, not locking the account",
+			"provider", provider, "model", model, "conn", connID, "status", ue.StatusCode)
 		return
 	}
 	currentLevel := h.Repo.GetConnectionBackoffLevel(ctx, connID)

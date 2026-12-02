@@ -320,10 +320,13 @@ func IsModelFitError(statusCode int, body []byte) bool {
 // immediately after parking this model in cooldown.
 var ModelUnavailablePatterns = []string{
 	"model_temporarily_paused",
+	"regular_temporarily_paused",
 	"model_paused",
 	"model is temporarily paused",
 	"model is paused",
 	"model ini dijeda",
+	"layanan model reguler sedang dalam perbaikan",
+	"seluruh model reguler sedang dalam pemeliharaan",
 	"model_unavailable",
 	"model is currently unavailable",
 	"model is temporarily unavailable",
@@ -332,7 +335,7 @@ var ModelUnavailablePatterns = []string{
 }
 
 // IsModelUnavailableError reports whether an upstream error explicitly signals
-// a model-wide pause/outage rather than a per-account failure.
+// a model-wide pause/outage rather than a per-account or whole-provider failure.
 func IsModelUnavailableError(statusCode int, body []byte) bool {
 	if len(body) == 0 {
 		return false
@@ -349,4 +352,19 @@ func IsModelUnavailableError(statusCode int, body []byte) bool {
 		}
 	}
 	return false
+}
+
+// IsTransientBusyError reports whether an HTTP error body carries an explicit
+// transient upstream-busy code (such as Weize's wz_upstream_busy on 400) so
+// combo failover treats it as retryable load rather than a malformed request.
+func IsTransientBusyError(statusCode int, body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	switch statusCode {
+	case http.StatusBadRequest, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable:
+	default:
+		return false
+	}
+	return strings.Contains(strings.ToLower(string(body)), "wz_upstream_busy")
 }

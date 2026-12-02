@@ -16,6 +16,7 @@ import (
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/jsonfence"
 	"9router/proxy/internal/log"
+	"9router/proxy/internal/modelbreaker"
 	"9router/proxy/internal/providers"
 	internalproxy "9router/proxy/internal/proxy"
 	"9router/proxy/internal/proxy/executor"
@@ -23,6 +24,14 @@ import (
 	"9router/proxy/internal/shutdown"
 	"9router/proxy/internal/translator"
 )
+
+// isModelScopedBreakerExempt reports whether an upstream error explicitly describes
+// a single model/tier being unavailable rather than a provider-wide outage, so the
+// provider circuit breaker does not block healthy sibling models.
+func isModelScopedBreakerExempt(status int, body []byte) bool {
+	return providers.IsModelUnavailableError(status, body) ||
+		modelbreaker.CountsTowardBreaker(modelbreaker.Classify(status, body))
+}
 
 // forwardRequest sends the request to the upstream provider and streams/pipes the response.
 // upstreamClaude marks an upstream that answers in Claude Messages format (an
@@ -98,14 +107,29 @@ func (h *ChatHandler) forwardRequest(
 		return &upstreamError{
 			StatusCode: http.StatusServiceUnavailable,
 			Body:       []byte(`{"error":{"message":"provider temporarily unavailable","type":"server_error"}}`),
+			Local:      true,
 		}
 	}
 	resp, err := internalproxy.ForwardOpenAI(ctx, httpClient, cfg, apiKey, body, isStream)
 	if err != nil {
-		// A transport failure never produced a status, which counts for the
-		// breaker exactly as a 503 does: the provider did not answer.
 		release()
-		h.resilienceReport(provider, cfg, 0)
+		var ue *internalproxy.UpstreamError
+		if errors.As(err, &ue) && ue != nil && ue.StatusCode > 0 {
+			// Upstream answered with an HTTP verdict: report the real status
+			// (never 0) and exempt explicit model-scoped pauses/outages so one
+			// paused model or tier never opens the provider-wide breaker.
+			if isModelScopedBreakerExempt(ue.StatusCode, ue.Body) {
+				h.resilienceReleaseNonFailure(provider, cfg)
+			} else {
+				h.resilienceReport(provider, cfg, ue.StatusCode)
+			}
+		} else if errors.Is(ctx.Err(), context.Canceled) && !isRequestDeadline(ctx) {
+			h.resilienceReleaseNonFailure(provider, cfg)
+		} else {
+			// A transport failure never produced a status, which counts for the
+			// breaker exactly as a 503 does: the provider did not answer.
+			h.resilienceReport(provider, cfg, 0)
+		}
 		return fmt.Errorf("forward to upstream: %w", err)
 	}
 	// The status is the provider's verdict, so report it before the error is

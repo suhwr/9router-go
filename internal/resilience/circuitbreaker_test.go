@@ -236,3 +236,31 @@ func TestAllBreakerStatuses(t *testing.T) {
 		t.Errorf("test-status-b state = %s, want CLOSED", got)
 	}
 }
+
+func TestBreakerHalfOpenRequeuesNonFailureProbe(t *testing.T) {
+	ResetAllBreakers()
+	base := time.Now()
+	clock := base
+	b := BreakerFor("test-requeue", BreakerOptions{FailureThreshold: 1, ResetTimeout: time.Second})
+	b.mu.Lock()
+	b.now = func() time.Time { return clock }
+	b.mu.Unlock()
+	b.RecordFailure()
+
+	clock = base.Add(2 * time.Second)
+	if !b.Allow() {
+		t.Fatal("breaker did not admit initial probe")
+	}
+	if b.Allow() {
+		t.Fatal("second request should be blocked while probe is in flight")
+	}
+
+	b.RequeueHalfOpenProbe()
+	if !b.Allow() {
+		t.Fatal("breaker did not admit next probe after RequeueHalfOpenProbe")
+	}
+	b.RecordSuccess()
+	if got := b.State(); got != StateClosed {
+		t.Fatalf("state after probe success = %s, want CLOSED", got)
+	}
+}

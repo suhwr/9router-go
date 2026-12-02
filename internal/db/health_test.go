@@ -131,6 +131,17 @@ func TestResetProviderHealth_ClearsModelLocks(t *testing.T) {
 	if !IsProviderHealthy(t.Context(), repo.RawDB(), "openai", "gpt-4") {
 		t.Error("expected healthy=true after resetting health")
 	}
+
+	// Verify provider-wide reset (model="") and global reset also clear locks.
+	if err := repo.LockConnectionModel(context.Background(), "conn-1", "gpt-5", 3600, 1); err != nil {
+		t.Fatalf("LockConnectionModel gpt-5: %v", err)
+	}
+	if err := repo.ResetProviderHealth(context.Background(), "openai", ""); err != nil {
+		t.Fatalf("ResetProviderHealth provider-wide: %v", err)
+	}
+	if !repo.IsProviderAvailable(t.Context(), "openai", "gpt-5") {
+		t.Error("expected available=true after provider-wide ResetProviderHealth")
+	}
 }
 
 func TestIsProviderAvailable_Repo(t *testing.T) {
