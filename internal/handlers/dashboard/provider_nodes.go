@@ -16,6 +16,7 @@ import (
 	json "encoding/json/v2"
 
 	"9router/proxy/internal/customjson"
+	"9router/proxy/internal/db"
 	"9router/proxy/internal/handlers/chat"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/models"
@@ -31,6 +32,15 @@ type ProviderNodeResponse struct {
 	Prefix  string `json:"prefix,omitempty"`
 	APIType string `json:"apiType,omitempty"`
 	BaseURL string `json:"baseUrl,omitempty"`
+	// IconURL is the effective artwork URL to display (custom override,
+	// auto-detected cached icon, or bundled catalog asset).
+	IconURL string `json:"iconUrl,omitempty"`
+	// CustomIconURL is the operator's explicit override URL when set; empty when
+	// icon selection stays in automatic detection mode.
+	CustomIconURL string `json:"customIconUrl,omitempty"`
+	// IconCheckedAt records when auto-detection last checked BaseURL so failed
+	// lookups are not retried on every dashboard load.
+	IconCheckedAt string `json:"iconCheckedAt,omitempty"`
 	// URLSuffix is the custom tail of the provider id, without the
 	// "openai-compatible-chat-" literal in front of it. It is empty for a node
 	// created before the field existed, whose id ends in a random uuid the
@@ -50,6 +60,46 @@ type ProviderNodeResponse struct {
 	// (PR4). The list fills it for every node so the editor never has to make a
 	// second call to discover what a node is currently allowed.
 	Limits *ProviderNodeLimitsResponse `json:"limits,omitempty"`
+}
+
+func providerNodeResponseFrom(node *models.ProviderNode, nodeType, nodeName string, data *db.ProviderNodeData, suffix string, suffixGenerated bool, limits *ProviderNodeLimitsResponse) ProviderNodeResponse {
+	res := ProviderNodeResponse{
+		ID:                 node.ID,
+		Type:               nodeType,
+		Name:               nodeName,
+		URLSuffix:          suffix,
+		URLSuffixGenerated: suffixGenerated,
+		CreatedAt:          node.CreatedAt,
+		UpdatedAt:          node.UpdatedAt,
+		Limits:             limits,
+	}
+	if data != nil {
+		res.Prefix = data.Prefix
+		res.APIType = data.APIType
+		res.BaseURL = data.BaseURL
+		res.CustomJSON = data.CustomJSON
+		res.CustomIconURL = strings.TrimSpace(data.IconURL)
+		res.IconURL = resolvedNodeIconURL(node.ID, data)
+		if data.DetectedIconCheckedAt != "" && data.DetectedIconBaseURL == data.BaseURL {
+			res.IconCheckedAt = data.DetectedIconCheckedAt
+		} else if matchCatalogProviderIcon(data.BaseURL) != "" {
+			res.IconCheckedAt = node.UpdatedAt
+		}
+	}
+	return res
+}
+
+func (h *DashboardHandler) buildProviderNodeResponse(ctx context.Context, node *models.ProviderNode, nodeType, nodeName string, data *db.ProviderNodeData, withLimits bool) ProviderNodeResponse {
+	var limitsPtr *ProviderNodeLimitsResponse
+	if withLimits {
+		if pol, err := h.Repo.GetProviderLimits(ctx, node.ID); err == nil {
+			if limits, lErr := h.providerNodeLimits(ctx, node.ID, pol); lErr == nil {
+				limitsPtr = &limits
+			}
+		}
+	}
+	suffix, generated := providerNodeSuffixOf(node.ID)
+	return providerNodeResponseFrom(node, nodeType, nodeName, data, suffix, generated, limitsPtr)
 }
 
 // HandleGetProviderNodes handles GET /api/provider-nodes.
@@ -85,37 +135,17 @@ func (h *DashboardHandler) HandleGetProviderNodes(w http.ResponseWriter, r *http
 			nodeName = *n.Name
 		}
 
-		item := ProviderNodeResponse{
-			ID:        n.ID,
-			Type:      nodeType,
-			Name:      nodeName,
-			CreatedAt: n.CreatedAt,
-			UpdatedAt: n.UpdatedAt,
-		}
-
-		// The suffix is not a stored column — it is whatever the id carries
-		// after the type literal — so the list derives it the same way the
-		// create/update handlers composed it.
-		item.URLSuffix, item.URLSuffixGenerated = providerNodeSuffixOf(n.ID)
-		limits := h.providerNodeLimitsFrom(n.ID, policies[n.ID], usage[n.ID])
-		item.Limits = &limits
-
+		var dataObj *db.ProviderNodeData
 		if n.Data != "" {
-			var dataObj struct {
-				Prefix     string         `json:"prefix"`
-				APIType    string         `json:"apiType"`
-				BaseURL    string         `json:"baseUrl"`
-				CustomJSON jsontext.Value `json:"customJson"`
-			}
-			if err := json.Unmarshal([]byte(n.Data), &dataObj); err == nil {
-				item.Prefix = dataObj.Prefix
-				item.APIType = dataObj.APIType
-				item.BaseURL = dataObj.BaseURL
-				item.CustomJSON = dataObj.CustomJSON
+			var parsed db.ProviderNodeData
+			if err := json.Unmarshal([]byte(n.Data), &parsed); err == nil {
+				dataObj = &parsed
 			}
 		}
 
-		res = append(res, item)
+		limits := h.providerNodeLimitsFrom(n.ID, policies[n.ID], usage[n.ID])
+		suffix, generated := providerNodeSuffixOf(n.ID)
+		res = append(res, providerNodeResponseFrom(n, nodeType, nodeName, dataObj, suffix, generated, &limits))
 	}
 
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
@@ -138,13 +168,15 @@ func (h *DashboardHandler) HandleCreateProviderNode(w http.ResponseWriter, r *ht
 	defer r.Body.Close()
 
 	var req struct {
-		Name       string         `json:"name"`
-		Prefix     string         `json:"prefix"`
-		APIType    string         `json:"apiType"`
-		BaseURL    string         `json:"baseUrl"`
-		Type       string         `json:"type"`
-		URLSuffix  string         `json:"urlSuffix"`
-		CustomJSON jsontext.Value `json:"customJson"`
+		Name          string         `json:"name"`
+		Prefix        string         `json:"prefix"`
+		APIType       string         `json:"apiType"`
+		BaseURL       string         `json:"baseUrl"`
+		Type          string         `json:"type"`
+		URLSuffix     string         `json:"urlSuffix"`
+		CustomJSON    jsontext.Value `json:"customJson"`
+		CustomIconURL string         `json:"customIconUrl"`
+		IconURL       string         `json:"iconUrl"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid JSON")
@@ -226,11 +258,21 @@ func (h *DashboardHandler) HandleCreateProviderNode(w http.ResponseWriter, r *ht
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Base URL is not allowed")
 		return
 	}
-	if !nodeRequestIsLocal(r) && !proxy.IsPrivateNetworkingAllowed() {
+	allowPrivate := nodeRequestIsLocal(r) || proxy.IsPrivateNetworkingAllowed()
+	if !allowPrivate {
 		if err := handlerutil.AssertPublicURL(req.BaseURL); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusBadRequest, "Base URL is not allowed")
 			return
 		}
+	}
+	rawCustomIcon := strings.TrimSpace(req.CustomIconURL)
+	if rawCustomIcon == "" && !strings.HasPrefix(strings.TrimSpace(req.IconURL), "/api/provider-nodes/") {
+		rawCustomIcon = strings.TrimSpace(req.IconURL)
+	}
+	customIconURL, err := validateCustomProviderIconURL(r.Context(), rawCustomIcon, allowPrivate)
+	if err != nil {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	id, suffix, ok := h.resolveProviderNodeID(w, nodeType, apiType, req.URLSuffix, "")
 	if !ok {
@@ -244,12 +286,14 @@ func (h *DashboardHandler) HandleCreateProviderNode(w http.ResponseWriter, r *ht
 		req.Prefix = h.fillBlankPrefix(req.Prefix, suffix, "")
 	}
 
-	dataBytes, _ := json.Marshal(map[string]any{
-		"prefix":     req.Prefix,
-		"apiType":    apiType,
-		"baseUrl":    req.BaseURL,
-		"customJson": customJSON,
-	})
+	newData := db.ProviderNodeData{
+		Prefix:     req.Prefix,
+		APIType:    apiType,
+		BaseURL:    req.BaseURL,
+		CustomJSON: customJSON,
+		IconURL:    customIconURL,
+	}
+	dataBytes, _ := json.Marshal(newData)
 
 	node, err := h.Repo.CreateProviderNode(id, nodeType, req.Name, string(dataBytes))
 	if err != nil {
@@ -258,19 +302,7 @@ func (h *DashboardHandler) HandleCreateProviderNode(w http.ResponseWriter, r *ht
 	}
 
 	handlerutil.WriteJSON(w, http.StatusCreated, map[string]any{
-		"node": ProviderNodeResponse{
-			ID:                 node.ID,
-			Type:               nodeType,
-			Name:               req.Name,
-			Prefix:             req.Prefix,
-			APIType:            apiType,
-			BaseURL:            req.BaseURL,
-			CustomJSON:         customJSON,
-			URLSuffix:          suffix,
-			URLSuffixGenerated: suffix == "",
-			CreatedAt:          node.CreatedAt,
-			UpdatedAt:          node.UpdatedAt,
-		},
+		"node": providerNodeResponseFrom(node, nodeType, req.Name, &newData, suffix, suffix == "", nil),
 	})
 }
 
@@ -298,12 +330,13 @@ func (h *DashboardHandler) HandleUpdateProviderNode(w http.ResponseWriter, r *ht
 	}
 	defer r.Body.Close()
 	var req struct {
-		Name       string         `json:"name"`
-		Prefix     string         `json:"prefix"`
-		APIType    string         `json:"apiType"`
-		BaseURL    string         `json:"baseUrl"`
-		URLSuffix  string         `json:"urlSuffix"`
-		CustomJSON jsontext.Value `json:"customJson"`
+		Name          string         `json:"name"`
+		Prefix        string         `json:"prefix"`
+		APIType       string         `json:"apiType"`
+		BaseURL       string         `json:"baseUrl"`
+		URLSuffix     string         `json:"urlSuffix"`
+		CustomJSON    jsontext.Value `json:"customJson"`
+		CustomIconURL *string        `json:"customIconUrl"`
 	}
 	if len(body) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -386,6 +419,22 @@ func (h *DashboardHandler) HandleUpdateProviderNode(w http.ResponseWriter, r *ht
 		customJSON = cfg.Marshal()
 	}
 
+	var updatedData db.ProviderNodeData
+	prevBaseURL := ""
+	if nodeData != nil {
+		updatedData = *nodeData
+		prevBaseURL = strings.TrimSpace(nodeData.BaseURL)
+	}
+	if req.CustomIconURL != nil {
+		allowPrivate := nodeRequestIsLocal(r) || proxy.IsPrivateNetworkingAllowed()
+		validatedIcon, iErr := validateCustomProviderIconURL(r.Context(), *req.CustomIconURL, allowPrivate)
+		if iErr != nil {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, iErr.Error())
+			return
+		}
+		updatedData.IconURL = validatedIcon
+	}
+
 	// An apiType change does not rename the node. Upstream's id is immutable,
 	// so there the two simply drift apart (docs/PARITY-REMAINING.md) and every
 	// reader takes the apiType from the data blob, not from the id. Keeping
@@ -406,12 +455,26 @@ func (h *DashboardHandler) HandleUpdateProviderNode(w http.ResponseWriter, r *ht
 		prefix = h.fillBlankPrefix(prefix, suffix, id)
 	}
 
-	dataBytes, _ := json.Marshal(map[string]any{
-		"prefix":     prefix,
-		"apiType":    apiType,
-		"baseUrl":    baseURL,
-		"customJson": customJSON,
-	})
+	if renamedID != id {
+		renameCachedProviderIcon(id, renamedID)
+		oldPrefix := "/api/provider-nodes/" + url.PathEscape(id) + "/icon"
+		if strings.HasPrefix(updatedData.DetectedIconURL, oldPrefix) {
+			updatedData.DetectedIconURL = "/api/provider-nodes/" + url.PathEscape(renamedID) + "/icon" + strings.TrimPrefix(updatedData.DetectedIconURL, oldPrefix)
+		}
+	}
+	if baseURL != prevBaseURL {
+		updatedData.DetectedIconURL = ""
+		updatedData.DetectedIconBaseURL = ""
+		updatedData.DetectedIconCheckedAt = ""
+		deleteCachedProviderIcon(renamedID)
+	}
+
+	updatedData.Prefix = prefix
+	updatedData.APIType = apiType
+	updatedData.BaseURL = baseURL
+	updatedData.CustomJSON = customJSON
+
+	dataBytes, _ := json.Marshal(updatedData)
 	updated, err := h.Repo.UpdateProviderNode(renamedID, name, string(dataBytes))
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
@@ -419,19 +482,7 @@ func (h *DashboardHandler) HandleUpdateProviderNode(w http.ResponseWriter, r *ht
 	}
 	syncNodeConnections(r.Context(), h, renamedID, prefix, apiType, nodeType, baseURL, name, customJSON)
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
-		"node": ProviderNodeResponse{
-			ID:                 updated.ID,
-			Type:               nodeType,
-			Name:               name,
-			Prefix:             prefix,
-			APIType:            apiType,
-			BaseURL:            baseURL,
-			CustomJSON:         customJSON,
-			URLSuffix:          suffix,
-			URLSuffixGenerated: suffix == "",
-			CreatedAt:          updated.CreatedAt,
-			UpdatedAt:          updated.UpdatedAt,
-		},
+		"node": providerNodeResponseFrom(updated, nodeType, name, &updatedData, suffix, suffix == "", nil),
 	})
 }
 
@@ -496,6 +547,7 @@ func (h *DashboardHandler) HandleDeleteProviderNode(w http.ResponseWriter, r *ht
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	deleteCachedProviderIcon(id)
 	// The node's models stop resolving the moment the row is gone, so every
 	// combo a rule put them into must drop them. The candidate builder treats
 	// an alias with no node behind it as not live, which is what makes this

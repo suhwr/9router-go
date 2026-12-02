@@ -270,7 +270,7 @@
         <div class="flex items-center gap-2 min-w-0">
           <span class="hidden sm:inline material-symbols-outlined text-text-muted text-base">chevron_right</span>
           <div class="flex items-center gap-2 min-w-0">
-            <ProviderIcon id={selectedProvider.id} size="sm" />
+            <ProviderIcon id={selectedProvider.id} iconUrl={selectedProvider.icon} size="sm" />
             <h1 class="text-base lg:text-2xl font-semibold text-text-main tracking-tight truncate">
               {selectedProvider.name}
             </h1>

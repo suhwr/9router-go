@@ -49,6 +49,7 @@
     apiType?: 'chat' | 'responses'
     type: string
     urlSuffix: string
+    customIconUrl?: string
     limits: ProviderNodeLimitsPatch
   }) {
     try {
@@ -58,7 +59,8 @@
         baseUrl: data.baseUrl,
         apiType: data.apiType,
         type: data.type as unknown as string,
-        urlSuffix: data.urlSuffix || undefined
+        urlSuffix: data.urlSuffix || undefined,
+        customIconUrl: data.customIconUrl || undefined,
       })
       // The limits endpoint needs the id the create just answered with, so this is
       // deliberately a second request: a node whose limits failed to save is still a
@@ -87,6 +89,9 @@
       onRefresh()
       selectedProviderId = node.id
       onSelectProvider?.(node.id)
+      if (!node.iconUrl && data.baseUrl) {
+        void api.detectProviderNodeIcon(node.id).then(() => onRefresh()).catch(() => {})
+      }
     } catch (err) {
       alert(`Failed to add provider node: ${err instanceof Error ? err.message : String(err)}`)
     }

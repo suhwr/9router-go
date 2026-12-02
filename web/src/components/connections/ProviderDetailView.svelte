@@ -3038,23 +3038,29 @@
     apiType?: string
     baseUrl: string
     urlSuffix: string
+    customIconUrl: string
     limits: ProviderNodeLimitsPatch
   }) {
     if (!selectedNode) return
     const previousId = selectedNode.id
+    const previousBaseUrl = selectedNode.baseUrl || ''
     try {
       const res = await api.updateProviderNode(previousId, {
         name: data.name,
         prefix: data.prefix,
         ...(selectedNode.type === 'openai-compatible' && data.apiType ? { apiType: data.apiType } : {}),
         baseUrl: data.baseUrl,
-        urlSuffix: data.urlSuffix || undefined
+        urlSuffix: data.urlSuffix || undefined,
+        customIconUrl: data.customIconUrl,
       })
       // The id the server answered with, which differs from the one we sent when the
       // URL suffix changed. The policy is written against that id: the limits columns
       // live on the node's own row, so an edited suffix moves them, and a write aimed
       // at the old id would leave the node looking unlimited.
       const savedId = res?.node?.id || previousId
+      if (res?.node) {
+        selectedNode = res.node
+      }
       try {
         const saved = await api.setProviderNodeLimits(savedId, data.limits)
         selectedNode = { ...selectedNode, id: savedId, limits: saved.limits }
@@ -3068,6 +3074,9 @@
         onSelectProvider?.(savedId)
       }
       onRefresh()
+      if (!data.customIconUrl && (!res?.node?.iconUrl || data.baseUrl !== previousBaseUrl)) {
+        void api.detectProviderNodeIcon(savedId).then(() => onRefresh()).catch(() => {})
+      }
     } catch (err) {
       alert(`Save failed: ${err instanceof Error ? err.message : String(err)}`)
     }
@@ -3815,6 +3824,7 @@
           <ProviderIcon
             id={providerId}
             apiType={selectedNode?.apiType}
+            iconUrl={selectedNode?.iconUrl}
             size="lg"
             class="border-transparent bg-transparent"
           />
@@ -6012,6 +6022,12 @@
   onSave={handleSaveEditedNode}
   onLimitsSaved={(limits) => {
     selectedNode = selectedNode ? { ...selectedNode, limits } : selectedNode
+  }}
+  onIconDetected={(updatedNode) => {
+    if (selectedNode && updatedNode.id === selectedNode.id) {
+      selectedNode = updatedNode
+    }
+    onRefresh()
   }}
 />
 

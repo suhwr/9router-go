@@ -94,7 +94,51 @@ const ICON_ALIASES: Record<string, string> = {
   'qdteam': 'qoder-cn',
 }
 
-export function getIconPath(id?: string | null, apiType?: string): string {
+const PROVIDER_NODE_ICON_MAP = new Map<string, string>()
+const iconSubscribers = new Set<() => void>()
+
+function sanitizeSafeIconURL(raw?: string | null): string {
+  const trimmed = raw?.trim() || ''
+  if (!trimmed) return ''
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed
+  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) return trimmed
+  return ''
+}
+
+export function syncProviderNodeIcons(
+  nodes: ReadonlyArray<{ id: string; iconUrl?: string | null }>
+): void {
+  let changed = false
+  const nextKeys = new Set<string>()
+  for (const node of nodes) {
+    if (!node?.id) continue
+    const safeUrl = sanitizeSafeIconURL(node.iconUrl)
+    if (!safeUrl) continue
+    nextKeys.add(node.id)
+    if (PROVIDER_NODE_ICON_MAP.get(node.id) !== safeUrl) {
+      PROVIDER_NODE_ICON_MAP.set(node.id, safeUrl)
+      changed = true
+    }
+  }
+  for (const existingKey of Array.from(PROVIDER_NODE_ICON_MAP.keys())) {
+    if (!nextKeys.has(existingKey)) {
+      PROVIDER_NODE_ICON_MAP.delete(existingKey)
+      changed = true
+    }
+  }
+  if (changed) {
+    for (const listener of iconSubscribers) listener()
+  }
+}
+
+export function subscribeProviderNodeIcons(listener: () => void): () => void {
+  iconSubscribers.add(listener)
+  return () => {
+    iconSubscribers.delete(listener)
+  }
+}
+
+export function getDefaultIconPath(id?: string | null, apiType?: string): string {
   if (!id) return '/providers/oai-cc.png'
   const clean = id.trim()
   if (clean.startsWith('openai-compatible')) {
@@ -111,6 +155,21 @@ export function getIconPath(id?: string | null, apiType?: string): string {
     return `/providers/${fileId}.png`
   }
   return apiType === 'responses' ? '/providers/oai-r.png' : '/providers/oai-cc.png'
+}
+
+export function getIconPath(
+  id?: string | null,
+  apiType?: string,
+  customIconUrl?: string | null
+): string {
+  const explicit = sanitizeSafeIconURL(customIconUrl)
+  if (explicit) return explicit
+  if (id) {
+    const clean = id.trim()
+    const mapped = PROVIDER_NODE_ICON_MAP.get(clean)
+    if (mapped) return mapped
+  }
+  return getDefaultIconPath(id, apiType)
 }
 
 // Provider initials badge, used when a provider has no shipped PNG. The

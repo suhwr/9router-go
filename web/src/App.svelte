@@ -43,7 +43,7 @@
   import CommandPalette from './components/CommandPalette.svelte'
   import { parseMediaProvider, parseProviderId, pathToTab, providerPath, mediaProviderPath, TAB_ROUTES, type ActiveTab, type MediaProviderRoute } from './lib/router'
   import { PROVIDER_CATALOG, loadProviderCatalog } from './lib/providers'
-  import { getIconPath } from './components/connections/types'
+  import { getIconPath, syncProviderNodeIcons } from './components/connections/types'
   import { isNavHidden, NAV_ORDER, normalizeHiddenNav, normalizeNavOrder } from './lib/nav'
   import { setHiddenNavEntries } from './lib/navVisibility.svelte'
   import { loadPinnedNavEntries } from './lib/navFavorites.svelte'
@@ -56,6 +56,44 @@
   )
   let connections = $state<ProviderConnection[]>([])
   let providerNodes = $state<ProviderNode[]>([])
+  const iconDetectingIds = new Set<string>()
+  const attemptedIconDetections = new Set<string>()
+
+  async function autoDetectMissingNodeIcons(nodes: ProviderNode[]) {
+    const queue = nodes.filter(
+      (n) =>
+        !!n.id &&
+        !!n.baseUrl &&
+        !n.iconUrl &&
+        !n.iconCheckedAt &&
+        !iconDetectingIds.has(n.id) &&
+        !attemptedIconDetections.has(`${n.id}\n${n.baseUrl}`)
+    )
+    if (queue.length === 0) return
+
+    const worker = async () => {
+      while (queue.length > 0) {
+        const next = queue.shift()
+        if (!next) break
+        iconDetectingIds.add(next.id)
+        attemptedIconDetections.add(`${next.id}\n${next.baseUrl || ''}`)
+        try {
+          const res = await api.detectProviderNodeIcon(next.id)
+          if (res?.node) {
+            providerNodes = providerNodes.map((n) => (n.id === res.node.id ? res.node : n))
+            syncProviderNodeIcons(providerNodes)
+          }
+        } catch {
+          // non-fatal fallback keeps default icon
+        } finally {
+          iconDetectingIds.delete(next.id)
+        }
+      }
+    }
+
+    const workers = Array.from({ length: Math.min(2, queue.length) }, () => worker())
+    await Promise.allSettled(workers)
+  }
   let combos = $state<Combo[]>([])
   let apiKeys = $state<APIKey[]>([])
   let settings = $state<Settings>({})
@@ -186,6 +224,8 @@
       ])
       connections = connsRes
       providerNodes = nodesRes
+      syncProviderNodeIcons(nodesRes)
+      void autoDetectMissingNodeIcons(nodesRes)
       combos = combosRes
       apiKeys = keysRes
       settings = settingsRes
@@ -316,7 +356,11 @@
           api.getProviderNodes().catch(() => null)
         ])
         if (connsRes) connections = connsRes
-        if (nodesRes) providerNodes = nodesRes
+        if (nodesRes) {
+          providerNodes = nodesRes
+          syncProviderNodeIcons(nodesRes)
+          void autoDetectMissingNodeIcons(nodesRes)
+        }
       } catch {
         // silent refresh error
       }
@@ -358,10 +402,11 @@
   })
   let selectedProviderMeta = $derived.by(() => {
     if (selectedMedia && selectedMediaCatalogItem) {
+      const mediaNode = providerNodes.find((n) => n.id === selectedMedia!.providerId)
       return {
         id: selectedMedia.providerId,
         name: selectedMediaCatalogItem.name || selectedMedia.providerId,
-        icon: getIconPath(selectedMedia.providerId)
+        icon: getIconPath(selectedMedia.providerId, mediaNode?.apiType, mediaNode?.iconUrl)
       }
     }
     if (activeTab !== 'connections' || !selectedProviderId) return null
@@ -372,7 +417,7 @@
     return {
       id: selectedProviderId,
       name: node?.name || cat?.name || selectedProviderId,
-      icon: getIconPath(selectedProviderId, node?.apiType)
+      icon: getIconPath(selectedProviderId, node?.apiType, node?.iconUrl)
     }
   })
   const pageMeta: Record<ActiveTab, { title: string; description: string }> = {

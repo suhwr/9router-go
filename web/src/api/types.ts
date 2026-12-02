@@ -741,6 +741,9 @@ export interface ProviderNode {
   prefix?: string
   apiType?: string
   baseUrl?: string
+  iconUrl?: string
+  customIconUrl?: string
+  iconCheckedAt?: string
   /**
    * The custom tail of the provider id, without the "openai-compatible-chat-"
    * literal in front of it. Empty for a node created before the field existed.

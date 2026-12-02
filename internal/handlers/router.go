@@ -419,6 +419,8 @@ func SetupDashboardRoutes(r chi.Router, repo *db.Repo, chatH *chat.ChatHandler) 
 	// real server, which is how this pair was nearly shipped.
 	r.Put("/api/provider-nodes/{id}/limits", dashH.HandleUpdateProviderNodeLimits)
 	r.Post("/api/provider-nodes/{id}/quota/reset", dashH.HandleResetProviderNodeQuota)
+	r.Get("/api/provider-nodes/{id}/icon", dashH.HandleGetProviderNodeIcon)
+	r.Post("/api/provider-nodes/{id}/icon/detect", dashH.HandleDetectProviderNodeIcon)
 	r.Get("/api/providers/{id}/models", dashH.HandleGetConnectionModels)
 	r.Get("/api/providers/{id}/export-keys", dashH.HandleExportProviderKeys)
 	// Bulk removal of a node's imported models; the single-row form stays at

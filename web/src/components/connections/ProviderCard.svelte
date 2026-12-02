@@ -11,6 +11,7 @@
     id: string
     name: string
     apiType?: string
+    iconUrl?: string
     stats: ProviderStats
     noAuth?: boolean
     onClick: () => void
@@ -21,6 +22,7 @@
     id,
     name,
     apiType,
+    iconUrl,
     stats,
     noAuth = false,
     onClick,
@@ -58,7 +60,7 @@
   >
     <div class="flex min-w-0 items-center justify-between gap-3">
       <div class="flex min-w-0 items-center gap-3">
-        <ProviderIcon {id} {apiType} size="md" />
+        <ProviderIcon {id} {apiType} {iconUrl} size="md" />
         <div class="min-w-0">
           <h3 class="truncate font-semibold text-sm text-text-main group-hover:text-brand-500 transition-colors">
             {name}

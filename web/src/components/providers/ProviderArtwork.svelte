@@ -14,12 +14,19 @@
   // changes cannot fire onerror for a src set later, which is why the previous
   // call sites hid the image instead.
 
-  import { getIconPath, getProviderGlyph } from '../connections/types'
+  import {
+    getDefaultIconPath,
+    getIconPath,
+    getProviderGlyph,
+    subscribeProviderNodeIcons,
+  } from '../connections/types'
   interface Props {
     /** Provider id or alias; falls back to the glyph when absent. */
     id?: string | null
     /** apiType picks between the OpenAI chat and Responses glyphs. */
     apiType?: string
+    /** Optional resolved or custom icon URL override. */
+    iconUrl?: string | null
     /** Alt text; the provider's display name when omitted. */
     alt?: string
     class?: string
@@ -27,15 +34,29 @@
     style?: string
   }
 
-  let { id, apiType, alt, class: klass = '', style }: Props = $props()
+  let { id, apiType, iconUrl = null, alt, class: klass = '', style }: Props = $props()
 
-  const src = $derived(getIconPath(id, apiType))
+  let registryRev = $state(0)
+  $effect(() =>
+    subscribeProviderNodeIcons(() => {
+      registryRev += 1
+    })
+  )
+
+  const primarySrc = $derived.by(() =>
+    registryRev >= 0 ? getIconPath(id, apiType, iconUrl) : getDefaultIconPath(id, apiType)
+  )
+  const defaultSrc = $derived(getDefaultIconPath(id, apiType))
   const glyph = $derived(getProviderGlyph(id))
   const label = $derived(alt ?? glyph.name)
 
   // Keyed on the source, so switching providers re-attempts the artwork instead
-  // of inheriting the previous provider's failure.
+  // of inheriting the previous provider's failure, and a failing detected or
+  // custom icon falls back cleanly to the default provider artwork first.
   const failed = $state(new Map<string, boolean>())
+  const src = $derived(
+    failed.get(primarySrc) && defaultSrc !== primarySrc ? defaultSrc : primarySrc
+  )
   const showImage = $derived(!failed.get(src))
 
   function handleError() {

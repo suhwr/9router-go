@@ -15,6 +15,7 @@ const nodesEndpoints = {
     type?: string
     /** Replaces the random uuid in the provider id. Omit to keep it generated. */
     urlSuffix?: string
+    customIconUrl?: string
   }) => {
     const res = await request<{ node: ProviderNode }>('/api/provider-nodes', {
       method: 'POST',
@@ -37,12 +38,25 @@ const nodesEndpoints = {
    */
   updateProviderNode: (
     id: string,
-    payload: { name: string; prefix: string; apiType?: string; baseUrl: string; urlSuffix?: string }
+    payload: {
+      name: string
+      prefix: string
+      apiType?: string
+      baseUrl: string
+      urlSuffix?: string
+      customIconUrl?: string
+    }
   ) =>
     request<{ node: ProviderNode }>(`/api/provider-nodes/${encodeURIComponent(id)}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
+  /** Auto-detect and cache the highest-resolution icon/favicon for a custom node. */
+  detectProviderNodeIcon: (id: string) =>
+    request<{ node: ProviderNode; iconUrl?: string; detected: boolean; source: string }>(
+      `/api/provider-nodes/${encodeURIComponent(id)}/icon/detect`,
+      { method: 'POST' }
+    ),
   /** Checks a candidate prefix and URL suffix for immediate availability. */
   checkProviderNodeAvailability: (payload: { prefix?: string; urlSuffix?: string; type?: string; apiType?: string }) =>
     request<ProviderNodeAvailability>('/api/provider-nodes/availability', {

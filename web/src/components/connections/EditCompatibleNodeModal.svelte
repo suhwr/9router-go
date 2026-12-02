@@ -3,6 +3,7 @@
   import Modal from '../../lib/ui/Modal.svelte'
   import { api, type ProviderNode, type ProviderNodeLimits, type ProviderNodeLimitsPatch } from '../../api/client'
   import { nodeFormSeed } from './nodeFormSeed'
+  import ProviderIcon from './ProviderIcon.svelte'
   import ProviderNodeLimitsField from './ProviderNodeLimitsField.svelte'
   import { nodeLimitsDraftOf, nodeLimitsPatchOf, type NodeLimitsDraft } from '../../lib/node-limits'
 
@@ -17,18 +18,24 @@
       apiType?: string
       baseUrl: string
       urlSuffix: string
+      customIconUrl: string
       limits: ProviderNodeLimitsPatch
     }) => Promise<void> | void
     onLimitsSaved?: (limits: ProviderNodeLimits) => void
+    onIconDetected?: (node: ProviderNode) => void
   }
 
-  let { isOpen, node = null, isAnthropic = false, onClose, onSave, onLimitsSaved }: Props = $props()
+  let { isOpen, node = null, isAnthropic = false, onClose, onSave, onLimitsSaved, onIconDetected }: Props = $props()
 
   let formName = $state('')
   let formPrefix = $state('')
   let formUrlSuffix = $state('')
   let formApiType = $state<'chat' | 'responses'>('chat')
   let formBaseUrl = $state('')
+  let formCustomIconUrl = $state('')
+  let detectedIconUrl = $state<string | null>(null)
+  let detectingIcon = $state(false)
+  let iconDetectMsg = $state('')
   let checkKey = $state('')
   let checkModelId = $state('')
   let validating = $state(false)
@@ -56,6 +63,10 @@
     formUrlSuffix = seed.urlSuffix
     formApiType = seed.apiType
     formBaseUrl = seed.baseUrl
+    formCustomIconUrl = seed.customIconUrl
+    detectedIconUrl = node.iconUrl || null
+    detectingIcon = false
+    iconDetectMsg = ''
     checkKey = ''
     checkModelId = ''
     validation = null
@@ -66,7 +77,34 @@
     limitsAfterReset = null
   })
 
+  let previewIconUrl = $derived(formCustomIconUrl.trim() || detectedIconUrl || null)
+  let baseUrlEdited = $derived(!!node && formBaseUrl.trim() !== (node.baseUrl || '').trim())
   let saveDisabled = $derived(saving || !formName.trim() || !formBaseUrl.trim())
+
+  async function handleDetectIcon() {
+    if (!node || detectingIcon) return
+    detectingIcon = true
+    iconDetectMsg = ''
+    try {
+      const res = await api.detectProviderNodeIcon(node.id)
+      if (res?.node) {
+        detectedIconUrl = res.node.iconUrl || null
+        if (res.detected && formCustomIconUrl.trim()) {
+          formCustomIconUrl = ''
+        }
+        onIconDetected?.(res.node)
+      }
+      if (res?.detected) {
+        iconDetectMsg = res.source === 'catalog' ? 'Matched built-in HD brand icon' : 'Detected icon from endpoint website'
+      } else {
+        iconDetectMsg = 'No custom icon found; using default icon'
+      }
+    } catch (err) {
+      iconDetectMsg = err instanceof Error ? err.message : 'Icon detection failed'
+    } finally {
+      detectingIcon = false
+    }
+  }
 
   async function handleValidate() {
     if (!formBaseUrl.trim()) return
@@ -97,12 +135,14 @@
         apiType?: string
         baseUrl: string
         urlSuffix: string
+        customIconUrl: string
         limits: ProviderNodeLimitsPatch
       } = {
         name: formName.trim(),
         prefix: formPrefix.trim(),
         baseUrl: formBaseUrl.trim(),
         urlSuffix: formUrlSuffix.trim(),
+        customIconUrl: formCustomIconUrl.trim(),
         limits: nodeLimitsPatchOf(limitsDraft),
       }
       if (!isAnthropic) payload.apiType = formApiType
@@ -120,6 +160,26 @@
     <div class="flex flex-col gap-4">
       <!-- 1. Core Fields -->
       <div class="space-y-3">
+        <div class="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-border/70 bg-surface-2/40">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <ProviderIcon id={node.id} apiType={formApiType} iconUrl={previewIconUrl} size="md" />
+            <div class="min-w-0">
+              <div class="text-xs font-semibold text-text-main">Provider Icon</div>
+              <p class="text-[10px] text-text-muted truncate">
+                {iconDetectMsg || (baseUrlEdited ? 'Save changes to detect icon for new Base URL' : formCustomIconUrl.trim() ? 'Using custom icon URL' : previewIconUrl ? 'Auto-detected icon active' : 'Using default fallback icon')}
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            onclick={handleDetectIcon}
+            disabled={detectingIcon || !formBaseUrl.trim() || baseUrlEdited}
+          >
+            {detectingIcon ? 'Detecting...' : 'Detect Icon'}
+          </Button>
+        </div>
+
         <div>
           <label for="edit-node-name" class="block text-xs font-semibold text-text-main mb-1">
             Provider Name <span class="text-red-500">*</span>
@@ -268,6 +328,30 @@
                 </select>
               </div>
             {/if}
+
+            <div>
+              <div class="flex items-center justify-between mb-1">
+                <label for="edit-node-iconurl" class="block text-xs font-semibold text-text-main">
+                  Custom Icon URL (Optional)
+                </label>
+                {#if formCustomIconUrl.trim()}
+                  <button
+                    type="button"
+                    onclick={() => (formCustomIconUrl = '')}
+                    class="text-[10px] font-medium text-brand-500 hover:underline cursor-pointer"
+                  >
+                    Reset to Auto
+                  </button>
+                {/if}
+              </div>
+              <input
+                id="edit-node-iconurl"
+                type="text"
+                bind:value={formCustomIconUrl}
+                placeholder="Leave blank to auto-detect HD/favicon from Base URL"
+                class="w-full px-3 py-2 text-xs rounded-lg border border-border bg-surface font-mono text-text-main placeholder:text-text-muted focus:outline-none focus:border-brand-500"
+              />
+            </div>
 
             <div class="pt-1">
               <ProviderNodeLimitsField

@@ -131,6 +131,7 @@
             id={node.id}
             name={node.name}
             apiType={node.apiType}
+            iconUrl={node.iconUrl}
             stats={node.stats}
             onClick={() => onSelectProvider(node.id)}
             onToggleAll={(active) => onToggleAll(node.id, active)}

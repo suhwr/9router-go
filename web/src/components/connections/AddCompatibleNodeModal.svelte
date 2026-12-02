@@ -27,6 +27,7 @@
       apiType?: 'chat' | 'responses'
       type: string
       urlSuffix: string
+      customIconUrl?: string
       /** Capacity limits to apply once the node exists; all zero means unlimited. */
       limits: ProviderNodeLimitsPatch
     }) => Promise<void> | void
@@ -134,6 +135,7 @@
   let showAdvanced = $state(false)
   let formUrlSuffix = $state('')
   let formApiType = $state<'chat' | 'responses'>('chat')
+  let formCustomIconUrl = $state('')
   let limitsDraft = $state<NodeLimitsDraft>({ ...EMPTY_NODE_LIMITS })
 
   function handleNameChange(val: string) {
@@ -213,6 +215,7 @@
       prefixTouched = false
       suffixTouched = false
       formApiType = 'chat'
+      formCustomIconUrl = ''
       checkKey = ''
       checkModelId = ''
       validationResult = null
@@ -295,6 +298,7 @@
       apiType: selectedType === 'openai-compatible' ? formApiType : undefined,
       type: selectedType,
       urlSuffix: formUrlSuffix.trim(),
+      customIconUrl: formCustomIconUrl.trim() || undefined,
       limits: nodeLimitsPatchOf(limitsDraft),
     })).finally(() => {
       submitting = false
@@ -609,6 +613,22 @@
               </select>
             </div>
           {/if}
+
+          <div>
+            <label for="compat-custom-icon" class="block text-xs font-semibold text-text-main mb-1">
+              Custom Icon URL (Optional)
+            </label>
+            <input
+              id="compat-custom-icon"
+              type="text"
+              bind:value={formCustomIconUrl}
+              placeholder="Leave blank to auto-detect HD/favicon from Base URL"
+              class="w-full px-3 py-2 text-xs rounded-lg border border-border bg-surface font-mono text-text-main placeholder:text-text-muted focus:outline-none focus:border-brand-500"
+            />
+            <p class="text-[10px] text-text-muted mt-0.5">
+              Accepts https://... or /providers/... asset paths. Auto-detects when empty.
+            </p>
+          </div>
 
           <div class="pt-1">
             <ProviderNodeLimitsField bind:draft={limitsDraft} />

@@ -26,6 +26,7 @@ describe('nodeFormSeed', () => {
       apiType: 'chat',
       baseUrl: 'https://api.example.com/v1',
       urlSuffix: 'prod',
+      customIconUrl: '',
     })
   })
 

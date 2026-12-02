@@ -42,6 +42,8 @@ type DashboardHandler struct {
 	// library. Nil means the production importer; a test points it at an
 	// httptest server.
 	jailbreakImport *jailbreakImporter
+	// iconClient overrides the HTTP client used when probing provider icons in tests.
+	iconClient *http.Client
 	// jailbreakSync is the preset auto-sync worker: the standing subscription
 	// version of the GitHub import. Optional for the same reason Limiter and
 	// ModelHealth are — a handler built outside a boot has none, and the sync
@@ -167,6 +169,8 @@ func RegisterRoutes(r chi.Router, h *DashboardHandler) {
 		// token quota without touching the history the analytics reads.
 		r.Put("/provider-nodes/{id}/limits", h.HandleUpdateProviderNodeLimits)
 		r.Post("/provider-nodes/{id}/quota/reset", h.HandleResetProviderNodeQuota)
+		r.Get("/provider-nodes/{id}/icon", h.HandleGetProviderNodeIcon)
+		r.Post("/provider-nodes/{id}/icon/detect", h.HandleDetectProviderNodeIcon)
 
 		// Combos
 		r.Get("/combos", h.HandleGetCombos)

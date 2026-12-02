@@ -3,7 +3,13 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { __setProviderCatalogForTest } from '../../lib/providers'
 import { parseProviderRegistry } from '../../lib/providers.registry-test'
-import { getIconPath, getProviderStats, providerAuthTypes } from './types'
+import {
+  getDefaultIconPath,
+  getIconPath,
+  getProviderStats,
+  providerAuthTypes,
+  syncProviderNodeIcons,
+} from './types'
 import type { ProviderConnection } from '../../api/client'
 
 const registryItems = parseProviderRegistry(
@@ -116,5 +122,24 @@ describe('getIconPath', () => {
     expect(getIconPath('anthropic-compatible-x')).toBe('/providers/anthropic-m.png')
     expect(getIconPath('my-reverse-proxy')).toBe('/providers/oai-cc.png')
     expect(getIconPath(undefined)).toBe('/providers/oai-cc.png')
+  })
+
+  test('resolves synced custom/detected icons for compatible nodes and rejects unsafe URLs', () => {
+    syncProviderNodeIcons([
+      { id: 'openai-compatible-chat-weize', iconUrl: '/api/provider-nodes/openai-compatible-chat-weize/icon?v=1234abcd' },
+      { id: 'anthropic-compatible-or', iconUrl: '/providers/openrouter.png' },
+      { id: 'openai-compatible-chat-xss', iconUrl: 'javascript:alert(1)' },
+    ])
+
+    expect(getIconPath('openai-compatible-chat-weize')).toBe('/api/provider-nodes/openai-compatible-chat-weize/icon?v=1234abcd')
+    expect(getIconPath('anthropic-compatible-or')).toBe('/providers/openrouter.png')
+    expect(getIconPath('openai-compatible-chat-xss')).toBe('/providers/oai-cc.png')
+    expect(getDefaultIconPath('openai-compatible-chat-weize')).toBe('/providers/oai-cc.png')
+    expect(getDefaultIconPath('anthropic-compatible-or')).toBe('/providers/anthropic-m.png')
+    expect(getIconPath('openai-compatible-chat-x', 'chat', 'https://cdn.example.com/logo.svg')).toBe('https://cdn.example.com/logo.svg')
+    expect(getIconPath('openai-compatible-chat-x', 'chat', 'javascript:alert(1)')).toBe('/providers/oai-cc.png')
+
+    syncProviderNodeIcons([])
+    expect(getIconPath('openai-compatible-chat-weize')).toBe('/providers/oai-cc.png')
   })
 })

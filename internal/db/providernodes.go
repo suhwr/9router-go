@@ -23,13 +23,17 @@ func scanProviderNode(scan func(dest ...any) error, node *models.ProviderNode) e
 
 // ProviderNodeData holds parsed fields from the providerNodes.data JSON blob.
 type ProviderNodeData struct {
-	Prefix             string         `json:"prefix"`
-	APIType            string         `json:"apiType"`
-	BaseURL            string         `json:"baseUrl"`
-	CustomJSON         jsontext.Value `json:"customJson,omitempty"`
-	MediaEnabled       *bool          `json:"mediaEnabled,omitempty"`
-	IsMediaActiveField *bool          `json:"isMediaActive,omitempty"`
-	DisabledKinds      []string       `json:"disabledKinds,omitempty"`
+	Prefix                string         `json:"prefix"`
+	APIType               string         `json:"apiType"`
+	BaseURL               string         `json:"baseUrl"`
+	CustomJSON            jsontext.Value `json:"customJson,omitempty"`
+	IconURL               string         `json:"iconUrl,omitempty"`
+	DetectedIconURL       string         `json:"detectedIconUrl,omitempty"`
+	DetectedIconBaseURL   string         `json:"detectedIconBaseUrl,omitempty"`
+	DetectedIconCheckedAt string         `json:"detectedIconCheckedAt,omitempty"`
+	MediaEnabled          *bool          `json:"mediaEnabled,omitempty"`
+	IsMediaActiveField    *bool          `json:"isMediaActive,omitempty"`
+	DisabledKinds         []string       `json:"disabledKinds,omitempty"`
 }
 
 // IsMediaActive reports whether the provider node data permits media routing for the service kind.

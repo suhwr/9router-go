@@ -7,6 +7,7 @@ export interface NodeFormSeed {
   apiType: 'chat' | 'responses'
   baseUrl: string
   urlSuffix: string
+  customIconUrl: string
 }
 
 const DEFAULT_BASE_URL = {
@@ -38,5 +39,6 @@ export function nodeFormSeed(
       node.baseUrl ||
       (isAnthropic ? DEFAULT_BASE_URL.anthropic : DEFAULT_BASE_URL.openai),
     urlSuffix: node.urlSuffixGenerated ? '' : node.urlSuffix || '',
+    customIconUrl: node.customIconUrl || '',
   }
 }
