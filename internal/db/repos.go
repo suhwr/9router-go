@@ -30,12 +30,25 @@ type Repo struct {
 	// Every jailbreak write stores nil to invalidate it. Like activePoolIDs
 	// it lives on the Repo because the answer belongs to one database.
 	jbRules atomic.Value // *jailbreakRuleset
+	// nodeSpend caches the incremental spend base of a custom provider node's
+	// lifetime token quota (ProviderTokenUsage). Like activePoolIDs it lives on
+	// the Repo: the base is only true for the database it was summed from, so
+	// two Repos over different handles must not share one. Map plus mutex
+	// rather than atomic.Value because a read updates the entry it found
+	// (watermark and total) instead of replacing a whole snapshot.
+	nodeSpendMu sync.Mutex
+	nodeSpend   map[string]nodeSpendEntry
 	// jbBuild serialises snapshot rebuilds so concurrent first requests after
 	// a write build it once.
 	jbBuild sync.Mutex
 	// settingsCache holds the parsed settings row. It lives on the Repo for
 	// the same reason activePoolIDs does: the answer belongs to one database.
 	settingsCache atomic.Pointer[cachedSettings]
+	// rawSettingsCache holds the same row parsed as the raw map the
+	// request-path helpers read one key from. It is keyed on the row's raw
+	// string exactly like settingsCache: those helpers used to pay a full
+	// json.Unmarshal of the row per request.
+	rawSettingsCache atomic.Pointer[cachedRawSettings]
 	// vault is the optional credential vault. It is stored rather than held by
 	// value so a key rotation can swap the live vault without touching any
 	// reader that already captured a *Repo. A nil value means "no vault", which
@@ -83,6 +96,16 @@ var apiKeyUsageFlushInterval = 5 * time.Second
 type cachedSettings struct {
 	raw   string
 	value *SettingsData
+}
+
+// cachedRawSettings caches the settings row's raw-map parse, keyed on the row's
+// raw string. The three request-path helpers that read one key each (rate-limit
+// defaults, the guardrails kill-switch, a provider's header overrides) each
+// reached the row through SettingsRawForRequest, so every request paid one full
+// unmarshal of the row plus one shallow copy of the whole map per caller.
+type cachedRawSettings struct {
+	raw   string
+	value map[string]any
 }
 
 // nowUTC is the timestamp format every connection write stamps.

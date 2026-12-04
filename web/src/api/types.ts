@@ -118,6 +118,30 @@ export interface ModelCaps {
   free?: boolean
 }
 
+/** One model row on the Models page. */
+export interface ModelInventoryEntry {
+  id: string
+  name?: string
+  custom?: boolean
+  disabled: boolean
+}
+
+/**
+ * One provider group on the Models page. `provider` is the storage alias the
+ * disabledModels list is written under — the same key the provider detail page
+ * uses, so both surfaces edit one list.
+ */
+export interface ModelInventoryProvider {
+  provider: string
+  id: string
+  /** "combos" for the synthetic combo group; absent for a provider group. */
+  kind?: 'combos' | string
+  label?: string
+  connected: boolean
+  active: boolean
+  models: ModelInventoryEntry[]
+}
+
 /**
  * A model the gateway has confirmed is gone upstream.
  *
@@ -414,6 +438,12 @@ export interface Settings {
   ssoType?: string
   oidcIssuerUrl?: string
   oidcClientId?: string
+  /**
+   * OIDC client secret for confidential clients. The server strips it from
+   * GET /api/settings responses, so it is write-only here: the form never
+   * pre-fills it and only sends it when the operator typed a new value.
+   */
+  oidcClientSecret?: string
   oidcScopes?: string
   oidcLoginLabel?: string
   samlEntryPoint?: string
@@ -438,6 +468,13 @@ export interface Settings {
   outboundProxyUrl?: string
   outboundNoProxy?: string
   providerStrategies?: Record<string, ProviderStrategyConfig>
+  /**
+   * Codex plan order: rank eligible Codex connections by the operator's tier
+   * list before the manual `priority` order. Off by default; the stored
+   * priority rows are never rewritten (internal/handlers/chat/codex_plan_order.go).
+   */
+  codexPlanOrderEnabled?: boolean
+  codexPlanOrderTiers?: string[]
   /**
    * Sidebar layout: the entry ids the operator hid, and the arrangement they
    * moved the entries into. The canonical id list lives in web/src/lib/nav.ts;
@@ -501,6 +538,8 @@ export interface TunnelStatusResponse {
     publicUrl?: string
     running?: boolean
     state?: string
+    /** An enable is in flight; a second start would 409. */
+    reconnecting?: boolean
     mode?: string
     shortId?: string
     customDomain?: string
@@ -867,6 +906,8 @@ export interface ConnectionQuotaInfo {
 
 export interface ConnectionUsageResponse {
   plan?: string
+  /** Server's own flag: the provider cannot separate the seats behind this label. */
+  planAmbiguous?: boolean
   message?: string
   quotas?: Record<string, ConnectionQuotaInfo> | ConnectionQuotaInfo[]
   error?: string

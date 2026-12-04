@@ -76,7 +76,7 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	if _, refused := guardMediaInput(w, r.Header.Get("Content-Type"), body); refused {
 		return
 	}
-	modelInfo, err := h.ChatH.ResolveModel(model)
+	modelInfo, err := h.ChatH.ResolveModel(r.Context(), model)
 	if err != nil {
 		log.Warn("media", "resolve model failed", "endpoint", endpoint, "model", model, "error", err)
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
@@ -93,7 +93,7 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 		var lastErr string
 		lastStatus := http.StatusBadGateway
 		for _, entry := range candidates {
-			subInfo, err := h.ChatH.ResolveModel(entry)
+			subInfo, err := h.ChatH.ResolveModel(r.Context(), entry)
 			if err != nil {
 				continue
 			}

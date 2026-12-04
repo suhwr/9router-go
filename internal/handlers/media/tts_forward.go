@@ -47,7 +47,7 @@ func (h *MediaHandler) forwardTTSRequest(w http.ResponseWriter, r *http.Request,
 	if !h.ChatH.EnforceModelAccess(w, r, req.Model) {
 		return
 	}
-	modelInfo, err := h.ChatH.ResolveModel(req.Model)
+	modelInfo, err := h.ChatH.ResolveModel(r.Context(), req.Model)
 	if err != nil {
 		if strings.HasPrefix(req.Model, "gemini-") || strings.HasPrefix(req.Model, "gemini") {
 			modelInfo = &chat.ModelInfo{Provider: "gemini", Model: req.Model}

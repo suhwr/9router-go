@@ -505,6 +505,7 @@ func SetupDashboardRoutes(r chi.Router, repo *db.Repo, chatH *chat.ChatHandler) 
 	r.Post("/api/models/custom", dashH.HandleSaveCustomModel)
 	r.Delete("/api/models/custom/{key}", dashH.HandleDeleteCustomModel)
 	r.Get("/api/models/disabled", dashH.HandleGetDisabledModels)
+	r.Get("/api/models/inventory", dashH.HandleGetModelInventory)
 	// mediaH needs the chat handler every chat-lane probe is forwarded through,
 	// so it is built with chatH — not the nil-chat relay handler below, whose
 	// probes would panic instead of reaching the provider.
@@ -572,6 +573,13 @@ func SetupDashboardRoutes(r chi.Router, repo *db.Repo, chatH *chat.ChatHandler) 
 	r.Get("/api/tunnel/status", dashH.HandleTunnelStatus)
 	r.Post("/api/tunnel/enable", dashH.HandleTunnelEnable)
 	r.Post("/api/tunnel/disable", dashH.HandleTunnelDisable)
+	// The origin-repair action, registered here rather than left to
+	// dashboard.RegisterRoutes: that table is mounted by tests only, so a route
+	// declared in it alone answers a unit test and 404s the real server. The
+	// dashboard has called this route (web/src/api/endpoints/tunnel.ts) since
+	// the handler landed, so the button was answering "404 page not found" on
+	// every gateway while the unit tests stayed green.
+	r.Post("/api/tunnel/repair-origin", dashH.HandleTunnelRepairOrigin)
 	r.Get("/api/tunnel/tailscale-check", dashH.HandleTailscaleCheck)
 	r.Post("/api/tunnel/tailscale-enable", dashH.HandleTailscaleEnable)
 	r.Post("/api/tunnel/tailscale-disable", dashH.HandleTailscaleDisable)
@@ -614,6 +622,7 @@ func mountOAuthRoutes(r interface {
 	r.Post("/api/oauth/kiro/import", oauthH.HandleKiroImport)
 	r.Post("/api/oauth/kiro/import-cli-proxy", oauthH.HandleKiroImportCliProxy)
 	r.Get("/api/oauth/kiro/auto-import", oauthH.HandleKiroAutoImport)
+	r.Get("/api/oauth/commandcode/auto-import", oauthH.HandleCommandcodeAutoImport)
 	r.Post("/api/oauth/kiro/api-key", oauthH.HandleKiroAPIKey)
 	r.Post("/api/oauth/codex/bulk-import", oauthH.HandleOAuthCodexBulkImport)
 	r.Post("/api/oauth/grok-cli/bulk-import", oauthH.HandleOAuthGrokCliBulkImport)
@@ -993,12 +1002,19 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 		r.Get("/api/cli-tools/pi-settings", piH.HandleGet)
 		r.Post("/api/cli-tools/pi-settings", piH.HandlePost)
 		r.Delete("/api/cli-tools/pi-settings", piH.HandleDelete)
+		// Codex CLI per-profile model selection: one
+		// ~/.codex/<name>.config.toml per profile, used as `codex -p <name>`.
+		// It writes into the operator's home like the handlers above.
+		codexProfilesH := media.NewCodexProfilesHandler()
+		r.Get("/api/cli-tools/codex-profiles", codexProfilesH.HandleProfiles)
+		r.Post("/api/cli-tools/codex-profiles", codexProfilesH.HandleCreateProfile)
+		r.Delete("/api/cli-tools/codex-profiles", codexProfilesH.HandleDeleteProfile)
 		// The nine clientconfig adapters (claude, codex, opencode, droid,
 		// crush, kilo, cline, pi, omp) each answer the same three verbs.
 		// Upstream gives every client its own Next route; here one handler
 		// resolves the id out of the path, so the adapter table stays the only
 		// place a client is described.
-		cliH := media.NewCLIToolHandler(engineChatH)
+		cliH := media.NewCLIToolHandler(engineChatH, repo)
 		for _, id := range clientconfig.IDs() {
 			// pi has its own handler above (it merges over a previously saved
 			// block); skip it so the two cannot disagree about the same file.

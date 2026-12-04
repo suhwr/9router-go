@@ -1346,7 +1346,7 @@ func NormalizeGeminiContentsForModel(contents []GeminiContent, model string) []G
 	isGemini4 := isGemini4Model(model)
 	out := make([]GeminiContent, 0, len(contents)+2)
 	for _, c := range contents {
-		if c.Role == "" || len(c.Parts) == 0 {
+		if len(c.Parts) == 0 {
 			continue
 		}
 		var validParts []GeminiPart
@@ -1359,19 +1359,26 @@ func NormalizeGeminiContentsForModel(contents []GeminiContent, model string) []G
 		if len(validParts) == 0 {
 			continue
 		}
-		if len(out) > 0 && out[len(out)-1].Role == c.Role {
+		// A roleless item carrying parts is still content: Responses/multi-agent
+		// inputs arrive that way and Vertex rejects an empty role. Prior art:
+		// maximhq/bifrost fb3d1c192e35eb217b4b97c2dfd5f3a5d7e02517 (#10258).
+		role := c.Role
+		if strings.TrimSpace(role) == "" {
+			role = "user"
+		}
+		if len(out) > 0 && out[len(out)-1].Role == role {
 			merged := append(out[len(out)-1].Parts, validParts...)
-			if c.Role == "user" && isGemini4 {
+			if role == "user" && isGemini4 {
 				merged = moveFunctionResponsesLast(merged)
 			}
 			out[len(out)-1].Parts = merged
 		} else {
 			parts := validParts
-			if c.Role == "user" && isGemini4 {
+			if role == "user" && isGemini4 {
 				parts = moveFunctionResponsesLast(parts)
 			}
 			out = append(out, GeminiContent{
-				Role:  c.Role,
+				Role:  role,
 				Parts: parts,
 			})
 		}
@@ -1425,13 +1432,19 @@ func geminiTerminalUserParts(modelParts []GeminiPart) []GeminiPart {
 
 // geminiFinishToOpenAI maps a Gemini finishReason to the OpenAI finish_reason
 // shared by the non-stream and streaming paths, so the two can never drift.
-// Parity with toOpenAIFinish(reason, "gemini") in
-// open-sse/translator/concerns/finishReason.js.
+// The original mapping (MAX_TOKENS -> "length"; SAFETY, RECITATION, BLOCKLIST,
+// PROHIBITED_CONTENT -> "content_filter") is parity with toOpenAIFinish(reason,
+// "gemini") in open-sse/translator/concerns/finishReason.js. The additional
+// reasons (LANGUAGE, SPII, IMAGE_SAFETY, IMAGE_PROHIBITED_CONTENT,
+// IMAGE_RECITATION -> "content_filter") are a secondary extension ported from
+// maximhq/bifrost geminiFinishReasonToBifrost
+// (31c359d59527b2ea6ab20a32972251ba2ef482db); they are not decolua parity.
 func geminiFinishToOpenAI(reason string) string {
 	switch strings.ToUpper(reason) {
 	case "MAX_TOKENS":
 		return "length"
-	case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT":
+	case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT",
+		"LANGUAGE", "SPII", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION":
 		return "content_filter"
 	default:
 		return "stop"
