@@ -1,6 +1,28 @@
 <script lang="ts">
-  import { Layers, Search, X } from 'lucide-svelte'
-  import { api, type Combo, type ProviderConnection, type ProviderNode, type SmartRule } from '../../api/client'
+  import {
+    ArrowLeft,
+    Layers,
+    LayoutGrid,
+    List,
+    Pencil,
+    Search,
+    X
+  } from 'lucide-svelte'
+  import { api, type Combo, type ComboGroup, type ProviderConnection, type ProviderNode, type SmartRule } from '../../api/client'
+  import {
+    ALL_COMBOS_GROUP_SLUG,
+    UNGROUPED_GROUP_SLUG,
+    assignCombosToGroup,
+    buildComboGroupBuckets,
+    moveComboInBucket,
+    moveGroup,
+    moveGroupToIndex,
+    removeCombosFromGroups,
+    renameComboInGroups,
+    type ComboGroupBucket,
+  } from './groups'
+  import ComboGroupModal from './ComboGroupModal.svelte'
+  import ComboGroupsOverview from './ComboGroupsOverview.svelte'
   import {
     clearJudgeModel,
     comboStrategyOptions,
@@ -36,6 +58,9 @@
     providerNodes?: ProviderNode[]
     onRefresh: () => void
     isCreatingOpen?: boolean
+    selectedGroupSlug?: string | null
+    onSelectGroup?: (slug: string) => void
+    onBackToGroups?: () => void
   }
 
   let {
@@ -44,6 +69,9 @@
     providerNodes = [],
     onRefresh,
     isCreatingOpen = $bindable(false),
+    selectedGroupSlug = null,
+    onSelectGroup,
+    onBackToGroups,
   }: Props = $props()
 
   // Upstream parity (combos page.js fetchData): webSearch/webFetch combos
@@ -64,6 +92,20 @@
   let llmCombos = $derived(combos.filter(isLlmCombo))
 
   let comboStrategies = $state<Record<string, ComboStrategyInfo>>({})
+  let comboGroups = $state<ComboGroup[]>([])
+  let comboUngroupedOrder = $state<string[]>([])
+  let viewMode = $state<'compact' | 'detailed'>(
+    typeof window !== 'undefined' && window.localStorage.getItem('9router_combos_view_mode') === 'detailed'
+      ? 'detailed'
+      : 'compact'
+  )
+  let groupModalOpen = $state(false)
+  let editingGroup = $state<ComboGroup | null>(null)
+  let isSavingGroup = $state(false)
+  let confirmDeleteGroup = $state<ComboGroup | null>(null)
+  let bulkGroupTarget = $state('')
+  let draggedComboName = $state<string | null>(null)
+  let dragOverComboName = $state<string | null>(null)
   let capacityAdapter = $state<CapacityAdapterState>({
     vision: { enabled: true, roundRobin: false, models: ['ag/gemini-3.8-flash-high'] },
     audioInput: { enabled: true, roundRobin: false, models: [] },
@@ -166,15 +208,51 @@
       }
     }
   }
+  let partition = $derived(buildComboGroupBuckets(llmCombos, comboGroups, comboUngroupedOrder))
+  let moveGroups = $derived([
+    ...comboGroups.map((g) => ({ slug: g.slug, name: g.name })),
+    { slug: UNGROUPED_GROUP_SLUG, name: 'Ungrouped' },
+  ])
+  let activeBucket = $derived.by((): ComboGroupBucket | null => {
+    if (!selectedGroupSlug) return null
+    if (selectedGroupSlug === UNGROUPED_GROUP_SLUG) return partition.ungrouped
+    if (selectedGroupSlug === ALL_COMBOS_GROUP_SLUG) return partition.all
+    return partition.customGroups.find((g) => g.slug === selectedGroupSlug) || null
+  })
+  let activeCombos = $derived(selectedGroupSlug ? (activeBucket?.combos || []) : llmCombos)
   let filteredCombos = $derived(
     normalizedQuery
-      ? llmCombos.filter(
+      ? activeCombos.filter(
           (c) =>
             (c.name || '').toLowerCase().includes(normalizedQuery) ||
             getComboModels(c).some((m) => m.toLowerCase().includes(normalizedQuery))
         )
-      : llmCombos
+      : activeCombos
   )
+
+  let lastSlugSeen = $state<string | null>(null)
+  $effect(() => {
+    const slug = selectedGroupSlug ?? null
+    if (slug !== lastSlugSeen) {
+      lastSlugSeen = slug
+      selectedIds = new Set()
+      bulkGroupTarget = ''
+      searchQuery = ''
+      draggedComboName = null
+      dragOverComboName = null
+    }
+  })
+
+  function setViewMode(mode: 'compact' | 'detailed') {
+    viewMode = mode
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem('9router_combos_view_mode', mode)
+      } catch {
+        /* ignore storage failures */
+      }
+    }
+  }
 
   function toggleSelect(combo: Combo) {
     const next = new Set(selectedIds)
@@ -204,6 +282,12 @@
       if (s?.comboStrategies && typeof s.comboStrategies === 'object') {
         comboStrategies = s.comboStrategies as Record<string, ComboStrategyInfo>
       }
+      if (Array.isArray(s?.comboGroups)) {
+        comboGroups = s.comboGroups
+      }
+      if (Array.isArray(s?.comboUngroupedOrder)) {
+        comboUngroupedOrder = s.comboUngroupedOrder
+      }
       if (typeof s?.comboStrategy === 'string') {
         globalComboStrategy = s.comboStrategy
       }
@@ -213,6 +297,165 @@
     } catch (e) {
       console.error('Failed to load settings:', e)
     }
+  }
+
+  async function saveGroupState(nextGroups: ComboGroup[], nextUngroupedOrder: string[], refresh = false) {
+    const prevGroups = comboGroups
+    const prevUngrouped = comboUngroupedOrder
+    comboGroups = nextGroups
+    comboUngroupedOrder = nextUngroupedOrder
+    try {
+      await api.patchSettings({
+        comboGroups: nextGroups,
+        comboUngroupedOrder: nextUngroupedOrder,
+      })
+      if (refresh) onRefresh()
+    } catch (e) {
+      comboGroups = prevGroups
+      comboUngroupedOrder = prevUngrouped
+      console.error('Failed to save combo groups:', e)
+    }
+  }
+
+  function openCreateGroupModal() {
+    editingGroup = null
+    groupModalOpen = true
+  }
+
+  function openEditGroupModal(group: ComboGroup) {
+    editingGroup = group
+    groupModalOpen = true
+  }
+
+  async function handleSaveGroup(data: { slug: string; name: string; description: string }) {
+    isSavingGroup = true
+    try {
+      const prevSlug = editingGroup?.slug
+      const nextGroups = editingGroup
+        ? comboGroups.map((g) =>
+            g.slug === prevSlug
+              ? {
+                  ...g,
+                  slug: data.slug,
+                  name: data.name,
+                  description: data.description || undefined,
+                }
+              : g
+          )
+        : [
+            ...comboGroups,
+            {
+              slug: data.slug,
+              name: data.name,
+              description: data.description || undefined,
+              comboNames: [],
+            },
+          ]
+      await saveGroupState(nextGroups, comboUngroupedOrder, true)
+      groupModalOpen = false
+      if (editingGroup && selectedGroupSlug === prevSlug && prevSlug !== data.slug) {
+        onSelectGroup?.(data.slug)
+      }
+      editingGroup = null
+    } finally {
+      isSavingGroup = false
+    }
+  }
+
+  async function handleDeleteGroupConfirm() {
+    if (!confirmDeleteGroup) return
+    const target = confirmDeleteGroup
+    confirmDeleteGroup = null
+    const nextGroups = comboGroups.filter((g) => g.slug !== target.slug)
+    const nextUngrouped = [...comboUngroupedOrder, ...(target.comboNames || [])]
+    await saveGroupState(nextGroups, nextUngrouped, true)
+    if (selectedGroupSlug === target.slug) {
+      onBackToGroups?.()
+    }
+  }
+
+  function handleMoveGroup(slug: string, delta: -1 | 1) {
+    const nextGroups = moveGroup(comboGroups, slug, delta)
+    if (nextGroups === comboGroups) return
+    void saveGroupState(nextGroups, comboUngroupedOrder)
+  }
+
+  function handleDropGroup(fromSlug: string, toSlug: string) {
+    const nextGroups = moveGroupToIndex(comboGroups, fromSlug, toSlug)
+    if (nextGroups === comboGroups) return
+    void saveGroupState(nextGroups, comboUngroupedOrder)
+  }
+
+  function handleMoveCombo(combo: Combo, delta: -1 | 1) {
+    if (!selectedGroupSlug) return
+    const next = moveComboInBucket(
+      comboGroups,
+      comboUngroupedOrder,
+      llmCombos,
+      selectedGroupSlug,
+      combo.name,
+      { delta }
+    )
+    void saveGroupState(next.comboGroups, next.comboUngroupedOrder)
+  }
+
+  function handleComboDragStart(e: DragEvent, combo: Combo) {
+    draggedComboName = combo.name
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move'
+      e.dataTransfer.setData('text/plain', combo.name)
+    }
+  }
+
+  function handleComboDragOver(e: DragEvent, combo: Combo) {
+    if (!draggedComboName || draggedComboName === combo.name) return
+    e.preventDefault()
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+    dragOverComboName = combo.name
+  }
+
+  function handleComboDrop(e: DragEvent, targetCombo: Combo) {
+    e.preventDefault()
+    const fromName = draggedComboName || e.dataTransfer?.getData('text/plain') || ''
+    draggedComboName = null
+    dragOverComboName = null
+    if (!selectedGroupSlug || !fromName || fromName === targetCombo.name) return
+    const next = moveComboInBucket(
+      comboGroups,
+      comboUngroupedOrder,
+      llmCombos,
+      selectedGroupSlug,
+      fromName,
+      { targetName: targetCombo.name }
+    )
+    void saveGroupState(next.comboGroups, next.comboUngroupedOrder)
+  }
+
+  function handleComboDragEnd() {
+    draggedComboName = null
+    dragOverComboName = null
+  }
+
+  function handleMoveSingleComboToGroup(combo: Combo, targetSlug: string) {
+    const next = assignCombosToGroup(comboGroups, comboUngroupedOrder, [combo.name], targetSlug)
+    void saveGroupState(next.comboGroups, next.comboUngroupedOrder)
+  }
+
+  async function handleApplyBulkGroup() {
+    if (!bulkGroupTarget || selectedCombos.length === 0) return
+    const names = selectedCombos.map((c) => c.name)
+    const next = assignCombosToGroup(comboGroups, comboUngroupedOrder, names, bulkGroupTarget)
+    bulkGroupTarget = ''
+    clearSelection()
+    await saveGroupState(next.comboGroups, next.comboUngroupedOrder)
+  }
+
+  function comboGroupLabel(combo: Combo): string {
+    return partition.comboGroupByName.get(combo.name)?.name || 'Ungrouped'
+  }
+
+  function currentComboGroupSlug(combo: Combo): string {
+    return partition.comboGroupByName.get(combo.name)?.slug || UNGROUPED_GROUP_SLUG
   }
 
   $effect(() => { loadSettings() })
@@ -438,11 +681,13 @@ async function handleSetContextWindow(combo: Combo, contextWindow: number) {
     matchRules: SmartRule[],
     timeoutMs: number,
     graceMs: number | undefined,
-    customPrompt: string
+    customPrompt: string,
+    groupSlug: string
   ) {
     isSavingCombo = true
     comboSaveError = ''
     try {
+      const previousName = editingCombo?.name
       if (editingCombo) {
         await api.updateCombo(editingCombo.id, { name, models, matchRules, customPrompt })
       } else {
@@ -460,6 +705,21 @@ async function handleSetContextWindow(combo: Combo, contextWindow: number) {
         )
         await api.patchSettings({ comboStrategies: updated })
         comboStrategies = updated
+      }
+      let nextGroups = comboGroups
+      let nextUngrouped = comboUngroupedOrder
+      if (previousName && previousName !== name) {
+        const renamed = renameComboInGroups(nextGroups, nextUngrouped, previousName, name)
+        nextGroups = renamed.comboGroups
+        nextUngrouped = renamed.comboUngroupedOrder
+      }
+      const prevGroupSlug = previousName
+        ? partition.comboGroupByName.get(previousName)?.slug || UNGROUPED_GROUP_SLUG
+        : UNGROUPED_GROUP_SLUG
+      const desiredGroupSlug = groupSlug || UNGROUPED_GROUP_SLUG
+      if (desiredGroupSlug !== prevGroupSlug || (previousName && previousName !== name)) {
+        const assigned = assignCombosToGroup(nextGroups, nextUngrouped, [name], desiredGroupSlug)
+        await saveGroupState(assigned.comboGroups, assigned.comboUngroupedOrder)
       }
       closeModal()
       onRefresh()
@@ -557,6 +817,7 @@ async function handleSetContextWindow(combo: Combo, contextWindow: number) {
   async function handleDeleteCombos() {
     if (!confirmState) return
     const ids = confirmState.ids
+    const deletedNames = llmCombos.filter((c) => ids.includes(c.id)).map((c) => c.name)
     let deleted = 0
     for (const id of ids) {
       try {
@@ -564,6 +825,12 @@ async function handleSetContextWindow(combo: Combo, contextWindow: number) {
         deleted++
       } catch (e) {
         console.error(`Failed to delete combo ${id}:`, e)
+      }
+    }
+    if (deletedNames.length > 0) {
+      const cleaned = removeCombosFromGroups(comboGroups, comboUngroupedOrder, deletedNames)
+      if (cleaned.comboGroups !== comboGroups || cleaned.comboUngroupedOrder !== comboUngroupedOrder) {
+        await saveGroupState(cleaned.comboGroups, cleaned.comboUngroupedOrder)
       }
     }
     confirmState = null
@@ -618,135 +885,325 @@ async function handleSetContextWindow(combo: Combo, contextWindow: number) {
 
 <div class="flex min-w-0 flex-col gap-4 px-1 sm:px-0">
   <CombosHeader onCreateClick={openCreateModal} />
-  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-    <div class="relative w-full sm:max-w-xs">
-      <Search class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" />
-      <input
-        type="text"
-        bind:value={searchQuery}
-        placeholder="Search combos…"
-        aria-label="Search combos"
-        class="w-full h-8.5 rounded-lg border border-border bg-surface-2 pl-8.5 pr-8 text-xs text-text-main transition-colors placeholder:text-text-muted focus:border-brand-500 focus:outline-none"
-      />
-      {#if searchQuery}
-        <button
-          type="button"
-          onclick={() => (searchQuery = '')}
-          aria-label="Clear search"
-          class="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-text-muted hover:text-text-main transition-colors cursor-pointer"
-        >
-          <X class="h-3.5 w-3.5" />
-        </button>
-      {/if}
-    </div>
-    <div class="flex items-center gap-2 self-end sm:self-auto shrink-0">
-      <Button onclick={handleReconcile} variant="ghost" size="sm" loading={isReconciling}>
-        Reconcile rules
-      </Button>
-      {#if reconcileNote}
-        <span class="text-[11px] text-text-muted">{reconcileNote}</span>
-      {/if}
-    </div>
-  </div>
 
-  <!-- Upstream selection bar: the count is on the checkbox, and the bulk
-       actions only exist while something is selected, so the destructive
-       Delete is never sitting next to Create. -->
-  {#if llmCombos.length > 0}
-    <div
-      class="flex min-w-0 flex-col gap-2 rounded-lg border border-black/5 bg-black/[0.015] px-3 py-2 dark:border-white/5 dark:bg-white/[0.02] sm:flex-row sm:items-center sm:justify-between"
-    >
-      <label class="flex cursor-pointer items-center gap-2 text-xs text-text-muted hover:text-primary select-none">
-        <input
-          type="checkbox"
-          checked={allSelected}
-          onchange={toggleSelectAll}
-          class="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-primary"
-        />
-        <span>
-          {selectedCombos.length > 0 ? `${selectedCombos.length} selected` : `Select all (${filteredCombos.length})`}
-        </span>
-      </label>
+  {#if !selectedGroupSlug}
+    <!-- Overview Mode (/dashboard/combos): Group Cards + Global Cross-Group Search -->
+    <ComboGroupsOverview
+      customGroups={partition.customGroups}
+      ungroupedBucket={partition.ungrouped}
+      allBucket={partition.all}
+      {comboStrategies}
+      {globalComboStrategy}
+      {searchQuery}
+      {isReconciling}
+      {reconcileNote}
+      onSearchChange={(q) => (searchQuery = q)}
+      onSelectGroup={(slug) => onSelectGroup?.(slug)}
+      onCreateGroup={openCreateGroupModal}
+      onEditGroup={openEditGroupModal}
+      onDeleteGroup={(grp) => (confirmDeleteGroup = grp)}
+      onMoveGroup={handleMoveGroup}
+      onDropGroup={handleDropGroup}
+      onCreateCombo={openCreateModal}
+      onReconcile={handleReconcile}
+    />
 
-      {#if selectedCombos.length > 0 || normalizedQuery}
-        <div class="flex min-w-0 flex-wrap items-center gap-2">
-          {#if normalizedQuery}
-            <span class="text-xs text-text-muted">
-              {filteredCombos.length} of {llmCombos.length} shown
-            </span>
-          {/if}
-          {#if selectedCombos.length > 0}
-            <div class="w-full min-w-[160px] sm:w-[200px]">
-              <select
-                bind:value={bulkStrategy}
-                class="w-full bg-surface-2 border border-border rounded-lg px-2.5 py-1.5 text-xs text-text-main focus:outline-none focus:ring-brand-500 focus:border-brand-500 cursor-pointer"
-              >
-                <option value="" disabled>Set strategy…</option>
-                {#each comboStrategyOptions(globalComboStrategy) as strategy (strategy.value)}
-                  <option value={strategy.value}>{strategy.label}</option>
-                {/each}
-              </select>
-            </div>
-            <Button
-              size="sm"
-              variant="outline"
-              onclick={handleApplyBulkStrategy}
-              disabled={!bulkStrategy}
-              class="whitespace-nowrap"
-            >
-              Apply Strategy
-            </Button>
-            <Button
-              icon="delete"
-              size="sm"
-              variant="danger"
-              onclick={handleDeleteSelected}
-              class="whitespace-nowrap"
-            >
-              Delete ({selectedCombos.length})
-            </Button>
-            <Button size="sm" variant="ghost" onclick={clearSelection} class="whitespace-nowrap">
-              Clear
-            </Button>
-          {/if}
+    {#if normalizedQuery}
+      {#if filteredCombos.length === 0}
+        <Card>
+          <div class="text-center py-10">
+            <p class="text-text-main font-medium mb-1">No combos match “{searchQuery.trim()}”</p>
+            <p class="text-sm text-text-muted mb-4">
+              Try a shorter query, or clear the search to see all groups.
+            </p>
+            <Button variant="secondary" onclick={() => (searchQuery = '')}>Clear search</Button>
+          </div>
+        </Card>
+      {:else}
+        <div class="flex flex-col gap-2">
+          <div class="flex items-center justify-between text-xs text-text-muted px-1">
+            <span>{filteredCombos.length} match{filteredCombos.length === 1 ? '' : 'es'} across all groups</span>
+          </div>
+          {#each filteredCombos as combo (combo.id)}
+            <ComboCard
+              {combo}
+              strategyInfo={comboStrategies[combo.name]}
+              globalStrategy={globalComboStrategy}
+              {copiedId}
+              compact={true}
+              groupBadge={comboGroupLabel(combo)}
+              {moveGroups}
+              currentGroupSlug={currentComboGroupSlug(combo)}
+              onMoveToGroup={handleMoveSingleComboToGroup}
+              onSetStrategy={handleSetStrategy}
+              onSetResponseTimeout={handleSetResponseTimeout}
+              onToggleStoredOrder={handleToggleStoredOrder}
+              onToggleWebTools={handleToggleWebTools}
+              onSetBudgetCalls={handleSetBudgetCalls}
+              onSetBudgetWindow={handleSetBudgetWindow}
+              onSetContextWindowMode={handleSetContextWindowMode}
+              onSetContextWindow={handleSetContextWindow}
+              onOpenJudgePicker={(c) => { editingCombo = c; openModelPicker('judge') }}
+              onClearJudge={clearJudge}
+              onOpenRouterPicker={(c) => { editingCombo = c; openModelPicker('router') }}
+              onOpenPolicyModal={(c) => (policyCombo = c)}
+              onCopy={copyName}
+              onEdit={openEditModal}
+              onDelete={(c) => (confirmState = { name: c.name, ids: [c.id] })}
+              onTest={handleTestCombo}
+              isTesting={!!testingCombos[combo.id]}
+              testData={comboTestResults[combo.id]}
+              isSelected={selectedIds.has(combo.id)}
+              onToggleSelect={toggleSelect}
+              {providerNodes}
+            />
+          {/each}
         </div>
       {/if}
-    </div>
-  {/if}
-
-  <!-- Combos List -->
-  {#if llmCombos.length === 0}
+    {/if}
+  {:else if !activeBucket}
+    <!-- Unknown group slug fallback -->
     <Card>
-      <div class="text-center py-12">
-        <div class="inline-flex items-center justify-center w-16 h-16 rounded-full bg-brand-500/10 text-brand-500 mb-4">
-          <Layers class="w-8 h-8" />
+      <div class="flex flex-col items-center text-center py-10 gap-3">
+        <Layers class="w-10 h-10 text-text-muted opacity-50" />
+        <div>
+          <p class="text-sm font-semibold text-text-main">Group “{selectedGroupSlug}” not found</p>
+          <p class="text-xs text-text-muted mt-1">This combo group may have been renamed or deleted.</p>
         </div>
-        <p class="text-text-main font-medium mb-1">No combos yet</p>
-        <p class="text-sm text-text-muted mb-4">Create model combos with fallback support</p>
-        <Button icon="add" onclick={openCreateModal} class="w-full sm:w-auto">
-          Create Combo
+        <Button variant="outline" size="sm" onclick={() => onBackToGroups?.()}>
+          <ArrowLeft class="w-3.5 h-3.5 mr-1.5" />
+          Back to All Groups
         </Button>
       </div>
     </Card>
   {:else}
-    {#if filteredCombos.length === 0}
+    <!-- Group Detail Mode (/dashboard/combos/:slug) -->
+    <div class="flex flex-col gap-3 rounded-xl border border-border/70 bg-surface p-3 sm:p-4">
+      <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <div class="flex items-start sm:items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onclick={() => onBackToGroups?.()}
+            class="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-medium text-text-main hover:bg-surface-3 transition-colors cursor-pointer"
+          >
+            <ArrowLeft class="w-3.5 h-3.5" />
+            <span>Groups</span>
+          </button>
+          <div class="min-w-0">
+            <div class="flex items-center gap-2 flex-wrap">
+              <h2 class="truncate text-sm sm:text-base font-semibold text-text-main">{activeBucket.name}</h2>
+              <span class="rounded-full bg-brand-500/10 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-brand-600 dark:text-brand-400">
+                {activeBucket.combos.length}
+              </span>
+              {#if !activeBucket.isSystem}
+                <button
+                  type="button"
+                  onclick={() => {
+                    const grp = comboGroups.find((g) => g.slug === activeBucket?.slug)
+                    if (grp) openEditGroupModal(grp)
+                  }}
+                  class="inline-flex h-7 w-7 items-center justify-center rounded-md text-text-muted hover:text-text-main hover:bg-surface-2 cursor-pointer"
+                  title="Edit group details"
+                  aria-label="Edit group details"
+                >
+                  <Pencil class="w-3.5 h-3.5" />
+                </button>
+              {/if}
+            </div>
+            {#if activeBucket.description}
+              <p class="text-xs text-text-muted truncate mt-0.5">{activeBucket.description}</p>
+            {/if}
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0">
+          <!-- Compact / Detailed mode toggle -->
+          <div class="inline-flex rounded-lg border border-border bg-surface-2 p-0.5" role="group" aria-label="View density">
+            <button
+              type="button"
+              onclick={() => setViewMode('compact')}
+              class="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer {viewMode === 'compact' ? 'bg-surface text-brand-500 shadow-2xs' : 'text-text-muted hover:text-text-main'}"
+            >
+              <List class="w-3.5 h-3.5" />
+              <span>Compact</span>
+            </button>
+            <button
+              type="button"
+              onclick={() => setViewMode('detailed')}
+              class="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer {viewMode === 'detailed' ? 'bg-surface text-brand-500 shadow-2xs' : 'text-text-muted hover:text-text-main'}"
+            >
+              <LayoutGrid class="w-3.5 h-3.5" />
+              <span>Detailed</span>
+            </button>
+          </div>
+
+          <Button icon="add" size="sm" onclick={openCreateModal}>
+            Create Combo
+          </Button>
+        </div>
+      </div>
+
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div class="relative w-full sm:max-w-xs">
+          <Search class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" />
+          <input
+            type="text"
+            bind:value={searchQuery}
+            placeholder="Filter in {activeBucket.name}…"
+            aria-label="Filter combos in group"
+            class="h-9 w-full rounded-lg border border-border bg-surface-2 pl-8.5 pr-8 text-xs text-text-main transition-colors placeholder:text-text-muted focus:border-brand-500 focus:outline-none"
+          />
+          {#if searchQuery}
+            <button
+              type="button"
+              onclick={() => (searchQuery = '')}
+              aria-label="Clear search"
+              class="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-text-muted hover:text-text-main transition-colors cursor-pointer"
+            >
+              <X class="h-3.5 w-3.5" />
+            </button>
+          {/if}
+        </div>
+        {#if activeBucket.canReorderCombos && !normalizedQuery && activeBucket.combos.length > 1}
+          <span class="text-[11px] text-text-muted">Use ↑ / ↓ or drag cards to reorder</span>
+        {/if}
+      </div>
+    </div>
+
+    {#if activeCombos.length > 0}
+      <div
+        class="flex min-w-0 flex-col gap-2 rounded-lg border border-black/5 bg-black/[0.015] px-3 py-2 dark:border-white/5 dark:bg-white/[0.02] sm:flex-row sm:items-center sm:justify-between"
+      >
+        <label class="flex cursor-pointer items-center gap-2 text-xs text-text-muted hover:text-primary select-none">
+          <input
+            type="checkbox"
+            checked={allSelected}
+            onchange={toggleSelectAll}
+            class="h-3.5 w-3.5 rounded border-gray-300 text-primary focus:ring-primary"
+          />
+          <span>
+            {selectedCombos.length > 0 ? `${selectedCombos.length} selected` : `Select all (${filteredCombos.length})`}
+          </span>
+        </label>
+
+        {#if selectedCombos.length > 0 || normalizedQuery}
+          <div class="flex min-w-0 flex-wrap items-center gap-2">
+            {#if normalizedQuery}
+              <span class="text-xs text-text-muted">
+                {filteredCombos.length} of {activeCombos.length} shown
+              </span>
+            {/if}
+            {#if selectedCombos.length > 0}
+              <div class="w-full min-w-[140px] sm:w-[175px]">
+                <select
+                  bind:value={bulkStrategy}
+                  class="w-full h-9 sm:h-8 bg-surface-2 border border-border rounded-lg px-2.5 text-xs text-text-main focus:outline-none focus:ring-brand-500 focus:border-brand-500 cursor-pointer"
+                >
+                  <option value="" disabled>Set strategy…</option>
+                  {#each comboStrategyOptions(globalComboStrategy) as strategy (strategy.value)}
+                    <option value={strategy.value}>{strategy.label}</option>
+                  {/each}
+                </select>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onclick={handleApplyBulkStrategy}
+                disabled={!bulkStrategy}
+                class="whitespace-nowrap"
+              >
+                Apply Strategy
+              </Button>
+
+              {#if moveGroups.length > 0}
+                <div class="w-full min-w-[140px] sm:w-[170px]">
+                  <select
+                    bind:value={bulkGroupTarget}
+                    class="w-full h-9 sm:h-8 bg-surface-2 border border-border rounded-lg px-2.5 text-xs text-text-main focus:outline-none focus:ring-brand-500 focus:border-brand-500 cursor-pointer"
+                  >
+                    <option value="" disabled>Move to group…</option>
+                    {#each moveGroups as grp (grp.slug)}
+                      <option value={grp.slug}>{grp.name}</option>
+                    {/each}
+                  </select>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onclick={handleApplyBulkGroup}
+                  disabled={!bulkGroupTarget}
+                  class="whitespace-nowrap"
+                >
+                  Move
+                </Button>
+              {/if}
+
+              <Button
+                icon="delete"
+                size="sm"
+                variant="danger"
+                onclick={handleDeleteSelected}
+                class="whitespace-nowrap"
+              >
+                Delete ({selectedCombos.length})
+              </Button>
+              <Button size="sm" variant="ghost" onclick={clearSelection} class="whitespace-nowrap">
+                Clear
+              </Button>
+            {/if}
+          </div>
+        {/if}
+      </div>
+    {/if}
+
+    {#if activeCombos.length === 0}
+      <Card>
+        <div class="text-center py-10">
+          <div class="inline-flex items-center justify-center w-14 h-14 rounded-full bg-brand-500/10 text-brand-500 mb-3">
+            <Layers class="w-7 h-7" />
+          </div>
+          <p class="text-text-main font-medium mb-1">No combos in {activeBucket.name}</p>
+          <p class="text-xs text-text-muted mb-4">Create a combo here or move existing combos into this group.</p>
+          <Button icon="add" onclick={openCreateModal} class="w-full sm:w-auto">
+            Create Combo
+          </Button>
+        </div>
+      </Card>
+    {:else if filteredCombos.length === 0}
       <Card>
         <div class="text-center py-10">
           <p class="text-text-main font-medium mb-1">No combos match “{searchQuery.trim()}”</p>
           <p class="text-sm text-text-muted mb-4">
-            Try a shorter query, or clear the search to see all {llmCombos.length} combos.
+            Try a shorter query, or clear the filter to see all {activeCombos.length} combos in this group.
           </p>
           <Button variant="secondary" onclick={() => (searchQuery = '')}>Clear search</Button>
         </div>
       </Card>
     {:else}
-      <div class="flex flex-col gap-2.5">
-        {#each filteredCombos as combo (combo.id)}
+      <div class="flex flex-col gap-2" role="list">
+        {#each filteredCombos as combo, idx (combo.id)}
+          {@const canReorderHere = activeBucket.canReorderCombos && !normalizedQuery && filteredCombos.length > 1}
           <ComboCard
             {combo}
             strategyInfo={comboStrategies[combo.name]}
             globalStrategy={globalComboStrategy}
             {copiedId}
+            compact={viewMode === 'compact'}
+            groupBadge={activeBucket.slug === ALL_COMBOS_GROUP_SLUG ? comboGroupLabel(combo) : ''}
+            {moveGroups}
+            currentGroupSlug={currentComboGroupSlug(combo)}
+            onMoveToGroup={handleMoveSingleComboToGroup}
+            canReorder={canReorderHere}
+            isFirst={idx === 0}
+            isLast={idx === filteredCombos.length - 1}
+            onMoveUp={(c) => handleMoveCombo(c, -1)}
+            onMoveDown={(c) => handleMoveCombo(c, 1)}
+            isDragging={draggedComboName === combo.name}
+            isDragOver={dragOverComboName === combo.name}
+            onDragStartCombo={handleComboDragStart}
+            onDragOverCombo={handleComboDragOver}
+            onDropCombo={handleComboDrop}
+            onDragEndCombo={handleComboDragEnd}
             onSetStrategy={handleSetStrategy}
             onSetResponseTimeout={handleSetResponseTimeout}
             onToggleStoredOrder={handleToggleStoredOrder}
@@ -775,11 +1232,13 @@ async function handleSetContextWindow(combo: Combo, contextWindow: number) {
   {/if}
 
   <!-- Vision / Audio Adapter Section -->
-  <CapacityAdapterSection
-    {capacityAdapter}
-    onSaveAdapter={saveCapacityAdapter}
-    onOpenModelPicker={openModelPicker}
-  />
+  {#if !selectedGroupSlug}
+    <CapacityAdapterSection
+      {capacityAdapter}
+      onSaveAdapter={saveCapacityAdapter}
+      onOpenModelPicker={openModelPicker}
+    />
+  {/if}
 </div>
 
 <!-- Create / Edit Combo Modal (key forces remount = upstream remount reset) -->
@@ -796,8 +1255,42 @@ async function handleSetContextWindow(combo: Combo, contextWindow: number) {
     onSave={handleSaveCombo}
     onOpenModelPicker={() => openModelPicker('combo')}
     onUpdateModels={(newModels) => (modalModels = newModels)}
+    groups={moveGroups}
+    initialGroupSlug={
+      editingCombo
+        ? currentComboGroupSlug(editingCombo)
+        : selectedGroupSlug && selectedGroupSlug !== ALL_COMBOS_GROUP_SLUG
+          ? selectedGroupSlug
+          : UNGROUPED_GROUP_SLUG
+    }
   />
 {/key}
+
+<!-- Create / Edit Group Modal -->
+<ComboGroupModal
+  isOpen={groupModalOpen}
+  {editingGroup}
+  existingSlugs={comboGroups.map((g) => g.slug)}
+  isSaving={isSavingGroup}
+  onClose={() => {
+    groupModalOpen = false
+    editingGroup = null
+  }}
+  onSave={handleSaveGroup}
+/>
+
+<!-- Confirm Delete Group Modal (moves combos safely back to Ungrouped) -->
+<ConfirmModal
+  isOpen={!!confirmDeleteGroup}
+  title="Delete Group"
+  message={
+    confirmDeleteGroup
+      ? `Delete group "${confirmDeleteGroup.name}"? Its combos will be moved back to Ungrouped (not deleted).`
+      : 'Delete this group?'
+  }
+  onClose={() => (confirmDeleteGroup = null)}
+  onConfirm={handleDeleteGroupConfirm}
+/>
 
 <!-- Model Picker Modal -->
 <ModelPickerModal

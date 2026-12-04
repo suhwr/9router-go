@@ -25,6 +25,9 @@
     onCopy: (name: string, id: string) => void
     onEdit: (combo: Combo) => void
     onDelete: (combo: Combo) => void
+    moveGroups?: { slug: string; name: string }[]
+    currentGroupSlug?: string
+    onMoveToGroup?: (combo: Combo, targetSlug: string) => void
   }
 
   let {
@@ -36,6 +39,9 @@
     onCopy,
     onEdit,
     onDelete,
+    moveGroups = [],
+    currentGroupSlug,
+    onMoveToGroup,
   }: Props = $props()
 
   let open = $state(false)
@@ -161,6 +167,27 @@
         <span class="material-symbols-outlined text-[18px] text-text-muted" aria-hidden="true">edit</span>
         <span>Edit</span>
       </button>
+
+      {#if onMoveToGroup && moveGroups.length > 0}
+        <div class="my-1 border-t border-border-subtle"></div>
+        <div class="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+          Move to group
+        </div>
+        {#each moveGroups as grp (grp.slug)}
+          <button
+            type="button"
+            role="menuitem"
+            disabled={grp.slug === currentGroupSlug}
+            onclick={() => run(() => onMoveToGroup(combo, grp.slug))}
+            class="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs text-text-main transition-colors hover:bg-surface-2 disabled:opacity-45 disabled:cursor-default cursor-pointer"
+          >
+            <span class="truncate">{grp.name}</span>
+            {#if grp.slug === currentGroupSlug}
+              <span class="material-symbols-outlined text-[14px] text-brand-500" aria-hidden="true">check</span>
+            {/if}
+          </button>
+        {/each}
+      {/if}
 
       <div class="my-1 border-t border-border-subtle"></div>
 

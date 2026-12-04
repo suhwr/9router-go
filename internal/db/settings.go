@@ -309,6 +309,19 @@ type SettingsData struct {
 	// first. Entries outside codexplan.KnownTiers are dropped on write, so the
 	// stored list can only hold tiers the resolver knows how to rank.
 	CodexPlanOrderTiers []string `json:"codexPlanOrderTiers,omitempty"`
+
+	// ComboGroups organizes combos into operator-defined groups and preserves
+	// both group order and per-group combo order on /dashboard/combos.
+	ComboGroups         []ComboGroup `json:"comboGroups,omitempty"`
+	ComboUngroupedOrder []string     `json:"comboUngroupedOrder,omitempty"`
+}
+
+// ComboGroup defines one custom dashboard group of combos and their display order.
+type ComboGroup struct {
+	Slug        string   `json:"slug"`
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	ComboNames  []string `json:"comboNames,omitempty"`
 }
 
 // ProviderThinking is one provider's operator reasoning override, mirroring
@@ -426,7 +439,25 @@ func cloneSettings(s *SettingsData) *SettingsData {
 	out.ProviderThinking = cloneProviderThinking(s.ProviderThinking)
 	out.PerModelRateLimit = clonePerModelRateLimit(s.PerModelRateLimit)
 	out.CodexPlanOrderTiers = slices.Clone(s.CodexPlanOrderTiers)
+	out.ComboGroups = cloneComboGroups(s.ComboGroups)
+	out.ComboUngroupedOrder = slices.Clone(s.ComboUngroupedOrder)
 	return &out
+}
+
+func cloneComboGroups(groups []ComboGroup) []ComboGroup {
+	if groups == nil {
+		return nil
+	}
+	out := make([]ComboGroup, len(groups))
+	for i, g := range groups {
+		out[i] = ComboGroup{
+			Slug:        g.Slug,
+			Name:        g.Name,
+			Description: g.Description,
+			ComboNames:  slices.Clone(g.ComboNames),
+		}
+	}
+	return out
 }
 
 // clonePerModelRateLimit deep-copies the per-model cap block. Every other map

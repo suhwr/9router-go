@@ -50,10 +50,13 @@
       matchRules: SmartRule[],
       timeoutMs: number,
       graceMs: number | undefined,
-      customPrompt: string
+      customPrompt: string,
+      groupSlug: string
     ) => Promise<void> | void
     onOpenModelPicker: () => void
     onUpdateModels: (models: string[]) => void
+    groups?: { slug: string; name: string }[]
+    initialGroupSlug?: string
   }
 
   let {
@@ -68,9 +71,12 @@
     onSave,
     onOpenModelPicker,
     onUpdateModels,
+    groups = [],
+    initialGroupSlug = 'ungrouped',
   }: Props = $props()
 
   let modalName = $state(editingCombo?.name || '')
+  let modalGroupSlug = $state(initialGroupSlug || 'ungrouped')
   let modalNameError = $state('')
   // Seeded once per open: the modal is remounted by the {#key} in CombosView.
   let timeoutInput = $state<string | number | null>(String(timeoutMsToSeconds(responseTimeoutMs) || ''))
@@ -341,7 +347,7 @@
   function handleSave() {
     if (!validateModalName(modalName)) return
     if (timeoutMs === null || graceMs === null) return
-    onSave(modalName.trim(), models, rules, timeoutMs, graceMs, customPrompt.trim())
+    onSave(modalName.trim(), models, rules, timeoutMs, graceMs, customPrompt.trim(), modalGroupSlug)
   }
 
   function moveModel(idx: number, delta: number) {
@@ -394,6 +400,23 @@
         Only letters, numbers, -, _ and . allowed. Client requests to this name route through the model chain.
       </p>
     </div>
+
+    {#if groups.length > 0}
+      <div class="flex flex-col gap-1">
+        <label for="combo-modal-group" class="text-xs font-medium text-text-main">
+          Group
+        </label>
+        <select
+          id="combo-modal-group"
+          bind:value={modalGroupSlug}
+          class="h-10 sm:h-9 w-full rounded-lg border border-border bg-surface-2 px-3 text-xs font-medium text-text-main focus:border-brand-500 focus:outline-none cursor-pointer"
+        >
+          {#each groups as grp (grp.slug)}
+            <option value={grp.slug}>{grp.name}</option>
+          {/each}
+        </select>
+      </div>
+    {/if}
 
     <!-- Segmented Tab Navigation -->
     <div class="flex items-center gap-1 p-1 bg-surface-2 rounded-xl border border-border-subtle shrink-0">

@@ -38,6 +38,7 @@ func parseSettings(rawData string) (*SettingsData, bool) {
 	applyTotalRequestTimeout(s, raw)
 	applyPerModelRateLimit(s, raw)
 	applyCodexPlanOrder(s, raw)
+	applyComboGroups(s, raw)
 	return s, true
 }
 

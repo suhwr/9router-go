@@ -50,6 +50,13 @@ export interface ProviderConnection {
   }
 }
 
+export interface ComboGroup {
+  slug: string
+  name: string
+  description?: string
+  comboNames: string[]
+}
+
 export interface Combo {
   id: string
   name: string
@@ -475,6 +482,12 @@ export interface Settings {
    */
   codexPlanOrderEnabled?: boolean
   codexPlanOrderTiers?: string[]
+  /**
+   * Custom dashboard combo groups and ungrouped ordering.
+   * Stored in settings so /v1/* routing and combo names remain untouched.
+   */
+  comboGroups?: ComboGroup[]
+  comboUngroupedOrder?: string[]
   /**
    * Sidebar layout: the entry ids the operator hid, and the arrangement they
    * moved the entries into. The canonical id list lives in web/src/lib/nav.ts;

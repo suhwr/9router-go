@@ -143,6 +143,7 @@ func (h *DashboardHandler) HandleUpdateSettings(w http.ResponseWriter, r *http.R
 	// normalized here: an unknown label would otherwise sit in the stored
 	// list forever, ranking nothing and never being cleaned up.
 	applyCodexPlanOrderUpdate(updates)
+	applyComboGroupsUpdate(updates)
 
 	// Auto-ping schedules are merged against the stored value rather than
 	// written through: a client that sends only `connections` would otherwise

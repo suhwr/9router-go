@@ -278,6 +278,33 @@ export function providerPath(providerId: string): string {
   return `/dashboard/providers/${encodeURIComponent(providerId)}`
 }
 
+export function parseComboGroupSlug(pathname: string): string | null {
+  if (!pathname) return null
+  const clean = pathname.trim().split('?')[0].split('#')[0]
+  const normalized = clean.replace(/\/+$/, '')
+  const match = normalized.match(/^(?:\/dashboard)?\/combos\/([^/]+)$/)
+  if (match) {
+    const raw = match[1]
+    try {
+      const decoded = decodeURIComponent(raw)
+      const lower = decoded.toLowerCase()
+      if (lower !== 'new' && lower !== 'combos') {
+        return decoded
+      }
+    } catch {
+      const lower = raw.toLowerCase()
+      if (lower !== 'new' && lower !== 'combos') {
+        return raw
+      }
+    }
+  }
+  return null
+}
+
+export function comboGroupPath(slug: string): string {
+  return `/dashboard/combos/${encodeURIComponent(slug)}`
+}
+
 export interface MediaProviderRoute {
   kind: string
   providerId: string

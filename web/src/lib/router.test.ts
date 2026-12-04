@@ -9,6 +9,8 @@ import {
   USAGE_SECTIONS,
   USAGE_SECTION_BY_TAB,
   USAGE_SECTION_BY_VALUE,
+  comboGroupPath,
+  parseComboGroupSlug,
 } from './router'
 
 describe('router', () => {
@@ -130,5 +132,23 @@ describe('usage sections', () => {
     expect(pathToTab('/analytics/compression')).toBe(
       pathToTab('/dashboard/usage/compression')
     )
+  })
+})
+
+describe('combo group routes', () => {
+  it('resolves /dashboard/combos/:slug and /combos/:slug to the combos tab', () => {
+    expect(pathToTab('/dashboard/combos/coding')).toBe('combos')
+    expect(pathToTab('/combos/production')).toBe('combos')
+    expect(parseComboGroupSlug('/dashboard/combos/coding')).toBe('coding')
+    expect(parseComboGroupSlug('/combos/free-tier/')).toBe('free-tier')
+    expect(parseComboGroupSlug('/dashboard/combos/ungrouped')).toBe('ungrouped')
+    expect(parseComboGroupSlug('/dashboard/combos/all')).toBe('all')
+    expect(parseComboGroupSlug('/dashboard/combos')).toBeNull()
+    expect(parseComboGroupSlug('/dashboard/combos/new')).toBeNull()
+  })
+
+  it('builds /dashboard/combos/:slug URLs safely', () => {
+    expect(comboGroupPath('coding')).toBe('/dashboard/combos/coding')
+    expect(comboGroupPath('free tier')).toBe('/dashboard/combos/free%20tier')
   })
 })

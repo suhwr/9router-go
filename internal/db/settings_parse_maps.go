@@ -6,6 +6,47 @@ import (
 	"9router/proxy/internal/thinking"
 )
 
+func applyComboGroups(s *SettingsData, raw map[string]any) {
+	if rawList, ok := raw["comboGroups"].([]any); ok {
+		groups := make([]ComboGroup, 0, len(rawList))
+		for _, item := range rawList {
+			vm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			slug := handlerutil.GetString(vm, "slug")
+			name := handlerutil.GetString(vm, "name")
+			if slug == "" || name == "" {
+				continue
+			}
+			entry := ComboGroup{
+				Slug:        slug,
+				Name:        name,
+				Description: handlerutil.GetString(vm, "description"),
+			}
+			if namesRaw, ok := vm["comboNames"].([]any); ok && len(namesRaw) > 0 {
+				entry.ComboNames = make([]string, 0, len(namesRaw))
+				for _, nr := range namesRaw {
+					if str, ok := nr.(string); ok && str != "" {
+						entry.ComboNames = append(entry.ComboNames, str)
+					}
+				}
+			}
+			groups = append(groups, entry)
+		}
+		s.ComboGroups = groups
+	}
+	if orderRaw, ok := raw["comboUngroupedOrder"].([]any); ok {
+		order := make([]string, 0, len(orderRaw))
+		for _, item := range orderRaw {
+			if str, ok := item.(string); ok && str != "" {
+				order = append(order, str)
+			}
+		}
+		s.ComboUngroupedOrder = order
+	}
+}
+
 func applyComboStrategies(s *SettingsData, raw map[string]any) {
 	csMap, ok := raw["comboStrategies"].(map[string]any)
 	if !ok {

@@ -14,6 +14,8 @@
     pageDescription,
     selectedProvider = null,
     onBackToProviders,
+    selectedComboGroup = null,
+    onBackToCombos,
     onMenuClick,
     onLogout,
     onOpenSearch,
@@ -25,6 +27,8 @@
     pageDescription?: string
     selectedProvider?: { id: string; name: string; icon: string } | null
     onBackToProviders?: () => void
+    selectedComboGroup?: { slug: string; name: string } | null
+    onBackToCombos?: () => void
     onMenuClick?: () => void
     onLogout?: () => void
     onOpenSearch?: () => void
@@ -275,6 +279,23 @@
               {selectedProvider.name}
             </h1>
           </div>
+        </div>
+      </div>
+    {:else if activeTab === 'combos' && selectedComboGroup}
+      <div class="flex items-center gap-2 min-w-0">
+        <button
+          type="button"
+          onclick={onBackToCombos}
+          class="hidden sm:block text-text-muted hover:text-primary transition-colors cursor-pointer text-sm font-normal"
+        >
+          Combos
+        </button>
+        <span class="hidden sm:inline material-symbols-outlined text-text-muted text-base">chevron_right</span>
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="material-symbols-outlined text-primary text-lg sm:text-xl flex-shrink-0">layers</span>
+          <h1 class="text-base lg:text-2xl font-semibold text-text-main tracking-tight truncate">
+            {selectedComboGroup.name}
+          </h1>
         </div>
       </div>
     {:else}
