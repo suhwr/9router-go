@@ -361,6 +361,13 @@ func prepareWebMediaForwardRequest(
 			}
 			targetURL = braveURL
 			finalBody = nil
+		} else if method == http.MethodGet && provider == "specstream" {
+			specstreamURL, err := specstreamSearchParams(targetURL, origBody)
+			if err != nil {
+				return targetURL, method, finalBody, extraHeaders, err
+			}
+			targetURL = specstreamURL
+			finalBody = nil
 		} else if method == http.MethodGet && qText != "" {
 			if u, err := url.Parse(targetURL); err == nil {
 				q := u.Query()
