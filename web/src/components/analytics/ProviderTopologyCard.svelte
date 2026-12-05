@@ -424,19 +424,14 @@
 </script>
 
 <div
-  class="flex min-w-0 flex-col bg-[#06080e] border border-[#161d2d] rounded-2xl shadow-lg overflow-hidden animate-fade-in h-[460px]"
+  class="flex min-w-0 flex-col bg-[#06080e] border border-[#161d2d] rounded-xl overflow-hidden h-[360px]"
   style="contain: layout style paint;"
 >
   <!-- Card Header with status, staged cardiac BPM & controls -->
-  <div class="px-4 py-3 border-b border-[#161d2d] bg-[#0a0e18] flex flex-wrap items-center justify-between gap-2 shrink-0">
-    <div class="flex items-center gap-2.5 min-w-0">
-      <div class="p-1.5 rounded-lg bg-sky-500/10 text-sky-400 flex items-center justify-center">
-        <span class="material-symbols-outlined text-[17px]">hub</span>
-      </div>
-      <div class="min-w-0">
-        <h2 class="text-xs font-bold text-slate-100 tracking-wider uppercase font-mono">Routing Topology</h2>
-        <p class="text-[11px] text-slate-400 truncate">Gateway network & real-time routing</p>
-      </div>
+  <div class="px-3.5 py-2 border-b border-[#161d2d] bg-[#0a0e18] flex flex-wrap items-center justify-between gap-2 shrink-0">
+    <div class="flex items-center gap-2 min-w-0">
+      <span class="material-symbols-outlined text-[16px] text-sky-400 shrink-0">hub</span>
+      <h2 class="text-xs font-bold text-slate-100 tracking-wider uppercase font-mono truncate">Routing Topology</h2>
     </div>
 
     <!-- Right Header Actions & Status -->

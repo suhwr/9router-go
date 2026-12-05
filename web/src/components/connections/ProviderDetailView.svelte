@@ -440,17 +440,34 @@
   // grid keeps its own membership rule (visible = not disabled) unless the
   // operator asked to see the unusable ones, and still iterates ModelItem
   // because its template reads isCustom and the static caps.
-  let gridModels = $derived<ModelItem[]>(
-    filteredRows
-      .map((r) => allAvailableModels.find((m) => m.id === r.id))
-      .filter(
-        (m): m is ModelItem =>
-          !!m &&
-          (modelListFilter.status.disabled ||
-            modelListFilter.status.unavailable ||
-            !disabledModelIds.includes(m.id))
-      )
-  )
+  let gridModels = $derived.by((): ModelItem[] => {
+    const byId = new Map<string, ModelItem>()
+    for (const m of allAvailableModels) {
+      if (!byId.has(m.id)) byId.set(m.id, m)
+    }
+    const disabledSet = new Set(disabledModelIds)
+    const showDisabled = modelListFilter.status.disabled || modelListFilter.status.unavailable
+    const out: ModelItem[] = []
+    for (const r of filteredRows) {
+      const m = byId.get(r.id)
+      if (!m) continue
+      if (!showDisabled && disabledSet.has(m.id)) continue
+      out.push(m)
+    }
+    return out
+  })
+
+  // Progressive rendering cap keeps providers with 200-500+ models snappy on
+  // low-end devices while allowing full expansion on demand.
+  const MODEL_GRID_PAGE_SIZE = 48
+  let modelGridLimit = $state(MODEL_GRID_PAGE_SIZE)
+  $effect(() => {
+    void providerId
+    void modelListFilter
+    modelGridLimit = MODEL_GRID_PAGE_SIZE
+  })
+  let visibleCompatibleRows = $derived(filteredRows.slice(0, modelGridLimit))
+  let visibleGridModels = $derived(gridModels.slice(0, modelGridLimit))
   let currentSelection = $derived(selectionState(selectedModelIds, filteredRows))
   // Which capabilities the current rows actually carry, so the chips can
   // hide the ones that would empty the list. Computed from toolbarRows —
@@ -5140,7 +5157,7 @@
         </p>
       {:else}
         <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
-          {#each filteredRows as row (row.id)}
+          {#each visibleCompatibleRows as row (row.id)}
             {@const level = resolveThinkingSuffix(row.id)}
             {@const fullModelId = `${displayAlias()}/${row.id}${level ? `(${level})` : ''}`}
             {@const customRow = providerCustomModels.find((c) => c.id === row.id)}
@@ -5149,7 +5166,7 @@
             {@const tError = compatibleTestErrors[row.id]}
             {@const isTestingRow = compatibleTesting[row.id]}
             <div
-              class="group flex flex-col justify-between rounded-xl border border-border/70 bg-surface/80 p-2.5 hover:border-border hover:bg-surface-2/40 transition-colors shadow-2xs {tStatus === 'ok' ? 'border-green-500/30' : tStatus === 'blocked' ? 'border-amber-500/30' : tStatus === 'error' ? 'border-red-500/30' : ''}"
+              class="cv-card group flex flex-col justify-between rounded-xl border border-border/70 bg-surface/80 p-2.5 hover:border-border hover:bg-surface-2/40 transition-colors shadow-2xs {tStatus === 'ok' ? 'border-green-500/30' : tStatus === 'blocked' ? 'border-amber-500/30' : tStatus === 'error' ? 'border-red-500/30' : ''}"
             >
               <div class="flex items-start justify-between gap-2 min-w-0">
                 <div class="flex items-start gap-1.5 min-w-0 flex-1">
@@ -5274,6 +5291,24 @@
             </div>
           {/each}
         </div>
+        {#if filteredRows.length > modelGridLimit}
+          <div class="mt-3 flex items-center justify-center gap-2">
+            <button
+              type="button"
+              onclick={() => (modelGridLimit += MODEL_GRID_PAGE_SIZE)}
+              class="rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-xs font-medium text-text-main hover:bg-surface-3 transition-colors cursor-pointer"
+            >
+              Show more ({filteredRows.length - modelGridLimit} remaining)
+            </button>
+            <button
+              type="button"
+              onclick={() => (modelGridLimit = filteredRows.length)}
+              class="rounded-lg px-2.5 py-1.5 text-xs text-text-muted hover:text-text-main transition-colors cursor-pointer"
+            >
+              Show all
+            </button>
+          </div>
+        {/if}
       {/if}
     {:else}
       {#if gridModels.length === 0}
@@ -5282,7 +5317,7 @@
         </p>
       {:else}
         <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
-          {#each gridModels as model (model.id)}
+          {#each visibleGridModels as model (model.id)}
             {@const level = resolveThinkingSuffix(model.id)}
             {@const fullModelId = `${displayAlias()}/${model.id}${level ? `(${level})` : ''}`}
             {@const baseCaps = modelCaps[model.id] ?? model.caps ?? null}
@@ -5290,7 +5325,7 @@
             {@const isTestingThis = testStatus === 'testing'}
             {@const isSessionActive = checkIsActiveSession(model.id)}
             <div
-              class="group flex flex-col justify-between rounded-xl border border-border/70 bg-surface/80 p-2.5 hover:border-border hover:bg-surface-2/40 transition-colors shadow-2xs {testStatus === 'ok' ? 'border-green-500/30' : testStatus === 'blocked' ? 'border-amber-500/30' : testStatus === 'error' ? 'border-red-500/30' : ''}"
+              class="cv-card group flex flex-col justify-between rounded-xl border border-border/70 bg-surface/80 p-2.5 hover:border-border hover:bg-surface-2/40 transition-colors shadow-2xs {testStatus === 'ok' ? 'border-green-500/30' : testStatus === 'blocked' ? 'border-amber-500/30' : testStatus === 'error' ? 'border-red-500/30' : ''}"
             >
               <div class="flex items-start justify-between gap-2 min-w-0">
                 <div class="flex items-start gap-1.5 min-w-0 flex-1">
@@ -5423,6 +5458,24 @@
             </div>
           {/each}
         </div>
+        {#if gridModels.length > modelGridLimit}
+          <div class="mt-3 flex items-center justify-center gap-2">
+            <button
+              type="button"
+              onclick={() => (modelGridLimit += MODEL_GRID_PAGE_SIZE)}
+              class="rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-xs font-medium text-text-main hover:bg-surface-3 transition-colors cursor-pointer"
+            >
+              Show more ({gridModels.length - modelGridLimit} remaining)
+            </button>
+            <button
+              type="button"
+              onclick={() => (modelGridLimit = gridModels.length)}
+              class="rounded-lg px-2.5 py-1.5 text-xs text-text-muted hover:text-text-main transition-colors cursor-pointer"
+            >
+              Show all
+            </button>
+          </div>
+        {/if}
       {/if}
     {/if}
 
@@ -5499,7 +5552,7 @@
 {#if showRiskNoticeModal}
   <div class="fixed inset-0 z-50 flex items-center justify-center p-4">
     <div
-      class="absolute inset-0 bg-black/50 backdrop-blur-[2px] fade-in"
+      class="absolute inset-0 bg-black/50 fade-in"
       onclick={() => (showRiskNoticeModal = false)}
       role="presentation"
     ></div>
@@ -5541,7 +5594,7 @@
 {#if showOAuthModal}
   <div class="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
-        class="absolute inset-0 bg-black/50 backdrop-blur-[2px] fade-in"
+        class="absolute inset-0 bg-black/50 fade-in"
         onclick={closeOAuthModal}
         role="presentation"
       ></div>
@@ -5883,7 +5936,7 @@
 {#if showApplyProxyModal}
   <div class="fixed inset-0 z-50 flex items-center justify-center p-4">
     <div
-      class="absolute inset-0 bg-black/50 backdrop-blur-[2px] fade-in"
+      class="absolute inset-0 bg-black/50 fade-in"
       onclick={cancelApplyProxy}
       role="presentation"
     ></div>

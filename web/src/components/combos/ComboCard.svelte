@@ -206,19 +206,16 @@
   let currentStrategy = $derived(
     strategyInfo.fallbackStrategy ? resolveComboStrategy(strategyInfo.fallbackStrategy) : INHERIT_STRATEGY
   )
+  let effStrategy = $derived(effectiveComboStrategy(strategyInfo.fallbackStrategy, globalStrategy))
   let timeoutSeconds = $derived(timeoutMsToSeconds(strategyInfo.firstTokenTimeoutMs))
   let judgeModel = $derived(strategyInfo.judgeModel || '')
-  let isFusion = $derived(effectiveComboStrategy(strategyInfo.fallbackStrategy, globalStrategy) === 'fusion')
-  let isSmart = $derived(effectiveComboStrategy(strategyInfo.fallbackStrategy, globalStrategy) === 'smart')
-  let isCascade = $derived(effectiveComboStrategy(strategyInfo.fallbackStrategy, globalStrategy) === 'cascade')
+  let isFusion = $derived(effStrategy === 'fusion')
+  let isSmart = $derived(effStrategy === 'smart')
+  let isCascade = $derived(effStrategy === 'cascade')
   // Tokenmaxxing and expiry-first rank by quota, so the stored order is not a
   // fallback chain for them either — the backend exempts both.
-  let isTokenmaxxing = $derived(
-    effectiveComboStrategy(strategyInfo.fallbackStrategy, globalStrategy) === 'tokenmaxxing'
-  )
-  let isExpiryFirst = $derived(
-    effectiveComboStrategy(strategyInfo.fallbackStrategy, globalStrategy) === 'expiry-first'
-  )
+  let isTokenmaxxing = $derived(effStrategy === 'tokenmaxxing')
+  let isExpiryFirst = $derived(effStrategy === 'expiry-first')
   let routerModel = $derived(strategyInfo.routerModel || '')
   let policyLabel = $derived(smartPolicyLabel(strategyInfo))
   let strategyOptions = $derived(comboStrategyOptions(globalStrategy))
@@ -237,7 +234,7 @@
 </script>
 
 <div
-  class="rounded-xl border bg-surface transition-all duration-150 {isDragging ? 'opacity-45 border-brand-500' : isDragOver ? 'border-2 border-brand-500 bg-brand-500/5' : 'border-border hover:border-border-subtle/80'} {compact && !detailExpanded ? 'p-2.5 sm:px-3 sm:py-2.5' : 'p-3 sm:p-4'}"
+  class="cv-auto rounded-xl border bg-surface transition-colors {isDragging ? 'opacity-45 border-brand-500' : isDragOver ? 'border-2 border-brand-500 bg-brand-500/5' : 'border-border hover:border-border-subtle/80'} {compact && !detailExpanded ? 'px-2.5 py-2' : 'p-3'}"
   draggable={canReorder}
   ondragstart={(e) => canReorder && onDragStartCombo?.(e, combo)}
   ondragover={(e) => canReorder && onDragOverCombo?.(e, combo)}
@@ -245,29 +242,29 @@
   ondragend={() => canReorder && onDragEndCombo?.()}
   role="listitem"
 >
-  <div class="flex flex-col {compact && !detailExpanded ? 'gap-2' : 'gap-3'} min-w-0">
-    <!-- Header row: Select checkbox, Reorder, Icon, Title, Badges, and Top Actions -->
-    <div class="flex items-center justify-between gap-2 min-w-0">
+  <div class="flex flex-col {compact && !detailExpanded ? 'gap-1.5' : 'gap-2.5'} min-w-0">
+    <!-- Header row: Select checkbox, Reorder, Icon, Title, Badges, Strategy (compact), and Actions -->
+    <div class="flex flex-wrap md:flex-nowrap items-center justify-between gap-2 min-w-0">
       <div class="flex items-center gap-2 min-w-0 flex-1">
         <input
           type="checkbox"
           checked={isSelected}
           onchange={handleToggleSelect}
-          class="size-4.5 rounded cursor-pointer accent-brand-500 shrink-0"
+          class="size-4 rounded cursor-pointer accent-brand-500 shrink-0"
           title="Select for bulk actions"
         />
         {#if canReorder}
           <span class="hidden sm:inline-flex text-text-muted cursor-grab active:cursor-grabbing shrink-0" title="Drag to reorder">
-            <GripVertical class="w-4 h-4" />
+            <GripVertical class="w-3.5 h-3.5" />
           </span>
         {/if}
         {#if !compact || detailExpanded}
-          <div class="hidden sm:flex size-8 rounded-lg bg-brand-500/10 text-brand-500 items-center justify-center shrink-0">
-            <Layers class="w-4 h-4" />
+          <div class="hidden sm:flex size-7 rounded-lg bg-brand-500/10 text-brand-500 items-center justify-center shrink-0">
+            <Layers class="w-3.5 h-3.5" />
           </div>
         {/if}
-        <div class="flex items-center gap-1.5 min-w-0">
-          <code class="font-mono text-sm {compact ? '' : 'sm:text-base'} font-semibold text-text-main truncate">{combo.name}</code>
+        <div class="flex items-center gap-1 min-w-0">
+          <code class="font-mono text-xs sm:text-sm font-semibold text-text-main truncate">{combo.name}</code>
           <button
             type="button"
             onclick={() => onCopy(combo.name, combo.id)}
@@ -283,13 +280,13 @@
         </div>
 
         {#if compact && !detailExpanded}
-          <span class="shrink-0 rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-text-muted tabular-nums border border-border/60">
-            {modelsList.length}<span class="hidden sm:inline"> model{modelsList.length === 1 ? '' : 's'}</span><span class="sm:hidden">m</span>
+          <span class="shrink-0 rounded-full bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-text-muted tabular-nums border border-border/60">
+            {modelsList.length}<span class="hidden sm:inline">m</span>
           </span>
         {/if}
 
-        <!-- Badges on desktop -->
-        <div class="hidden sm:flex items-center gap-1.5 shrink-0">
+        <!-- Badges -->
+        <div class="hidden sm:flex items-center gap-1 shrink-0">
           {#if groupBadge}
             <span class="inline-flex items-center rounded-full bg-surface-2 px-2 py-0.5 text-[10px] font-medium text-text-muted border border-border">
               {groupBadge}
@@ -313,38 +310,36 @@
         </div>
       </div>
 
-      <!-- Right Header: Reorder, Strategy (compact desktop), Expand, Test & Menu -->
-      <div class="flex items-center gap-1.5 shrink-0">
+      <!-- Right Header: Single responsive Strategy select (compact), Reorder, Expand, Test & Menu -->
+      <div class="flex items-center gap-1 shrink-0 w-full md:w-auto justify-end">
         {#if testData?.summary}
-          <span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium {testData.summary.dead > 0 ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/30' : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30'}">
+          <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium {testData.summary.dead > 0 ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/30' : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30'}">
             {testData.summary.alive}/{testData.summary.total}
           </span>
         {/if}
 
         {#if compact && !detailExpanded}
-          <div class="hidden md:block w-[168px] shrink-0">
-            <select
-              value={currentStrategy}
-              onchange={(e) => onSetStrategy(combo, e.currentTarget.value)}
-              aria-label="Strategy for {combo.name}"
-              class="w-full h-8 bg-surface-2 border border-border rounded-lg px-2 text-xs font-medium text-text-main focus:outline-none focus:border-brand-500 cursor-pointer"
-            >
-              {#each strategyOptions as strategy (strategy.value)}
-                <option value={strategy.value}>{strategy.label}</option>
-              {/each}
-            </select>
-          </div>
+          <select
+            value={currentStrategy}
+            onchange={(e) => onSetStrategy(combo, e.currentTarget.value)}
+            aria-label="Strategy for {combo.name}"
+            class="h-7 flex-1 md:flex-none md:w-[162px] min-w-0 bg-surface-2 border border-border rounded-lg px-2 text-xs font-medium text-text-main focus:outline-none focus:border-brand-500 cursor-pointer"
+          >
+            {#each strategyOptions as strategy (strategy.value)}
+              <option value={strategy.value}>{strategy.label}</option>
+            {/each}
+          </select>
         {/if}
 
         {#if canReorder}
-          <div class="flex items-center gap-1 shrink-0">
+          <div class="flex items-center gap-0.5 shrink-0">
             <button
               type="button"
               disabled={isFirst}
               onclick={() => onMoveUp?.(combo)}
               aria-label="Move {combo.name} up"
               title="Move up"
-              class="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-md border border-border/70 bg-surface-2 text-text-muted hover:text-text-main hover:bg-surface-3 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+              class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border/70 bg-surface-2 text-text-muted hover:text-text-main hover:bg-surface-3 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
             >
               <ArrowUp class="w-3.5 h-3.5" />
             </button>
@@ -354,7 +349,7 @@
               onclick={() => onMoveDown?.(combo)}
               aria-label="Move {combo.name} down"
               title="Move down"
-              class="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-md border border-border/70 bg-surface-2 text-text-muted hover:text-text-main hover:bg-surface-3 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+              class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border/70 bg-surface-2 text-text-muted hover:text-text-main hover:bg-surface-3 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
             >
               <ArrowDown class="w-3.5 h-3.5" />
             </button>
@@ -366,7 +361,7 @@
             type="button"
             onclick={() => onTest(combo)}
             disabled={isTesting}
-            class="hidden sm:inline-flex items-center gap-1 h-8 px-2 rounded-lg border border-border/70 hover:bg-surface-2 text-xs text-text-muted hover:text-text-main transition-colors cursor-pointer disabled:opacity-50"
+            class="hidden sm:inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-border/70 hover:bg-surface-2 text-xs text-text-muted hover:text-text-main transition-colors cursor-pointer disabled:opacity-50"
             title="Test all models in this combo"
           >
             {#if isTesting}
@@ -385,12 +380,12 @@
             aria-expanded={detailExpanded}
             aria-label={detailExpanded ? `Collapse ${combo.name}` : `Expand ${combo.name}`}
             title={detailExpanded ? 'Collapse details' : 'Expand models & tuning'}
-            class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border/70 bg-surface-2 text-text-muted hover:text-text-main hover:bg-surface-3 transition-colors cursor-pointer"
+            class="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-border/70 bg-surface-2 text-text-muted hover:text-text-main hover:bg-surface-3 transition-colors cursor-pointer shrink-0"
           >
             {#if detailExpanded}
-              <ChevronUp class="w-4 h-4" />
+              <ChevronUp class="w-3.5 h-3.5" />
             {:else}
-              <ChevronDown class="w-4 h-4" />
+              <ChevronDown class="w-3.5 h-3.5" />
             {/if}
           </button>
         {/if}
@@ -410,41 +405,6 @@
         />
       </div>
     </div>
-
-    <!-- Compact mobile strategy + badges row -->
-    {#if compact && !detailExpanded}
-      <div class="flex md:hidden items-center justify-between gap-2 flex-wrap">
-        <div class="flex items-center gap-1.5 flex-wrap min-w-0">
-          {#if groupBadge}
-            <span class="inline-flex items-center rounded-full bg-surface-2 px-2 py-0.5 text-[10px] font-medium text-text-muted border border-border">
-              {groupBadge}
-            </span>
-          {/if}
-          {#if isAutoGeneratedCombo}
-            <span class="inline-flex items-center gap-1 rounded-full bg-surface-3 px-2 py-0.5 text-[10px] font-medium text-text-muted border border-border">
-              <Wand2 class="w-2.5 h-2.5" />
-              Auto
-            </span>
-          {/if}
-          {#if ruleCount > 0}
-            <span class="inline-flex items-center gap-1 rounded-full bg-brand-500/10 px-2 py-0.5 text-[10px] font-medium text-brand-500 border border-brand-500/30">
-              <Wand2 class="w-2.5 h-2.5" />
-              {ruleCount} rule{ruleCount === 1 ? '' : 's'}
-            </span>
-          {/if}
-        </div>
-        <select
-          value={currentStrategy}
-          onchange={(e) => onSetStrategy(combo, e.currentTarget.value)}
-          aria-label="Strategy for {combo.name}"
-          class="h-9 flex-1 min-w-[150px] bg-surface-2 border border-border rounded-lg px-2.5 text-xs font-medium text-text-main focus:outline-none focus:border-brand-500 cursor-pointer"
-        >
-          {#each strategyOptions as strategy (strategy.value)}
-            <option value={strategy.value}>{strategy.label}</option>
-          {/each}
-        </select>
-      </div>
-    {/if}
 
     {#if showFullBody}
     <!-- Mobile-only Badges row -->

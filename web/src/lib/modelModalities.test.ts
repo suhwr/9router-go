@@ -59,4 +59,15 @@ describe('getModelModalities', () => {
     expect(effectiveModelKind({ id: 'grok-imagine-video-1.5', type: 'llm' })).toBe('video')
     expect(effectiveModelKind({ id: 'wz/elevenlabs-turbo-tts', type: 'llm' })).toBe('tts')
   })
+
+  it('memoizes plain and simple-caps modality lookups without leaking overrides', () => {
+    const plain1 = getModelModalities('openai/gpt-4o')
+    const plain2 = getModelModalities('openai/gpt-4o')
+    expect(plain1).toBe(plain2)
+
+    const forcedNoVision = getModelModalities('openai/gpt-4o', undefined, { vision: false, reasoning: true })
+    expect(forcedNoVision.input.image).toBe(false)
+    expect(forcedNoVision.reasoning).toBe(true)
+    expect(getModelModalities('openai/gpt-4o').input.image).toBe(true)
+  })
 })

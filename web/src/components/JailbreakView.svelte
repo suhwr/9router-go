@@ -610,6 +610,22 @@ import JailbreakTester from './jailbreak/JailbreakTester.svelte'
     // rather than a lowercase and separator strip per id.
     return filterFuzzyIndexed(q, bulkArmIndex, 200)
   })
+  let bulkArmVisibleLimit = $state(60)
+  $effect(() => {
+    void bulkArmSearch
+    bulkArmVisibleLimit = 60
+  })
+  let bulkArmVisible = $derived(bulkArmFiltered.slice(0, bulkArmVisibleLimit))
+  // Cap datalist suggestions to avoid mounting 2,500+ <option> DOM nodes at once.
+  let datalistCatalog = $derived.by(() => {
+    const q = bindModelId.trim().toLowerCase()
+    if (!q) return modelCatalog.slice(0, 80)
+    const out: string[] = []
+    for (let i = 0; i < modelCatalog.length && out.length < 80; i++) {
+      if (modelCatalog[i].toLowerCase().includes(q)) out.push(modelCatalog[i])
+    }
+    return out
+  })
   // Select every id the current filter matches — the regex/substring query is
   // the selector, so "arm everything matching /^deepseek/" is one click.
   function selectAllBulkArmFiltered() {
@@ -1084,7 +1100,7 @@ import JailbreakTester from './jailbreak/JailbreakTester.svelte'
        catalog is the same list the bulk-arm picker loads; an empty catalog
        renders no options and the inputs stay free text. -->
   <datalist id="jailbreak-model-catalog">
-    {#each modelCatalog as m (m)}
+    {#each datalistCatalog as m (m)}
       <option value={m}></option>
     {/each}
   </datalist>
@@ -2329,7 +2345,7 @@ import JailbreakTester from './jailbreak/JailbreakTester.svelte'
           </button>
         </div>
         <ul class="divide-y divide-border rounded-[10px] border border-border-subtle overflow-y-auto max-h-[40vh]">
-          {#each bulkArmFiltered as id (id)}
+          {#each bulkArmVisible as id (id)}
             <li>
               <label class="flex items-center gap-2 px-3 py-2 cursor-pointer hover:bg-surface-2">
                 <input
@@ -2343,6 +2359,17 @@ import JailbreakTester from './jailbreak/JailbreakTester.svelte'
             </li>
           {/each}
         </ul>
+        {#if bulkArmFiltered.length > bulkArmVisibleLimit}
+          <div class="flex justify-center">
+            <button
+              type="button"
+              onclick={() => (bulkArmVisibleLimit += 60)}
+              class="rounded-lg border border-border bg-surface-2 px-3 py-1 text-xs font-medium text-text-main hover:bg-surface-3 transition-colors cursor-pointer"
+            >
+              Show more ({bulkArmFiltered.length - bulkArmVisibleLimit} remaining)
+            </button>
+          </div>
+        {/if}
       {/if}
 
       <!-- Preset picker sits below the results: the operator picks the models

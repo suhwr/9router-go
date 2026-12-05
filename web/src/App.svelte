@@ -572,7 +572,7 @@
     <!-- Mobile sidebar drawer backdrop -->
     {#if isMobileMenuOpen}
       <div
-        class="fixed inset-0 z-40 bg-black/50 backdrop-blur-sm lg:hidden"
+        class="fixed inset-0 z-40 bg-black/50 lg:hidden"
         onclick={() => (isMobileMenuOpen = false)}
         onkeydown={(e) => e.key === 'Escape' && (isMobileMenuOpen = false)}
         role="button"
@@ -664,7 +664,7 @@
            register, a 390px viewport gets half of it, and the bottom inset
            keeps the iOS home indicator off the last control. -->
       <main
-        class="flex-1 overflow-y-auto custom-scrollbar px-4 py-4 sm:p-6 lg:p-10 pb-safe {activeTab === 'models'
+        class="flex-1 overflow-y-auto custom-scrollbar px-3 py-3 sm:px-5 sm:py-4 lg:px-6 lg:py-4 pb-safe {activeTab === 'models'
           ? 'flex flex-col overflow-hidden'
           : ''}"
       >
@@ -696,6 +696,7 @@
                 {combos}
                 {connections}
                 {providerNodes}
+                initialSettings={settings}
                 onRefresh={loadData}
                 bind:isCreatingOpen={isCreateComboOpen}
                 selectedGroupSlug={selectedComboGroupSlug}

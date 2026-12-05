@@ -1,25 +1,42 @@
+<script module lang="ts">
+  import { subscribeProviderNodeIcons } from '../connections/types'
+
+  let sharedRegistryRev = $state(0)
+  let sharedFailedRev = $state(0)
+  const sharedFailedUrls = new Set<string>()
+  let subscribed = false
+
+  function ensureRegistrySubscription() {
+    if (subscribed) return
+    subscribed = true
+    subscribeProviderNodeIcons(() => {
+      sharedRegistryRev += 1
+    })
+  }
+
+  function markUrlFailed(url: string) {
+    if (!url || sharedFailedUrls.has(url)) return
+    if (sharedFailedUrls.size > 512) {
+      sharedFailedUrls.clear()
+    }
+    sharedFailedUrls.add(url)
+    sharedFailedRev += 1
+  }
+</script>
+
 <script lang="ts">
   // Provider artwork, with a fallback that never costs a request.
   //
-  // A provider can be in the catalog without shipping a PNG under
-  // /providers/<id>.png. Every surface that asked for one anyway produced a
-  // 404 per tile, and the console filled with them. A catalogue id, an alias
-  // and a configured custom-endpoint node were all resolved the same way, so
-  // the miss could come from any of them.
-  //
-  // This is ProviderIcon's job — the initials badge in the provider's brand
-  // colour — promoted out of the connections folder and made event-driven, so a
-  // tile that appears after mount (a combo edit, a lazy analytics row) swaps the
-  // image instead of silently rendering an empty box. An <img> whose src never
-  // changes cannot fire onerror for a src set later, which is why the previous
-  // call sites hid the image instead.
+  // Shared module-level reactive state keeps mounting hundreds of icons across
+  // model pickers and tables nearly zero-cost: one subscription for the whole
+  // app instead of an $effect + reactive Map per instance.
 
   import {
     getDefaultIconPath,
     getIconPath,
     getProviderGlyph,
-    subscribeProviderNodeIcons,
   } from '../connections/types'
+
   interface Props {
     /** Provider id or alias; falls back to the glyph when absent. */
     id?: string | null
@@ -36,31 +53,26 @@
 
   let { id, apiType, iconUrl = null, alt, class: klass = '', style }: Props = $props()
 
-  let registryRev = $state(0)
-  $effect(() =>
-    subscribeProviderNodeIcons(() => {
-      registryRev += 1
-    })
-  )
+  ensureRegistrySubscription()
 
-  const primarySrc = $derived.by(() =>
-    registryRev >= 0 ? getIconPath(id, apiType, iconUrl) : getDefaultIconPath(id, apiType)
+  const primarySrc = $derived(
+    sharedRegistryRev >= 0 ? getIconPath(id, apiType, iconUrl) : getDefaultIconPath(id, apiType)
   )
   const defaultSrc = $derived(getDefaultIconPath(id, apiType))
   const glyph = $derived(getProviderGlyph(id))
   const label = $derived(alt ?? glyph.name)
 
-  // Keyed on the source, so switching providers re-attempts the artwork instead
-  // of inheriting the previous provider's failure, and a failing detected or
-  // custom icon falls back cleanly to the default provider artwork first.
-  const failed = $state(new Map<string, boolean>())
-  const src = $derived(
-    failed.get(primarySrc) && defaultSrc !== primarySrc ? defaultSrc : primarySrc
-  )
-  const showImage = $derived(!failed.get(src))
+  const src = $derived.by(() => {
+    void sharedFailedRev
+    return sharedFailedUrls.has(primarySrc) && defaultSrc !== primarySrc ? defaultSrc : primarySrc
+  })
+  const showImage = $derived.by(() => {
+    void sharedFailedRev
+    return !sharedFailedUrls.has(src)
+  })
 
   function handleError() {
-    failed.set(src, true)
+    markUrlFailed(src)
   }
 </script>
 

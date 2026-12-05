@@ -244,7 +244,7 @@
 </script>
 
 <header
-  class="h-16 bg-vibrancy backdrop-blur-xl border-b border-border-subtle px-4 lg:px-8 flex items-center justify-between gap-4 flex-shrink-0 z-20 transition-colors"
+  class="h-12 sm:h-13 bg-sidebar border-b border-border-subtle px-3 lg:px-6 flex items-center justify-between gap-3 flex-shrink-0 z-20 transition-colors"
 >
   <!-- Left: Mobile menu toggle + Dynamic Title & Description -->
   <div class="flex items-center gap-3 min-w-0 flex-1">
@@ -384,7 +384,7 @@
 {#if isDonateOpen}
   <div class="fixed inset-0 z-50 flex items-center justify-center p-4">
     <div
-      class="absolute inset-0 bg-black/40 backdrop-blur-sm"
+      class="absolute inset-0 bg-black/50"
       onclick={() => (isDonateOpen = false)}
       role="button"
       tabindex="-1"
@@ -489,7 +489,7 @@
 {#if isLogoutNoticeOpen}
   <div class="fixed inset-0 z-50 flex items-center justify-center p-4">
     <div
-      class="absolute inset-0 bg-black/40 backdrop-blur-sm"
+      class="absolute inset-0 bg-black/50"
       onclick={() => (isLogoutNoticeOpen = false)}
       role="button"
       tabindex="-1"

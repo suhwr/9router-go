@@ -474,6 +474,15 @@
     return m
   })
 
+  let catalogIndex = $derived.by(() => {
+    const m = new Map<string, (typeof PROVIDER_CATALOG)[number]>()
+    for (const p of PROVIDER_CATALOG) {
+      m.set(p.id.toLowerCase(), p)
+      if (p.alias) m.set(p.alias.toLowerCase(), p)
+    }
+    return m
+  })
+
   function topologyName(providerId: string, fallbackName?: string): string {
     // The fallback is a connection name, and for OAuth connections that is
     // the account email — mask it the same way the connection lists do.
@@ -481,9 +490,7 @@
     const resolvedName = nodeNameById.get(raw) ?? nodeNameById.get(raw.toLowerCase())
     const nodeName = formatEmailLabel(resolvedName ?? '', $emailPrivacy)
     if (nodeName) return nodeName
-    const cat = PROVIDER_CATALOG.find(
-      (p) => p.id === raw || p.alias === raw || p.id.toLowerCase() === raw.toLowerCase() || p.alias?.toLowerCase() === raw.toLowerCase()
-    )
+    const cat = catalogIndex.get(raw.toLowerCase())
     if (cat?.name) return cat.name
     // Only fall back to the connection label if it isn't a numeric ID (a
     // connection label like "12") and isn't an OAuth account email: an email
@@ -508,7 +515,7 @@
       if (!provId) return false
       const raw = provId.trim()
       const canonical = raw.toLowerCase()
-      const cat = PROVIDER_CATALOG.find((p) => p.id.toLowerCase() === canonical || (p.alias && p.alias.toLowerCase() === canonical))
+      const cat = catalogIndex.get(canonical)
       const keys = [raw, canonical, cat?.id, cat?.alias].filter(Boolean) as string[]
       return keys.some((k) => (usage3d[k]?.requests || 0) > 0)
     }
@@ -517,7 +524,7 @@
       if (!provId) return
       const raw = provId.trim()
       const canonical = raw.toLowerCase()
-      const cat = PROVIDER_CATALOG.find((p) => p.id.toLowerCase() === canonical || (p.alias && p.alias.toLowerCase() === canonical))
+      const cat = catalogIndex.get(canonical)
       if (cat?.hidden) return
 
       const targetId = cat?.id || raw
@@ -615,9 +622,9 @@
 {/snippet}
 
 
-<div class="flex min-w-0 flex-col gap-5 px-1 sm:px-0">
+<div class="flex min-w-0 flex-col gap-3">
   {#if section === 'overview' || section === 'details'}
-    <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-3.5 py-2.5 shadow-[var(--shadow-soft)]">
+    <div class="flex items-center justify-between gap-2">
       {@render sectionMenu()}
 
       <PeriodSelect value={period} busy={isFetching} onChange={(next) => (period = next)} />
@@ -667,23 +674,23 @@
              the panel's icon in front of the title. -->
         <Card padding="none" class="overflow-hidden border border-border">
           <div
-            class="flex flex-col gap-3 bg-surface-2 px-5 py-3 sm:flex-row sm:items-center sm:justify-between {comboFlowOpen
+            class="flex items-center justify-between gap-2 bg-surface-2 px-3.5 py-2 {comboFlowOpen
               ? 'border-b border-border'
               : ''}"
           >
             <div class="flex min-w-0 items-center gap-2">
-              <span class="material-symbols-outlined text-[18px] text-text-muted" aria-hidden="true"
+              <span class="material-symbols-outlined text-[16px] text-text-muted" aria-hidden="true"
                 >account_tree</span
               >
               <div class="min-w-0">
-                <h2 class="font-headline text-sm font-bold text-text-main">Combo flow</h2>
-                <p class="font-body text-xs text-text-muted">Router → combo → members, live</p>
+                <h2 class="font-headline text-xs font-bold text-text-main">Combo flow</h2>
+                <p class="font-body text-[11px] text-text-muted truncate">Router → combo → members, live</p>
               </div>
             </div>
             {@render panelToggle(comboFlowOpen, 'Combo flow', () => (comboFlowOpen = !comboFlowOpen))}
           </div>
           {#if comboFlowOpen}
-            <div class="p-5">
+            <div class="p-3.5">
               <ComboFlowCard
                 combos={comboDefs}
                 {activeRequests}
@@ -694,7 +701,7 @@
           {/if}
         </Card>
       {:else if block.key === 'overview.topology+overview.recent'}
-        <div class="grid min-w-0 grid-cols-1 items-stretch gap-4 xl:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
+        <div class="grid min-w-0 grid-cols-1 items-stretch gap-3 xl:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
           {@render topologyMap()}
           {@render recentRequestsCard()}
         </div>
@@ -709,31 +716,31 @@
              so the two cannot disagree. -->
         <Card padding="none" class="overflow-hidden border border-border">
           <div
-            class="flex flex-col gap-3 bg-surface-2 px-5 py-3 sm:flex-row sm:items-center sm:justify-between {usageTrendOpen
+            class="flex flex-wrap items-center justify-between gap-2 bg-surface-2 px-3.5 py-2 {usageTrendOpen
               ? 'border-b border-border'
               : ''}"
           >
             <div class="flex min-w-0 items-center gap-2">
-              <span class="material-symbols-outlined text-[18px] text-text-muted" aria-hidden="true"
+              <span class="material-symbols-outlined text-[16px] text-text-muted" aria-hidden="true"
                 >monitoring</span
               >
               <div class="min-w-0">
-                <h2 class="font-headline text-sm font-bold text-text-main">Usage trend</h2>
-                <p class="font-body text-xs text-text-muted">{trendLabel}</p>
+                <h2 class="font-headline text-xs font-bold text-text-main">Usage trend</h2>
+                <p class="font-body text-[11px] text-text-muted truncate">{trendLabel}</p>
               </div>
             </div>
-            <div class="flex items-center gap-2 self-start sm:self-auto">
+            <div class="flex items-center gap-1.5 shrink-0">
               <div
-                class="inline-flex rounded-xl bg-surface border border-border p-1 shadow-sm"
+                class="inline-flex rounded-lg bg-surface border border-border p-0.5"
                 role="group"
                 aria-label="Chart metric"
               >
                 <button
                   type="button"
                   onclick={() => (trendMode = 'costs')}
-                  class="rounded-lg px-3 py-1 text-xs font-semibold transition-colors cursor-pointer {trendMode ===
+                  class="rounded-md px-2.5 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer {trendMode ===
                   'costs'
-                    ? 'bg-brand-500 text-white shadow-sm'
+                    ? 'bg-brand-500 text-white'
                     : 'text-text-muted hover:text-text-main'}"
                 >
                   Costs
@@ -741,9 +748,9 @@
                 <button
                   type="button"
                   onclick={() => (trendMode = 'tokens')}
-                  class="rounded-lg px-3 py-1 text-xs font-semibold transition-colors cursor-pointer {trendMode ===
+                  class="rounded-md px-2.5 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer {trendMode ===
                   'tokens'
-                    ? 'bg-brand-500 text-white shadow-sm'
+                    ? 'bg-brand-500 text-white'
                     : 'text-text-muted hover:text-text-main'}"
                 >
                   Tokens
@@ -753,7 +760,7 @@
             </div>
           </div>
           {#if usageTrendOpen}
-            <div class="p-5">
+            <div class="p-3.5">
               <UsageChart {period} bind:viewMode={trendMode} bind:hourly={trendHourly} />
             </div>
           {/if}
@@ -807,17 +814,12 @@
 
 {#snippet recentRequestsCard()}
   <div
-    class="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-surface shadow-[var(--shadow-soft)] h-[460px]"
+    class="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-surface h-[360px]"
   >
-    <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2/50 px-4 py-3">
+    <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2/60 px-3.5 py-2">
       <div class="flex min-w-0 items-center gap-2">
-        <div class="flex shrink-0 items-center justify-center rounded-lg bg-surface-2 p-1.5 text-text-muted border border-border/50">
-          <span class="material-symbols-outlined text-[16px]">history</span>
-        </div>
-        <div class="min-w-0">
-          <h2 class="truncate text-xs font-bold uppercase tracking-wider text-text-main">Recent Requests</h2>
-          <p class="truncate text-[11px] text-text-muted">Latest stream executions</p>
-        </div>
+        <span class="material-symbols-outlined text-[16px] text-text-muted shrink-0">history</span>
+        <h2 class="truncate text-xs font-bold uppercase tracking-wider text-text-main">Recent Requests</h2>
       </div>
       <span class="shrink-0 rounded-full border border-border bg-surface px-2 py-0.5 text-[10px] font-medium text-text-muted tabular-nums">
         {stats.recentRequests?.length || 0} recent

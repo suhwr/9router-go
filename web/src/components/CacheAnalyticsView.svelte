@@ -271,141 +271,127 @@
   })
 </script>
 
-<div class="space-y-6">
-  <!-- Section picker and sub-view picker on the left, the action menu on the
-       right, and what the section reports under them. Auto-refresh, manual
-       refresh, and both exports were four more controls in this row, which is
-       what made it wrap on a narrow window; they moved into one menu
-       (issue #209). -->
-  <div class="space-y-2">
-    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-      <div class="flex min-w-0 flex-wrap items-center gap-2">
-        {@render headerLeft?.()}
+<div class="space-y-3">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+      {@render headerLeft?.()}
 
-        <ViewSelect
-          value={activeView}
-          options={VIEW_OPTIONS}
-          ariaLabel="Cache view"
-          onChange={(next) => selectView(next as CacheView)}
-        />
+      <ViewSelect
+        value={activeView}
+        options={VIEW_OPTIONS}
+        ariaLabel="Cache view"
+        onChange={(next) => selectView(next as CacheView)}
+      />
 
-        <!-- Window picker: the shared Usage dropdown, so this section scopes
-             the cards, the breakdowns and the trend to one period. -->
-        <PeriodSelect
-          value={period}
-          busy={loading}
-          onChange={(next) => {
-            period = next
-            loadStats()
-          }}
-        />
-      </div>
-
-      <div class="flex items-center gap-2">
-        <Menu label="Cache analytics actions" minWidth="14rem">
-          <MenuItem
-            label="Auto-refresh"
-            icon="sync"
-            checkbox
-            note="15s"
-            pressed={autoRefresh}
-            onSelect={() => (autoRefresh = !autoRefresh)}
-          />
-          <MenuItem
-            label="Refresh now"
-            icon="refresh"
-            disabled={loading}
-            onSelect={refreshAll}
-          />
-          <div class="my-1 border-t border-border-subtle" role="separator"></div>
-          <MenuItem label="Export CSV" icon="download" onSelect={exportCSV} />
-          <MenuItem label="Export JSON" icon="data_object" onSelect={exportJSON} />
-        </Menu>
-      </div>
+      <!-- Window picker: the shared Usage dropdown, so this section scopes
+           the cards, the breakdowns and the trend to one period. -->
+      <PeriodSelect
+        value={period}
+        busy={loading}
+        onChange={(next) => {
+          period = next
+          loadStats()
+        }}
+      />
     </div>
 
-    <p class="text-sm text-text-muted">
-      Prompt caching and semantic deduplication tracking across all AI providers.
-    </p>
+    <div class="flex items-center gap-1.5 shrink-0">
+      <Menu label="Cache analytics actions" minWidth="14rem">
+        <MenuItem
+          label="Auto-refresh"
+          icon="sync"
+          checkbox
+          note="15s"
+          pressed={autoRefresh}
+          onSelect={() => (autoRefresh = !autoRefresh)}
+        />
+        <MenuItem
+          label="Refresh now"
+          icon="refresh"
+          disabled={loading}
+          onSelect={refreshAll}
+        />
+        <div class="my-1 border-t border-border-subtle" role="separator"></div>
+        <MenuItem label="Export CSV" icon="download" onSelect={exportCSV} />
+        <MenuItem label="Export JSON" icon="data_object" onSelect={exportJSON} />
+      </Menu>
+    </div>
   </div>
 
   {#if activeView === 'prompt'}
     <!-- Hero StatCards -->
-    <div class="grid grid-cols-2 gap-3 sm:gap-4 sm:grid-cols-3 lg:grid-cols-5">
+    <div class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
       <!-- Cache Rate -->
-      <div class="rounded-2xl border border-border bg-surface p-4 shadow-sm flex flex-col justify-between">
+      <div class="rounded-xl border border-border bg-surface px-3 py-2 flex flex-col justify-between">
         <div class="flex items-center justify-between text-text-muted">
-          <span class="text-xs font-medium uppercase tracking-wider">Cache Rate</span>
-          <span class="material-symbols-outlined text-[20px] text-emerald-500">speed</span>
+          <span class="text-[10px] font-semibold uppercase tracking-wide">Cache Rate</span>
+          <span class="material-symbols-outlined text-[16px] text-emerald-500">speed</span>
         </div>
-        <div class="mt-3">
-          <div class="text-2xl font-bold text-text-main">{cacheRate.toFixed(1)}%</div>
-          <p class="text-xs text-text-subtle mt-1 truncate">
+        <div class="mt-1">
+          <div class="text-lg sm:text-xl font-bold text-text-main tabular-nums">{cacheRate.toFixed(1)}%</div>
+          <p class="text-[10px] text-text-subtle truncate">
             {pc?.requestsWithCacheControl ?? 0} / {pc?.totalRequests ?? 0} requests
           </p>
         </div>
       </div>
 
       <!-- Reuse Ratio -->
-      <div class="rounded-2xl border border-border bg-surface p-4 shadow-sm flex flex-col justify-between">
+      <div class="rounded-xl border border-border bg-surface px-3 py-2 flex flex-col justify-between">
         <div class="flex items-center justify-between text-text-muted">
-          <span class="text-xs font-medium uppercase tracking-wider">Reuse Ratio</span>
-          <span class="material-symbols-outlined text-[20px] text-blue-400">savings</span>
+          <span class="text-[10px] font-semibold uppercase tracking-wide">Reuse Ratio</span>
+          <span class="material-symbols-outlined text-[16px] text-blue-400">savings</span>
         </div>
-        <div class="mt-3">
-          <div class="text-2xl font-bold text-text-main">{reuseRatio.toFixed(1)}%</div>
-          <p class="text-xs text-text-subtle mt-1 truncate">Cached vs input tokens</p>
+        <div class="mt-1">
+          <div class="text-lg sm:text-xl font-bold text-text-main tabular-nums">{reuseRatio.toFixed(1)}%</div>
+          <p class="text-[10px] text-text-subtle truncate">Cached vs input tokens</p>
         </div>
       </div>
 
       <!-- Cached Tokens Read -->
-      <div class="rounded-2xl border border-border bg-surface p-4 shadow-sm flex flex-col justify-between">
+      <div class="rounded-xl border border-border bg-surface px-3 py-2 flex flex-col justify-between">
         <div class="flex items-center justify-between text-text-muted">
-          <span class="text-xs font-medium uppercase tracking-wider">Cached Tokens</span>
-          <span class="material-symbols-outlined text-[20px] text-cyan-400">token</span>
+          <span class="text-[10px] font-semibold uppercase tracking-wide">Cached Tokens</span>
+          <span class="material-symbols-outlined text-[16px] text-cyan-400">token</span>
         </div>
-        <div class="mt-3">
-          <div class="text-2xl font-bold text-text-main">
+        <div class="mt-1">
+          <div class="text-lg sm:text-xl font-bold text-text-main tabular-nums">
             {(pc?.totalCachedTokens ?? 0).toLocaleString()}
           </div>
-          <p class="text-xs text-text-subtle mt-1 truncate">Read from prompt cache</p>
+          <p class="text-[10px] text-text-subtle truncate">Read from prompt cache</p>
         </div>
       </div>
 
       <!-- Cache Creation Tokens -->
-      <div class="rounded-2xl border border-border bg-surface p-4 shadow-sm flex flex-col justify-between">
+      <div class="rounded-xl border border-border bg-surface px-3 py-2 flex flex-col justify-between">
         <div class="flex items-center justify-between text-text-muted">
-          <span class="text-xs font-medium uppercase tracking-wider">Creation Tokens</span>
-          <span class="material-symbols-outlined text-[20px] text-purple-400">upload</span>
+          <span class="text-[10px] font-semibold uppercase tracking-wide">Creation Tokens</span>
+          <span class="material-symbols-outlined text-[16px] text-purple-400">upload</span>
         </div>
-        <div class="mt-3">
-          <div class="text-2xl font-bold text-text-main">
+        <div class="mt-1">
+          <div class="text-lg sm:text-xl font-bold text-text-main tabular-nums">
             {(pc?.totalCacheCreationTokens ?? 0).toLocaleString()}
           </div>
-          <p class="text-xs text-text-subtle mt-1 truncate">Written to prompt cache</p>
+          <p class="text-[10px] text-text-subtle truncate">Written to prompt cache</p>
         </div>
       </div>
 
       <!-- Est Cost Saved -->
-      <div class="rounded-2xl border border-border bg-surface p-4 shadow-sm flex flex-col justify-between col-span-2 sm:col-span-1">
+      <div class="rounded-xl border border-border bg-surface px-3 py-2 flex flex-col justify-between col-span-2 sm:col-span-1">
         <div class="flex items-center justify-between text-text-muted">
-          <span class="text-xs font-medium uppercase tracking-wider">Cost Saved</span>
-          <span class="material-symbols-outlined text-[20px] text-emerald-400">attach_money</span>
+          <span class="text-[10px] font-semibold uppercase tracking-wide">Cost Saved</span>
+          <span class="material-symbols-outlined text-[16px] text-emerald-400">attach_money</span>
         </div>
-        <div class="mt-3">
-          <div class="text-2xl font-bold text-emerald-500">
+        <div class="mt-1">
+          <div class="text-lg sm:text-xl font-bold text-emerald-500 tabular-nums">
             {costIn(pc?.estimatedCostSaved ?? 0)}
           </div>
-          <p class="text-xs text-text-subtle mt-1 truncate">Estimated savings</p>
+          <p class="text-[10px] text-text-subtle truncate">Estimated savings</p>
         </div>
       </div>
     </div>
 
-    <!-- Hourly trend. The window picker moved up into the section header: it
-         chooses the period for the cards, the breakdowns and this chart at
-         once, so it can no longer sit here scoping only the chart. -->
     {#if isPanelVisible('cache.trend')}
-    <div class="rounded-2xl border border-border bg-surface p-5 shadow-sm">
+    <div class="rounded-xl border border-border bg-surface p-3.5">
       <div class="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h3 class="text-sm font-semibold text-text-main flex items-center gap-1.5">

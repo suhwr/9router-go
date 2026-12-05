@@ -7,11 +7,14 @@ import { __setProviderCatalogForTest } from '../../lib/providers'
 import { parseProviderRegistry } from '../../lib/providers.registry-test'
 import {
   fetchLiveProviderModels,
+  liveCatalogConnectionsKey,
   liveEntryId,
   liveModelCaps,
   resolveFilteredCombos,
   resolveFilteredGroups,
   resolveModelPickerGroups,
+  sliceVisiblePickerGroups,
+  type PickerGroup,
 } from './pickerData'
 
 const registryItems = parseProviderRegistry(
@@ -575,5 +578,63 @@ describe('pickerData', () => {
     // Both disjoint models appear, the shared model appears once, and the
     // inactive connection's model is absent.
     assert.deepStrictEqual(ids, ['alpha/model-a', 'shared/model-x', 'beta/model-b'])
+  })
+
+  it('orders connected providers ahead of noAuth-only providers and precomputes search haystacks', () => {
+    const connections: ProviderConnection[] = [conn('cc-1', 'commandcode', 1)]
+    const groups = resolveModelPickerGroups(connections, [])
+    assert.ok(groups.length > 0)
+    assert.strictEqual(groups[0].id, 'commandcode')
+    assert.strictEqual(groups[0].connected, true)
+    assert.ok(groups[0].models[0]._search && groups[0].models[0]._search.length > 0)
+    const filtered = resolveFilteredGroups(groups, '', 'combo')
+    assert.strictEqual(filtered[0]._sorted, true)
+  })
+
+  it('builds a deterministic liveCatalogConnectionsKey ignoring inactive connections', () => {
+    const a = liveCatalogConnectionsKey(
+      [conn('id-b', 'claude', 1), conn('id-a', 'commandcode', 1), conn('id-off', 'commandcode', 0)],
+      ['commandcode', 'claude'],
+    )
+    const b = liveCatalogConnectionsKey(
+      [conn('id-a', 'commandcode', 1), conn('id-b', 'claude', 1)],
+      ['commandcode', 'claude'],
+    )
+    assert.strictEqual(a, b)
+    assert.strictEqual(a.includes('id-off'), false)
+  })
+
+  it('sliceVisiblePickerGroups bounds per-group and total pills while honoring expanded groups', () => {
+    const makeGroup = (id: string, count: number): PickerGroup => ({
+      id,
+      name: id,
+      models: Array.from({ length: count }, (_, i) => ({
+        id: `m-${i}`,
+        name: `Model ${i}`,
+        value: `${id}/m-${i}`,
+        caps: { vision: false, reasoning: false },
+      })),
+    })
+
+    const groups = [makeGroup('g1', 50), makeGroup('g2', 50), makeGroup('g3', 10)]
+    const slice = sliceVisiblePickerGroups(groups, { totalBudget: 40, perGroupCap: 15 })
+    assert.strictEqual(slice.totalModels, 110)
+    assert.strictEqual(slice.shownModels, 40)
+    assert.strictEqual(slice.hiddenModels, 70)
+    assert.strictEqual(slice.groups.length, 3)
+    assert.strictEqual(slice.groups[0].models.length, 15)
+    assert.strictEqual(slice.groups[0].hiddenCount, 35)
+    assert.strictEqual(slice.groups[1].models.length, 15)
+    assert.strictEqual(slice.groups[2].models.length, 10)
+    assert.strictEqual(slice.groups[2].hiddenCount, 0)
+
+    const expanded = sliceVisiblePickerGroups(groups, {
+      totalBudget: 60,
+      perGroupCap: 15,
+      expandedGroupIds: new Set(['g1']),
+    })
+    assert.strictEqual(expanded.groups[0].models.length, 50)
+    assert.strictEqual(expanded.groups[0].hiddenCount, 0)
+    assert.strictEqual(expanded.groups[1].models.length, 10)
   })
 })

@@ -214,7 +214,7 @@
 </script>
 
 <aside
-  class="flex h-full max-h-screen w-72 flex-col overflow-hidden border-r border-border-subtle bg-sidebar backdrop-blur-xl transition-all duration-300 flex-shrink-0 select-none z-30"
+  class="flex h-full max-h-screen w-72 flex-col overflow-hidden border-r border-border-subtle bg-sidebar transition-colors duration-200 flex-shrink-0 select-none z-30"
 >
   <!-- Window control / traffic lights. Desktop only. -->
   <div class="hidden lg:flex items-center gap-2 px-6 pt-5 pb-2 shrink-0">

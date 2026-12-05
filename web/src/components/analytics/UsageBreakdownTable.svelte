@@ -79,7 +79,18 @@
     }
   }
 
-  let tableData = $derived((): ProcessedUsageRow[] => {
+  const PAGE_SIZE = 25
+  let currentPage = $state(1)
+
+  $effect(() => {
+    void tableView
+    void searchQuery
+    void sortKey
+    void sortDir
+    currentPage = 1
+  })
+
+  let tableData = $derived.by((): ProcessedUsageRow[] => {
     if (!stats) return []
     let sourceMap: Record<string, UsageItem> = {}
     if (tableView === 'model') sourceMap = stats.byModel || {}
@@ -128,15 +139,17 @@
         case 'avgTps':
           return dir * (((a.avgTps ?? a.avgSpeed) || 0) - ((b.avgTps ?? b.avgSpeed) || 0))
         case 'lastUsed':
-          // Timestamps are stored as ISO strings, so a lexical compare is a
-          // chronological one. Rows without one (daily windows) sort last
-          // ascending and first descending, never in the middle.
           return dir * (a.lastUsed || '').localeCompare(b.lastUsed || '')
         default:
           return dir * ((a.requests || 0) - (b.requests || 0))
       }
     })
   })
+
+  let totalPages = $derived(Math.max(1, Math.ceil(tableData.length / PAGE_SIZE)))
+  let pagedRows = $derived(
+    tableData.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
+  )
 
   const nameHeader = $derived(
     tableView === 'model'
@@ -168,7 +181,7 @@
 
 <Card padding="none" class="overflow-hidden border border-border">
   <!-- Unified Header Toolbar -->
-  <div class="flex flex-col gap-2.5 border-b border-border bg-surface-2/60 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+  <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2/60 px-3 py-2">
     <div class="flex flex-wrap items-center gap-2">
       <select
         bind:value={tableView}
@@ -216,56 +229,56 @@
     </div>
   </div>
 
-  {#if tableData().length === 0}
-    <div class="p-8 text-center text-sm text-text-muted font-body">
+  {#if tableData.length === 0}
+    <div class="p-6 text-center text-xs text-text-muted font-body">
       {searchQuery.trim() ? `No entries matching "${searchQuery.trim()}".` : 'No usage recorded for this period.'}
     </div>
   {:else}
     <div class="overflow-x-auto">
-      <table class="w-full min-w-[680px] text-left border-collapse text-xs font-body">
+      <table class="w-full min-w-[640px] text-left border-collapse text-xs font-body">
         <thead class="bg-surface-2/80 border-b border-border uppercase font-semibold">
           <tr>
-            <th class="py-2.5 px-4" aria-sort={sortKey === 'name' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+            <th class="py-2 px-3" aria-sort={sortKey === 'name' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
               <button type="button" class={headerClass('name')} onclick={() => toggleSort('name')}>
                 {nameHeader}
                 <span class="text-[9px]">{arrow('name')}</span>
               </button>
             </th>
             {#if tableView !== 'provider'}
-              <th class="py-2.5 px-4" aria-sort={sortKey === 'provider' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+              <th class="py-2 px-3" aria-sort={sortKey === 'provider' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
                 <button type="button" class={headerClass('provider')} onclick={() => toggleSort('provider')}>
                   Provider
                   <span class="text-[9px]">{arrow('provider')}</span>
                 </button>
               </th>
             {/if}
-            <th class="py-2.5 px-4" aria-sort={sortKey === 'requests' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+            <th class="py-2 px-3" aria-sort={sortKey === 'requests' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
               <button type="button" class={headerClass('requests', 'right')} onclick={() => toggleSort('requests')}>
                 Requests
                 <span class="text-[9px]">{arrow('requests')}</span>
               </button>
             </th>
             {#if viewMode === 'costs'}
-              <th class="py-2.5 px-4" aria-sort={sortKey === 'cost' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+              <th class="py-2 px-3" aria-sort={sortKey === 'cost' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
                 <button type="button" class={headerClass('cost', 'right')} onclick={() => toggleSort('cost')}>
                   Total Cost
                   <span class="text-[9px]">{arrow('cost')}</span>
                 </button>
               </th>
             {:else}
-              <th class="py-2.5 px-4" aria-sort={sortKey === 'promptTokens' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+              <th class="py-2 px-3" aria-sort={sortKey === 'promptTokens' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
                 <button type="button" class={headerClass('promptTokens', 'right')} onclick={() => toggleSort('promptTokens')}>
                   In Tokens
                   <span class="text-[9px]">{arrow('promptTokens')}</span>
                 </button>
               </th>
-              <th class="py-2.5 px-4" aria-sort={sortKey === 'completionTokens' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+              <th class="py-2 px-3" aria-sort={sortKey === 'completionTokens' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
                 <button type="button" class={headerClass('completionTokens', 'right')} onclick={() => toggleSort('completionTokens')}>
                   Out Tokens
                   <span class="text-[9px]">{arrow('completionTokens')}</span>
                 </button>
               </th>
-              <th class="py-2.5 px-4" aria-sort={sortKey === 'cachedTokens' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+              <th class="py-2 px-3" aria-sort={sortKey === 'cachedTokens' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
                 <button type="button" class={headerClass('cachedTokens', 'right')} onclick={() => toggleSort('cachedTokens')}>
                   Cached Tokens
                   <span class="text-[9px]">{arrow('cachedTokens')}</span>
@@ -273,14 +286,14 @@
               </th>
             {/if}
             {#if tableView === 'model'}
-              <th class="py-2.5 px-4" aria-sort={sortKey === 'avgTps' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+              <th class="py-2 px-3" aria-sort={sortKey === 'avgTps' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
                 <button type="button" class={headerClass('avgTps', 'right')} onclick={() => toggleSort('avgTps')}>
                   Avg Speed
                   <span class="text-[9px]">{arrow('avgTps')}</span>
                 </button>
               </th>
             {/if}
-            <th class="py-2.5 px-4" aria-sort={sortKey === 'lastUsed' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+            <th class="py-2 px-3" aria-sort={sortKey === 'lastUsed' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
               <button type="button" class={headerClass('lastUsed', 'right')} onclick={() => toggleSort('lastUsed')}>
                 Last Used
                 <span class="text-[9px]">{arrow('lastUsed')}</span>
@@ -289,10 +302,10 @@
           </tr>
         </thead>
         <tbody class="divide-y divide-border/60">
-          {#each tableData() as row (row.key)}
+          {#each pagedRows as row (row.key)}
             {@const resolvedProv = row.provider ? providerDisplayName(row.provider, providerNodes) : 'unknown'}
             <tr class="hover:bg-surface-2/60 transition-colors">
-              <td class="py-2.5 px-4 font-mono font-medium text-text-main text-xs max-w-[280px]">
+              <td class="py-2 px-3 font-mono font-medium text-text-main text-xs max-w-[280px]">
                 <div class="flex min-w-0 items-center gap-2" title={row.label}>
                   {#if row.provider}
                     <ProviderArtwork
@@ -305,39 +318,32 @@
                 </div>
               </td>
               {#if tableView !== 'provider'}
-                <td class="py-2.5 px-4 max-w-[180px]">
+                <td class="py-2 px-3 max-w-[180px]">
                   <div class="flex min-w-0 items-center gap-1.5" title={resolvedProv}>
-                    {#if row.provider}
-                      <ProviderArtwork
-                        id={row.provider}
-                        alt={resolvedProv}
-                        class="w-3.5 h-3.5 object-contain rounded shrink-0 text-[9px] leading-none font-semibold"
-                      />
-                    {/if}
                     <Badge variant="neutral" size="sm" class="max-w-full truncate">{resolvedProv}</Badge>
                   </div>
                 </td>
               {/if}
-              <td class="py-2.5 px-4 text-right font-mono font-semibold text-text-main whitespace-nowrap">
+              <td class="py-2 px-3 text-right font-mono font-semibold text-text-main whitespace-nowrap">
                 {fmt(row.requests)}
               </td>
               {#if viewMode === 'costs'}
-                <td class="py-2.5 px-4 text-right font-mono font-bold text-warning whitespace-nowrap">
+                <td class="py-2 px-3 text-right font-mono font-bold text-warning whitespace-nowrap">
                   {costIn(row.cost ?? 0)}
                 </td>
               {:else}
-                <td class="py-2.5 px-4 text-right font-mono text-brand-500 whitespace-nowrap">
+                <td class="py-2 px-3 text-right font-mono text-brand-500 whitespace-nowrap">
                   {fmt(row.promptTokens)}
                 </td>
-                <td class="py-2.5 px-4 text-right font-mono text-success whitespace-nowrap">
+                <td class="py-2 px-3 text-right font-mono text-success whitespace-nowrap">
                   {fmt(row.completionTokens)}
                 </td>
-                <td class="py-2.5 px-4 text-right font-mono text-info whitespace-nowrap">
+                <td class="py-2 px-3 text-right font-mono text-info whitespace-nowrap">
                   {fmt(row.cachedTokens)}
                 </td>
               {/if}
               {#if tableView === 'model'}
-                <td class="py-2.5 px-4 text-right font-mono font-medium text-text-main whitespace-nowrap">
+                <td class="py-2 px-3 text-right font-mono font-medium text-text-main whitespace-nowrap">
                   {#if ((row.avgTps ?? row.avgSpeed) || 0) > 0}
                     <span class="text-brand-500 font-semibold">{((row.avgTps ?? row.avgSpeed) as number).toFixed(1)}</span>
                     <span class="text-[10px] text-text-muted"> tok/s</span>
@@ -346,7 +352,7 @@
                   {/if}
                 </td>
               {/if}
-              <td class="py-2.5 px-4 text-right text-text-muted whitespace-nowrap text-[11px]">
+              <td class="py-2 px-3 text-right text-text-muted whitespace-nowrap text-[11px]">
                 {timeAgo(row.lastUsed)}
               </td>
             </tr>
@@ -354,5 +360,31 @@
         </tbody>
       </table>
     </div>
+    {#if totalPages > 1}
+      <div class="flex items-center justify-between gap-2 border-t border-border bg-surface-2/40 px-3 py-1.5 text-[11px] text-text-muted">
+        <span class="tabular-nums">
+          {(currentPage - 1) * PAGE_SIZE + 1}–{Math.min(currentPage * PAGE_SIZE, tableData.length)} of {tableData.length}
+        </span>
+        <div class="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={currentPage <= 1}
+            onclick={() => (currentPage = Math.max(1, currentPage - 1))}
+            class="rounded-md border border-border bg-surface px-2 py-0.5 text-xs text-text-main hover:bg-surface-2 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+          >
+            Prev
+          </button>
+          <span class="px-1.5 font-mono tabular-nums">{currentPage}/{totalPages}</span>
+          <button
+            type="button"
+            disabled={currentPage >= totalPages}
+            onclick={() => (currentPage = Math.min(totalPages, currentPage + 1))}
+            class="rounded-md border border-border bg-surface px-2 py-0.5 text-xs text-text-main hover:bg-surface-2 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+          >
+            Next
+          </button>
+        </div>
+      </div>
+    {/if}
   {/if}
 </Card>

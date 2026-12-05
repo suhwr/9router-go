@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import { strictEqual, deepStrictEqual, ok } from "node:assert";
-import { parseSearchQuery, matchesSearch } from "./modelSearchFilter";
+import { parseSearchQuery, matchesSearch, matchesPrecomputedSearch } from "./modelSearchFilter";
 
 describe("parseSearchQuery", () => {
   test("empty string", () => {
@@ -92,5 +92,24 @@ describe("matchesSearch", () => {
     const parsed = parseSearchQuery("/1/g");
     ok(matchesSearch({ name: "aaa1" }, parsed));
     ok(matchesSearch({ name: "aaa1" }, parsed));
+  });
+});
+
+describe("matchesPrecomputedSearch", () => {
+  const hay = "claude 3 opus\0claude-3-opus\0anthropic/claude-3-opus";
+
+  test("matches empty, positive, negative, and regex queries consistently", () => {
+    ok(matchesPrecomputedSearch(hay, parseSearchQuery("")));
+    ok(matchesPrecomputedSearch(hay, parseSearchQuery("claude opus")));
+    ok(matchesPrecomputedSearch(hay, parseSearchQuery("claude -haiku !embed")));
+    ok(!matchesPrecomputedSearch(hay, parseSearchQuery("claude -opus")));
+    ok(matchesPrecomputedSearch(hay, parseSearchQuery("/claude-3-.*/")));
+    ok(!matchesPrecomputedSearch(hay, parseSearchQuery("/gpt-5/")));
+  });
+
+  test("resets global regex lastIndex across repeated calls", () => {
+    const parsed = parseSearchQuery("/opus/g");
+    ok(matchesPrecomputedSearch(hay, parsed));
+    ok(matchesPrecomputedSearch(hay, parsed));
   });
 });

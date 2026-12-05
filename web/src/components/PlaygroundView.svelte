@@ -29,6 +29,7 @@
   import { copyToClipboard } from '../lib/clipboard'
   import { renderMarkdown } from '../lib/markdown'
   import { getModelModalities } from '../lib/modelModalities'
+  import { matchesPrecomputedSearch, parseSearchQuery } from '../lib/modelSearchFilter'
   import { PROVIDER_CATALOG } from '../lib/providers'
   import ProviderArtwork from './providers/ProviderArtwork.svelte'
   import ModelModalityIcons from './shared/ModelModalityIcons.svelte'
@@ -87,6 +88,7 @@
     providerName: string
     isCombo: boolean
     connected: boolean
+    searchText: string
   }
 
   type ModalityFilter = 'all' | 'reasoning' | 'image' | 'doc' | 'audio' | 'video'
@@ -130,9 +132,42 @@
   let catalogLoaded = $state(false)
   let modelBrowserOpen = $state(false)
   let modelBrowserWrap: HTMLDivElement | null = $state(null)
+  let browserSearchInput = $state('')
   let browserSearch = $state('')
+  let browserSearchEl: HTMLInputElement | null = $state(null)
+  let browserListEl: HTMLDivElement | null = $state(null)
+  let browserScrollTop = $state(0)
   let browserProvider = $state<string>('__all__')
   let browserModality = $state<ModalityFilter>('all')
+
+  const BROWSER_ROW_HEIGHT = 44
+  const BROWSER_VIEWPORT_HEIGHT = 340
+  const BROWSER_OVERSCAN = 5
+
+  // Light debounce keeps typing completely fluid on low-end devices while
+  // clearing immediately when the field is emptied.
+  $effect(() => {
+    const q = browserSearchInput
+    if (!q.trim()) {
+      browserSearch = ''
+      return
+    }
+    const timer = setTimeout(() => {
+      browserSearch = q
+    }, 50)
+    return () => clearTimeout(timer)
+  })
+
+  // Reset virtual scroll position when filters change or browser re-opens.
+  $effect(() => {
+    void browserSearch
+    void browserProvider
+    void browserModality
+    if (modelBrowserOpen) {
+      browserScrollTop = 0
+      if (browserListEl) browserListEl.scrollTop = 0
+    }
+  })
 
   // Copy feedback
   let copiedKey = $state<string | null>(null)
@@ -236,55 +271,71 @@
     }
   })
 
-  // Resolve provider prefix / id to friendly name and connection state
-  let connectedProviderKeys = $derived.by(() => {
-    const set = new Set<string>()
+  // Resolve provider prefix / id to friendly name and connection state via O(1) lookup map.
+  let providerInfoIndex = $derived.by(() => {
+    const connectedSet = new Set<string>()
+    const catalogById = new Map<string, (typeof PROVIDER_CATALOG)[number]>()
+    const nodeById = new Map<string, ProviderNode>()
+    for (const p of PROVIDER_CATALOG) {
+      catalogById.set(p.id, p)
+    }
+    for (const n of providerNodes) {
+      if (n.id) nodeById.set(n.id, n)
+    }
+
     for (const c of connections) {
       if (c.isActive !== 1) continue
-      set.add(c.provider)
-      const cat = PROVIDER_CATALOG.find((p) => p.id === c.provider)
-      if (cat?.alias) set.add(cat.alias)
-      if (cat?.modelPrefix) set.add(cat.modelPrefix)
-      const node = providerNodes.find((n) => n.id === c.provider)
-      if (node?.prefix) set.add(node.prefix)
+      connectedSet.add(c.provider)
+      const cat = catalogById.get(c.provider)
+      if (cat?.alias) connectedSet.add(cat.alias)
+      if (cat?.modelPrefix) connectedSet.add(cat.modelPrefix)
+      const node = nodeById.get(c.provider)
+      if (node?.prefix) connectedSet.add(node.prefix)
     }
     for (const p of PROVIDER_CATALOG) {
       if (p.noAuth) {
-        set.add(p.id)
-        if (p.alias) set.add(p.alias)
-        if (p.modelPrefix) set.add(p.modelPrefix)
+        connectedSet.add(p.id)
+        if (p.alias) connectedSet.add(p.alias)
+        if (p.modelPrefix) connectedSet.add(p.modelPrefix)
       }
     }
-    return set
+
+    const byPrefix = new Map<string, { key: string; name: string; connected: boolean }>()
+    for (const p of PROVIDER_CATALOG) {
+      const info = {
+        key: p.id,
+        name: p.name,
+        connected:
+          connectedSet.has(p.id) ||
+          Boolean(p.alias && connectedSet.has(p.alias)) ||
+          Boolean(p.noAuth),
+      }
+      byPrefix.set(p.id, info)
+      if (p.alias) byPrefix.set(p.alias, info)
+      if (p.modelPrefix) byPrefix.set(p.modelPrefix, info)
+    }
+    // Custom provider nodes take precedence over catalog entries on prefix match.
+    for (const n of providerNodes) {
+      if (!n.id) continue
+      const info = {
+        key: n.id,
+        name: n.name || n.prefix || n.id,
+        connected: connectedSet.has(n.id) || Boolean(n.prefix && connectedSet.has(n.prefix)),
+      }
+      byPrefix.set(n.id, info)
+      if (n.prefix) byPrefix.set(n.prefix, info)
+    }
+    return { byPrefix, connectedSet }
   })
 
   function resolveProviderInfo(prefix: string): { key: string; name: string; connected: boolean } {
     if (!prefix) return { key: 'other', name: 'Other', connected: false }
-    const node = providerNodes.find((n) => n.prefix === prefix || n.id === prefix)
-    if (node) {
-      return {
-        key: node.id,
-        name: node.name || node.prefix || node.id,
-        connected: connectedProviderKeys.has(node.id) || connectedProviderKeys.has(prefix),
-      }
-    }
-    const cat = PROVIDER_CATALOG.find(
-      (p) => p.id === prefix || p.alias === prefix || p.modelPrefix === prefix,
-    )
-    if (cat) {
-      return {
-        key: cat.id,
-        name: cat.name,
-        connected:
-          connectedProviderKeys.has(cat.id) ||
-          connectedProviderKeys.has(prefix) ||
-          Boolean(cat.noAuth),
-      }
-    }
+    const hit = providerInfoIndex.byPrefix.get(prefix)
+    if (hit) return hit
     return {
       key: prefix,
       name: prefix,
-      connected: connectedProviderKeys.has(prefix),
+      connected: providerInfoIndex.connectedSet.has(prefix),
     }
   }
 
@@ -301,6 +352,7 @@
         providerName: 'Combos',
         isCombo: true,
         connected: true,
+        searchText: `${c.name}\0combos`.toLowerCase(),
       })
     }
     for (const m of catalog) {
@@ -316,12 +368,14 @@
         providerName: info.name,
         isCombo: false,
         connected: info.connected,
+        searchText: `${m}\0${info.name}`.toLowerCase(),
       })
     }
     return out
   })
 
   let browserProviders = $derived.by(() => {
+    if (!modelBrowserOpen) return []
     const map = new Map<string, { key: string; name: string; count: number; connected: boolean }>()
     for (const entry of catalogEntries) {
       if (entry.isCombo) continue
@@ -347,36 +401,60 @@
   let comboEntriesCount = $derived(catalogEntries.filter((e) => e.isCombo).length)
 
   let filteredBrowserEntries = $derived.by(() => {
-    const q = browserSearch.trim().toLowerCase()
-    return catalogEntries
-      .filter((entry) => {
-        if (browserProvider === '__combos__' && !entry.isCombo) return false
-        if (
-          browserProvider !== '__all__' &&
-          browserProvider !== '__combos__' &&
-          entry.providerKey !== browserProvider
-        ) {
-          return false
-        }
-        if (q) {
-          const hit =
-            entry.id.toLowerCase().includes(q) ||
-            entry.label.toLowerCase().includes(q) ||
-            entry.providerName.toLowerCase().includes(q)
-          if (!hit) return false
-        }
-        if (browserModality !== 'all' && !entry.isCombo) {
-          const mod = getModelModalities(entry.id)
-          if (browserModality === 'reasoning' && !mod.reasoning) return false
-          if (browserModality === 'image' && !mod.input.image) return false
-          if (browserModality === 'doc' && !mod.input.doc) return false
-          if (browserModality === 'audio' && !mod.input.audio) return false
-          if (browserModality === 'video' && !mod.input.video) return false
-        }
-        return true
-      })
-      .slice(0, 120)
+    if (!modelBrowserOpen) return []
+    const parsed = parseSearchQuery(browserSearch)
+    const out: CatalogEntry[] = []
+    for (let i = 0; i < catalogEntries.length; i++) {
+      const entry = catalogEntries[i]
+      if (browserProvider === '__combos__' && !entry.isCombo) continue
+      if (
+        browserProvider !== '__all__' &&
+        browserProvider !== '__combos__' &&
+        entry.providerKey !== browserProvider
+      ) {
+        continue
+      }
+      if (!parsed.isEmpty && !matchesPrecomputedSearch(entry.searchText, parsed)) {
+        continue
+      }
+      if (browserModality !== 'all') {
+        if (entry.isCombo) continue
+        const mod = getModelModalities(entry.id)
+        if (browserModality === 'reasoning' && !mod.reasoning) continue
+        if (browserModality === 'image' && !mod.input.image) continue
+        if (browserModality === 'doc' && !mod.input.doc) continue
+        if (browserModality === 'audio' && !mod.input.audio) continue
+        if (browserModality === 'video' && !mod.input.video) continue
+      }
+      out.push(entry)
+    }
+    return out
   })
+
+  // Virtualized slice: at most ~18 rows live in the DOM regardless of catalog size.
+  let virtualStart = $derived(
+    Math.max(0, Math.floor(browserScrollTop / BROWSER_ROW_HEIGHT) - BROWSER_OVERSCAN),
+  )
+  let virtualEnd = $derived(
+    Math.min(
+      filteredBrowserEntries.length,
+      Math.ceil((browserScrollTop + BROWSER_VIEWPORT_HEIGHT) / BROWSER_ROW_HEIGHT) + BROWSER_OVERSCAN,
+    ),
+  )
+  let visibleBrowserEntries = $derived(filteredBrowserEntries.slice(virtualStart, virtualEnd))
+  let virtualTotalHeight = $derived(filteredBrowserEntries.length * BROWSER_ROW_HEIGHT)
+  let virtualOffsetY = $derived(virtualStart * BROWSER_ROW_HEIGHT)
+
+  let browserScrollRaf: number | null = null
+  function handleBrowserScroll(e: Event) {
+    const target = e.currentTarget as HTMLDivElement
+    const nextTop = target.scrollTop
+    if (browserScrollRaf !== null) return
+    browserScrollRaf = requestAnimationFrame(() => {
+      browserScrollRaf = null
+      browserScrollTop = nextTop
+    })
+  }
 
   // Quick-pick suggestions on empty state
   let quickPickModels = $derived.by(() => {
@@ -775,6 +853,27 @@
 
     const parsedMaxTok = maxTokens.trim() !== '' ? Number(maxTokens.trim()) : NaN
 
+    let pendingContent = ''
+    let pendingReasoning = ''
+    let deltaRaf: number | null = null
+    const flushDeltas = () => {
+      deltaRaf = null
+      const last = turns[turns.length - 1]
+      if (!last || !last.pending) {
+        pendingContent = ''
+        pendingReasoning = ''
+        return
+      }
+      if (pendingContent) {
+        last.content += pendingContent
+        pendingContent = ''
+      }
+      if (pendingReasoning) {
+        last.reasoning = (last.reasoning || '') + pendingReasoning
+        pendingReasoning = ''
+      }
+    }
+
     try {
       const result = await api.playgroundChatStream(
         {
@@ -790,13 +889,18 @@
         {
           signal: ac.signal,
           onDelta: (kind, chunk) => {
-            const last = turns[turns.length - 1]
-            if (!last || !last.pending) return
-            if (kind === 'content') last.content += chunk
-            else last.reasoning = (last.reasoning || '') + chunk
+            if (kind === 'content') pendingContent += chunk
+            else pendingReasoning += chunk
+            if (deltaRaf === null) {
+              deltaRaf = requestAnimationFrame(flushDeltas)
+            }
           },
         },
       )
+      if (deltaRaf !== null) {
+        cancelAnimationFrame(deltaRaf)
+        flushDeltas()
+      }
       const last = turns[turns.length - 1]
       if (last) {
         last.pending = false
@@ -906,8 +1010,12 @@
   }
 
   function openModelBrowser(): void {
+    browserSearchInput = ''
     browserSearch = ''
     modelBrowserOpen = !modelBrowserOpen
+    if (modelBrowserOpen) {
+      requestAnimationFrame(() => browserSearchEl?.focus())
+    }
   }
 
   function onKeydown(e: KeyboardEvent): void {
@@ -942,7 +1050,7 @@
   {#if isDraggingFile}
     <div
       transition:fade={{ duration: 140 }}
-      class="pointer-events-none absolute inset-0 z-50 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-brand-500 bg-surface/90 backdrop-blur-[2px]"
+      class="pointer-events-none absolute inset-0 z-50 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-brand-500 bg-surface/95"
     >
       <div class="flex size-12 items-center justify-center rounded-2xl bg-brand-500/15 text-brand-500">
         <Upload class="size-6" />
@@ -1019,33 +1127,40 @@
           </button>
         </div>
 
-        <!-- 2-Column Provider & Model Browser Popover -->
+        <!-- 2-Column Provider & Model Browser Popover (virtualized right pane for instant open & search) -->
         {#if modelBrowserOpen}
           <div
-            transition:fly={{ y: -6, duration: 150 }}
             class="absolute left-0 top-full z-40 mt-2 w-[min(92vw,680px)] overflow-hidden rounded-2xl border border-border bg-surface shadow-[var(--shadow-elev)]"
           >
             <!-- Search + Modality Filters Header -->
-            <div class="border-b border-border bg-surface-2/60 p-3 space-y-2">
+            <div class="border-b border-border bg-surface-2/60 p-2.5 space-y-2">
               <div class="relative">
                 <Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-text-muted" />
                 <input
+                  bind:this={browserSearchEl}
                   type="text"
-                  bind:value={browserSearch}
-                  placeholder="Search models, providers, or combos..."
+                  bind:value={browserSearchInput}
+                  placeholder="Search models, providers, or combos (e.g. claude -haiku)..."
                   aria-label="Filter models in browser"
-                  class="h-8 w-full rounded-lg border border-border bg-surface pl-8 pr-7 text-xs text-text-main placeholder:text-text-subtle focus:border-brand-500 focus:outline-none"
+                  class="h-8 w-full rounded-lg border border-border bg-surface pl-8 pr-16 text-xs text-text-main placeholder:text-text-subtle focus:border-brand-500 focus:outline-none"
                 />
-                {#if browserSearch}
-                  <button
-                    type="button"
-                    onclick={() => (browserSearch = '')}
-                    class="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-text-muted hover:text-text-main cursor-pointer"
-                    aria-label="Clear search"
-                  >
-                    <X class="size-3.5" />
-                  </button>
-                {/if}
+                <div class="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                  <span class="font-mono text-[10px] text-text-subtle tabular-nums">{filteredBrowserEntries.length}</span>
+                  {#if browserSearchInput}
+                    <button
+                      type="button"
+                      onclick={() => {
+                        browserSearchInput = ''
+                        browserSearch = ''
+                        browserSearchEl?.focus()
+                      }}
+                      class="rounded p-0.5 text-text-muted hover:text-text-main cursor-pointer"
+                      aria-label="Clear search"
+                    >
+                      <X class="size-3.5" />
+                    </button>
+                  {/if}
+                </div>
               </div>
 
               <div class="flex flex-wrap items-center gap-1">
@@ -1063,10 +1178,10 @@
               </div>
             </div>
 
-            <!-- 2-Column Body: Left Provider Rail + Right Model List -->
+            <!-- 2-Column Body: Left Provider Rail + Virtualized Right Model List -->
             <div class="flex flex-col sm:flex-row h-[340px]">
               <!-- Left Rail: Providers & Combos -->
-              <div class="flex sm:flex-col gap-1 overflow-x-auto sm:overflow-y-auto border-b sm:border-b-0 sm:border-r border-border bg-surface-2/30 p-2 sm:w-48 shrink-0">
+              <div class="flex sm:flex-col gap-1 overflow-x-auto sm:overflow-y-auto border-b sm:border-b-0 sm:border-r border-border bg-surface-2/30 p-2 sm:w-48 shrink-0 custom-scrollbar">
                 <button
                   type="button"
                   onclick={() => (browserProvider = '__all__')}
@@ -1116,16 +1231,21 @@
                 {/each}
               </div>
 
-              <!-- Right Pane: Matching Models -->
-              <div class="min-h-0 flex-1 overflow-y-auto p-2 space-y-0.5">
+              <!-- Right Pane: Virtualized Matching Models -->
+              <div
+                bind:this={browserListEl}
+                onscroll={handleBrowserScroll}
+                class="min-h-0 flex-1 overflow-y-auto px-2 py-1 custom-scrollbar"
+              >
                 {#if filteredBrowserEntries.length === 0}
                   <div class="flex h-full flex-col items-center justify-center gap-1.5 text-center text-xs text-text-muted py-10">
                     <Search class="size-5 opacity-40" />
                     <p>No models match your filter.</p>
-                    {#if browserSearch || browserModality !== 'all' || browserProvider !== '__all__'}
+                    {#if browserSearchInput || browserModality !== 'all' || browserProvider !== '__all__'}
                       <button
                         type="button"
                         onclick={() => {
+                          browserSearchInput = ''
                           browserSearch = ''
                           browserModality = 'all'
                           browserProvider = '__all__'
@@ -1137,45 +1257,50 @@
                     {/if}
                   </div>
                 {:else}
-                  {#each filteredBrowserEntries as entry (entry.id)}
-                    {@const isSelected = modelId.trim() === entry.id}
-                    <button
-                      type="button"
-                      onclick={() => selectModel(entry.id)}
-                      class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors cursor-pointer {isSelected
-                        ? 'bg-brand-500/12 text-brand-600 dark:text-brand-400'
-                        : 'text-text-main hover:bg-surface-2'}"
-                    >
-                      <div class="flex min-w-0 flex-1 items-center gap-2">
-                        {#if entry.isCombo}
-                          <Layers class="size-3.5 shrink-0 text-brand-500" />
-                        {:else}
-                          <ProviderArtwork id={entry.providerKey} alt={entry.providerName} class="size-3.5 shrink-0 rounded object-contain" />
-                        {/if}
-                        <div class="min-w-0 flex-1">
-                          <div class="truncate font-mono text-xs font-medium">{entry.label}</div>
-                          {#if browserProvider === '__all__' || browserProvider === '__combos__'}
-                            <div class="truncate text-[10px] text-text-muted">
-                              {entry.isCombo ? 'Combo routing' : `${entry.providerName} · ${entry.id}`}
+                  <div style="height: {virtualTotalHeight}px; position: relative;">
+                    <div style="transform: translateY({virtualOffsetY}px); will-change: transform;">
+                      {#each visibleBrowserEntries as entry (entry.id)}
+                        {@const isSelected = modelId.trim() === entry.id}
+                        <button
+                          type="button"
+                          onclick={() => selectModel(entry.id)}
+                          style="height: {BROWSER_ROW_HEIGHT}px;"
+                          class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 text-left transition-colors cursor-pointer {isSelected
+                            ? 'bg-brand-500/12 text-brand-600 dark:text-brand-400'
+                            : 'text-text-main hover:bg-surface-2'}"
+                        >
+                          <div class="flex min-w-0 flex-1 items-center gap-2">
+                            {#if entry.isCombo}
+                              <Layers class="size-3.5 shrink-0 text-brand-500" />
+                            {:else}
+                              <ProviderArtwork id={entry.providerKey} alt={entry.providerName} class="size-3.5 shrink-0 rounded object-contain" />
+                            {/if}
+                            <div class="min-w-0 flex-1">
+                              <div class="truncate font-mono text-xs font-medium leading-tight">{entry.label}</div>
+                              {#if browserProvider === '__all__' || browserProvider === '__combos__'}
+                                <div class="truncate text-[10px] text-text-muted leading-tight mt-0.5">
+                                  {entry.isCombo ? 'Combo routing' : `${entry.providerName} · ${entry.id}`}
+                                </div>
+                              {/if}
                             </div>
-                          {/if}
-                        </div>
-                      </div>
+                          </div>
 
-                      <div class="flex shrink-0 items-center gap-1.5">
-                        {#if !entry.isCombo}
-                          <ModelModalityIcons modelId={entry.id} size="xs" showExtras={false} />
-                        {:else}
-                          <span class="rounded bg-brand-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-brand-500">
-                            combo
-                          </span>
-                        {/if}
-                        {#if isSelected}
-                          <Check class="size-3.5 shrink-0 text-brand-500" />
-                        {/if}
-                      </div>
-                    </button>
-                  {/each}
+                          <div class="flex shrink-0 items-center gap-1.5">
+                            {#if !entry.isCombo}
+                              <ModelModalityIcons modelId={entry.id} size="xs" showExtras={false} />
+                            {:else}
+                              <span class="rounded bg-brand-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-brand-500">
+                                combo
+                              </span>
+                            {/if}
+                            {#if isSelected}
+                              <Check class="size-3.5 shrink-0 text-brand-500" />
+                            {/if}
+                          </div>
+                        </button>
+                      {/each}
+                    </div>
+                  </div>
                 {/if}
               </div>
             </div>

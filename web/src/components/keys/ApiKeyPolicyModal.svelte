@@ -373,7 +373,7 @@
 <svelte:window onkeydown={onKeydown} />
 
 <div
-  class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
+  class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
   onclick={(e) => {
     if (e.target === e.currentTarget) onClose()
   }}
@@ -864,14 +864,16 @@
   </div>
 </div>
 
-<ModelPickerModal
-  isOpen={isModelPickerOpen}
-  target="key"
-  connections={pickerConnections}
-  providerNodes={pickerProviderNodes}
-  combos={pickerCombos}
-  addedModelValues={models}
-  onSelect={selectModel}
-  onDeselect={deselectModel}
-  onClose={() => (isModelPickerOpen = false)}
-/>
+{#if isModelPickerOpen}
+  <ModelPickerModal
+    isOpen={isModelPickerOpen}
+    target="key"
+    connections={pickerConnections}
+    providerNodes={pickerProviderNodes}
+    combos={pickerCombos}
+    addedModelValues={models}
+    onSelect={selectModel}
+    onDeselect={deselectModel}
+    onClose={() => (isModelPickerOpen = false)}
+  />
+{/if}

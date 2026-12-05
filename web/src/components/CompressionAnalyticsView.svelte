@@ -190,152 +190,135 @@
   let trendUnavailable = $derived(since === 'all')
 </script>
 
-<div class="space-y-6">
-  <!-- Section picker and window selector on the left, the action menu on the
-       right, and what the section reports under them. Auto-refresh, manual
-       refresh, and both exports were four more controls in this row, which is
-       what made it wrap on a narrow window; they moved into one menu
-       (issue #209). -->
-  <div class="space-y-2">
-    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-      <div class="flex min-w-0 flex-wrap items-center gap-2">
-        {@render headerLeft?.()}
+<div class="space-y-3">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+      {@render headerLeft?.()}
 
-        <!-- Window selector: the shared Usage dropdown, with the custom input
-             enabled now that the endpoint resolves <n>d / <n>h like the
-             Overview does. -->
-        <PeriodSelect
-          value={since}
-          busy={loading}
-          onChange={(next) => {
-            since = next
-            loadData()
-          }}
-        />
-      </div>
-
-      <Menu label="Compression analytics actions" minWidth="14rem">
-        <MenuItem
-          label="Auto-refresh"
-          icon="sync"
-          checkbox
-          note="15s"
-          pressed={autoRefresh}
-          onSelect={() => (autoRefresh = !autoRefresh)}
-        />
-        <MenuItem label="Refresh now" icon="refresh" disabled={loading} onSelect={loadData} />
-        <div class="my-1 border-t border-border-subtle" role="separator"></div>
-        <MenuItem label="Export CSV" icon="download" onSelect={exportCSV} />
-        <MenuItem label="Export JSON" icon="data_object" onSelect={exportJSON} />
-      </Menu>
+      <PeriodSelect
+        value={since}
+        busy={loading}
+        onChange={(next) => {
+          since = next
+          loadData()
+        }}
+      />
     </div>
 
-    <p class="text-sm text-text-muted">
-      Prompt token reduction, engine execution efficiency, and savings telemetry.
-    </p>
+    <Menu label="Compression analytics actions" minWidth="14rem">
+      <MenuItem
+        label="Auto-refresh"
+        icon="sync"
+        checkbox
+        note="15s"
+        pressed={autoRefresh}
+        onSelect={() => (autoRefresh = !autoRefresh)}
+      />
+      <MenuItem label="Refresh now" icon="refresh" disabled={loading} onSelect={loadData} />
+      <div class="my-1 border-t border-border-subtle" role="separator"></div>
+      <MenuItem label="Export CSV" icon="download" onSelect={exportCSV} />
+      <MenuItem label="Export JSON" icon="data_object" onSelect={exportJSON} />
+    </Menu>
   </div>
 
   <!-- Hero StatCards -->
-  <!-- Seven cards over track counts that divide them evenly. `lg:grid-cols-7`
-       with six cards inside left the ROI card outside the grid, where it spanned
-       nothing and left an empty column on wide screens (issue #200). -->
-  <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
+  <div class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
     <!-- Total Requests -->
-    <div class="rounded-2xl border border-border bg-surface p-4 shadow-sm flex flex-col justify-between">
+    <div class="rounded-xl border border-border bg-surface px-3 py-2 flex flex-col justify-between">
       <div class="flex items-center justify-between text-text-muted">
-        <span class="text-xs font-medium uppercase tracking-wider">Total Requests</span>
-        <span class="material-symbols-outlined text-[20px] text-brand-500">compress</span>
+        <span class="text-[10px] font-semibold uppercase tracking-wide">Total Requests</span>
+        <span class="material-symbols-outlined text-[16px] text-brand-500">compress</span>
       </div>
-      <div class="mt-3">
-        <div class="text-2xl font-bold text-text-main">{totalAttempts.toLocaleString()}</div>
-        <p class="text-xs text-text-subtle mt-1 truncate">
+      <div class="mt-1">
+        <div class="text-lg sm:text-xl font-bold text-text-main tabular-nums">{totalAttempts.toLocaleString()}</div>
+        <p class="text-[10px] text-text-subtle truncate">
           {stats?.totalSkipped ? `${stats.totalSkipped} skipped` : 'Processed runs'}
         </p>
       </div>
     </div>
 
     <!-- Tokens Saved -->
-    <div class="rounded-2xl border border-border bg-surface p-4 shadow-sm flex flex-col justify-between">
+    <div class="rounded-xl border border-border bg-surface px-3 py-2 flex flex-col justify-between">
       <div class="flex items-center justify-between text-text-muted">
-        <span class="text-xs font-medium uppercase tracking-wider">Tokens Saved</span>
-        <span class="material-symbols-outlined text-[20px] text-emerald-500">token</span>
+        <span class="text-[10px] font-semibold uppercase tracking-wide">Tokens Saved</span>
+        <span class="material-symbols-outlined text-[16px] text-emerald-500">token</span>
       </div>
-      <div class="mt-3">
-        <div class="text-2xl font-bold text-emerald-500">
+      <div class="mt-1">
+        <div class="text-lg sm:text-xl font-bold text-emerald-500 tabular-nums">
           {(stats?.totalTokensSaved ?? 0).toLocaleString()}
         </div>
-        <p class="text-xs text-text-subtle mt-1 truncate">Prompt reduction</p>
+        <p class="text-[10px] text-text-subtle truncate">Prompt reduction</p>
       </div>
     </div>
 
     <!-- Avg Savings -->
-    <div class="rounded-2xl border border-border bg-surface p-4 shadow-sm flex flex-col justify-between">
+    <div class="rounded-xl border border-border bg-surface px-3 py-2 flex flex-col justify-between">
       <div class="flex items-center justify-between text-text-muted">
-        <span class="text-xs font-medium uppercase tracking-wider">Avg Savings</span>
-        <span class="material-symbols-outlined text-[20px] text-blue-400">percent</span>
+        <span class="text-[10px] font-semibold uppercase tracking-wide">Avg Savings</span>
+        <span class="material-symbols-outlined text-[16px] text-blue-400">percent</span>
       </div>
-      <div class="mt-3">
-        <div class="text-2xl font-bold text-text-main">
+      <div class="mt-1">
+        <div class="text-lg sm:text-xl font-bold text-text-main tabular-nums">
           {stats?.avgSavingsPct ? `${stats.avgSavingsPct}%` : '0%'}
         </div>
-        <p class="text-xs text-text-subtle mt-1 truncate">Per request savings</p>
+        <p class="text-[10px] text-text-subtle truncate">Per request savings</p>
       </div>
     </div>
 
     <!-- Avg Duration -->
-    <div class="rounded-2xl border border-border bg-surface p-4 shadow-sm flex flex-col justify-between">
+    <div class="rounded-xl border border-border bg-surface px-3 py-2 flex flex-col justify-between">
       <div class="flex items-center justify-between text-text-muted">
-        <span class="text-xs font-medium uppercase tracking-wider">Avg Duration</span>
-        <span class="material-symbols-outlined text-[20px] text-purple-400">timer</span>
+        <span class="text-[10px] font-semibold uppercase tracking-wide">Avg Duration</span>
+        <span class="material-symbols-outlined text-[16px] text-purple-400">timer</span>
       </div>
-      <div class="mt-3">
-        <div class="text-2xl font-bold text-text-main">
+      <div class="mt-1">
+        <div class="text-lg sm:text-xl font-bold text-text-main tabular-nums">
           {stats?.avgDurationMs ?? 0}ms
         </div>
-        <p class="text-xs text-text-subtle mt-1 truncate">Compression overhead</p>
+        <p class="text-[10px] text-text-subtle truncate">Compression overhead</p>
       </div>
     </div>
 
     <!-- Usage Receipts -->
-    <div class="rounded-2xl border border-border bg-surface p-4 shadow-sm flex flex-col justify-between">
+    <div class="rounded-xl border border-border bg-surface px-3 py-2 flex flex-col justify-between">
       <div class="flex items-center justify-between text-text-muted">
-        <span class="text-xs font-medium uppercase tracking-wider">Receipts</span>
-        <span class="material-symbols-outlined text-[20px] text-cyan-400">receipt_long</span>
+        <span class="text-[10px] font-semibold uppercase tracking-wide">Receipts</span>
+        <span class="material-symbols-outlined text-[16px] text-cyan-400">receipt_long</span>
       </div>
-      <div class="mt-3">
-        <div class="text-2xl font-bold text-text-main">
+      <div class="mt-1">
+        <div class="text-lg sm:text-xl font-bold text-text-main tabular-nums">
           {(stats?.realUsage?.requestsWithReceipts ?? 0).toLocaleString()}
         </div>
-        <p class="text-xs text-text-subtle mt-1 truncate">
+        <p class="text-[10px] text-text-subtle truncate">
           {(stats?.realUsage?.totalTokens ?? 0).toLocaleString()} real tokens
         </p>
       </div>
     </div>
 
     <!-- Est. Cost Saved -->
-    <div class="rounded-2xl border border-border bg-surface p-4 shadow-sm flex flex-col justify-between">
+    <div class="rounded-xl border border-border bg-surface px-3 py-2 flex flex-col justify-between">
       <div class="flex items-center justify-between text-text-muted">
-        <span class="text-xs font-medium uppercase tracking-wider">Est. Saved</span>
-        <span class="material-symbols-outlined text-[20px] text-emerald-400">attach_money</span>
+        <span class="text-[10px] font-semibold uppercase tracking-wide">Est. Saved</span>
+        <span class="material-symbols-outlined text-[16px] text-emerald-400">attach_money</span>
       </div>
-      <div class="mt-3">
-        <div class="text-2xl font-bold text-emerald-500">
+      <div class="mt-1">
+        <div class="text-lg sm:text-xl font-bold text-emerald-500 tabular-nums">
           {costIn(stats?.realUsage?.estimatedUsdSaved ?? 0)}
         </div>
-        <p class="text-xs text-text-subtle mt-1 truncate">Estimated USD saved</p>
+        <p class="text-[10px] text-text-subtle truncate">Estimated USD saved</p>
       </div>
     </div>
     <!-- ROI Speed -->
-    <div class="rounded-2xl border border-border bg-surface p-4 shadow-sm flex flex-col justify-between col-span-2 sm:col-span-1 lg:col-span-2 xl:col-span-1">
+    <div class="rounded-xl border border-border bg-surface px-3 py-2 flex flex-col justify-between col-span-2 sm:col-span-1 lg:col-span-2 xl:col-span-1">
       <div class="flex items-center justify-between text-text-muted">
-        <span class="text-xs font-medium uppercase tracking-wider">ROI Speed</span>
-        <span class="material-symbols-outlined text-[20px] text-emerald-400">bolt</span>
+        <span class="text-[10px] font-semibold uppercase tracking-wide">ROI Speed</span>
+        <span class="material-symbols-outlined text-[16px] text-emerald-400">bolt</span>
       </div>
-      <div class="mt-3">
-        <div class="text-2xl font-bold text-emerald-500">
-          {(stats?.roiTokensPerMs ?? 0).toLocaleString()} <span class="text-xs font-normal text-text-muted">tok/ms</span>
+      <div class="mt-1">
+        <div class="text-lg sm:text-xl font-bold text-emerald-500 tabular-nums">
+          {(stats?.roiTokensPerMs ?? 0).toLocaleString()} <span class="text-[10px] font-normal text-text-muted">tok/ms</span>
         </div>
-        <p class="text-xs text-text-subtle mt-1 truncate">
+        <p class="text-[10px] text-text-subtle truncate">
           ~{Math.round((stats?.roiTokensPerMs ?? 0) * 1000).toLocaleString()} tokens/sec
         </p>
       </div>

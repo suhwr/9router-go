@@ -1,6 +1,13 @@
 <script module lang="ts">
   import type { ResolvedPickerExtras } from './pickerExtras'
+
+  const CACHE_TTL_MS = 30_000
   let cachedPickerExtras: ResolvedPickerExtras | null = null
+  let cachedPickerExtrasAt = 0
+
+  let cachedLiveModels: Record<string, unknown[]> | null = null
+  let cachedLiveModelsKey = ''
+  let cachedLiveModelsAt = 0
 </script>
 
 <script lang="ts">
@@ -11,9 +18,11 @@
   import {
     LIVE_CATALOG_PROVIDERS,
     fetchLiveProviderModels,
+    liveCatalogConnectionsKey,
     resolveFilteredCombos,
     resolveFilteredGroups,
     resolveModelPickerGroups,
+    sliceVisiblePickerGroups,
   } from './pickerData'
   import { getComboModels, hasVision, hasReasoning } from './types'
   import { EMPTY_PICKER_EXTRAS, loadPickerExtras } from './pickerExtras'
@@ -56,40 +65,98 @@
     onClose,
   }: Props = $props()
 
+  const INITIAL_TOTAL_BUDGET = 72
+  const BUDGET_STEP = 80
+  const PER_GROUP_CAP = 18
+
   /**
    * Live catalogues for the CLI-tool providers, keyed by provider id. These
    * change upstream faster than the static bundle, so the picker reads them
    * from the gateway (which resolves the capability block server-side).
    */
-  let liveModels = $state<Record<string, unknown[]>>({})
+  let liveModels = $state<Record<string, unknown[]>>(cachedLiveModels ?? {})
 
-  // One request per active connection of each live-catalog provider, in one
-  // batch, flattened and deduped by model id (upstream useLiveProviderModels).
-  // A failed fetch leaves that provider on the static bundle instead of
-  // emptying it.
+  let searchInput = $state('')
+  let debouncedQuery = $state('')
+  let selectedProviderId = $state<string>('__all__')
+  let totalBudget = $state(INITIAL_TOTAL_BUDGET)
+  let expandedGroupIds = $state<Set<string>>(new Set())
+  let searchEl = $state<HTMLInputElement | null>(null)
+  let scrollEl = $state<HTMLDivElement | null>(null)
+  let fetchedExtras = $state<ResolvedPickerExtras>(cachedPickerExtras ?? EMPTY_PICKER_EXTRAS)
+
+  // Light debounce keeps typing completely fluid on low-end devices while
+  // clearing immediately when the field is emptied.
+  $effect(() => {
+    const q = searchInput
+    if (!q.trim()) {
+      debouncedQuery = ''
+      return
+    }
+    const timer = setTimeout(() => {
+      debouncedQuery = q
+    }, 60)
+    return () => clearTimeout(timer)
+  })
+
+  // Reset pagination/scroll when query or provider filter changes.
+  $effect(() => {
+    void debouncedQuery
+    void selectedProviderId
+    totalBudget = INITIAL_TOTAL_BUDGET
+    expandedGroupIds = new Set()
+    if (scrollEl) scrollEl.scrollTop = 0
+  })
+
+  // One request per active connection of each live-catalog provider, cached
+  // briefly across rapid re-opens for the same connection set.
   $effect(() => {
     if (!isOpen) return
+    const key = liveCatalogConnectionsKey(connections, LIVE_CATALOG_PROVIDERS)
+    if (!key) return
+    const now = Date.now()
+    if (cachedLiveModels && cachedLiveModelsKey === key && now - cachedLiveModelsAt < CACHE_TTL_MS) {
+      if (liveModels !== cachedLiveModels) liveModels = cachedLiveModels
+      return
+    }
+    let cancelled = false
     void fetchLiveProviderModels(connections, LIVE_CATALOG_PROVIDERS, (id) =>
       api.getConnectionModels(id)
     ).then((next) => {
+      if (cancelled) return
+      cachedLiveModels = next
+      cachedLiveModelsKey = key
+      cachedLiveModelsAt = Date.now()
       liveModels = next
     })
+    return () => {
+      cancelled = true
+    }
   })
-  let searchQuery = $state('')
-  let parsedQuery = $derived(parseSearchQuery(searchQuery))
-  let fetchedExtras = $state<ResolvedPickerExtras>(cachedPickerExtras ?? EMPTY_PICKER_EXTRAS)
 
   $effect(() => {
-    if (isOpen) {
-      searchQuery = ''
-      // Upstream parity (ComboFormModal fetchModalData): aliases drive
-      // passthrough + custom-node rows; customs/disabled complete the merge.
-      // One batch, one write: three chained fetches each published their own
-      // $state and rebuilt the whole pill list on every settle (#61).
-      void loadPickerExtras(api).then((extras) => {
-        cachedPickerExtras = extras
-        fetchedExtras = extras
-      })
+    if (!isOpen) return
+    searchInput = ''
+    debouncedQuery = ''
+    selectedProviderId = '__all__'
+    totalBudget = INITIAL_TOTAL_BUDGET
+    expandedGroupIds = new Set()
+    requestAnimationFrame(() => searchEl?.focus())
+
+    const now = Date.now()
+    if (cachedPickerExtras && now - cachedPickerExtrasAt < CACHE_TTL_MS) {
+      if (fetchedExtras !== cachedPickerExtras) fetchedExtras = cachedPickerExtras
+      return
+    }
+    let cancelled = false
+    void loadPickerExtras(api).then((extras) => {
+      if (cancelled) return
+      cachedPickerExtras = extras
+      cachedPickerExtrasAt = Date.now()
+      fetchedExtras = extras
+    })
+    return () => {
+      cancelled = true
     }
   })
 
@@ -101,22 +168,59 @@
     return pushEscapeHandler(() => onClose())
   })
 
+  let parsedQuery = $derived(parseSearchQuery(searchInput))
+
+  // O(1) lookup for selected state instead of O(M) .includes() per pill.
+  let addedSet = $derived(new Set(addedModelValues))
+
+  // Gate all catalog building and filtering on `isOpen` so closed pickers
+  // mounted in parent views cost zero CPU/memory.
   let groups = $derived(
-    resolveModelPickerGroups(connections, providerNodes, {
-      modelAliases: modelAliases ?? fetchedExtras.modelAliases,
-      customModels: customModels ?? fetchedExtras.customModels,
-      disabledModels: disabledModels ?? fetchedExtras.disabledModels,
-      deprecations: deprecations ?? fetchedExtras.deprecations,
-      liveModels,
+    isOpen
+      ? resolveModelPickerGroups(connections, providerNodes, {
+          modelAliases: modelAliases ?? fetchedExtras.modelAliases,
+          customModels: customModels ?? fetchedExtras.customModels,
+          disabledModels: disabledModels ?? fetchedExtras.disabledModels,
+          deprecations: deprecations ?? fetchedExtras.deprecations,
+          liveModels,
+        })
+      : []
+  )
+
+  let filteredCombos = $derived(
+    isOpen ? resolveFilteredCombos(combos, currentComboName, debouncedQuery, target) : []
+  )
+
+  let filteredGroups = $derived(
+    isOpen ? resolveFilteredGroups(groups, debouncedQuery, target) : []
+  )
+
+  let activeGroups = $derived.by(() => {
+    if (selectedProviderId === '__all__') return filteredGroups
+    if (selectedProviderId === '__combos__') return []
+    return filteredGroups.filter((g) => g.id === selectedProviderId)
+  })
+
+  let showCombosSection = $derived(
+    filteredCombos.length > 0 &&
+      (selectedProviderId === '__all__' || selectedProviderId === '__combos__')
+  )
+
+  let visibleSlice = $derived(
+    sliceVisiblePickerGroups(activeGroups, {
+      totalBudget,
+      perGroupCap:
+        selectedProviderId !== '__all__' || debouncedQuery.trim() !== '' ? 0 : PER_GROUP_CAP,
+      expandedGroupIds,
     })
   )
-  let filteredCombos = $derived(
-    resolveFilteredCombos(combos, currentComboName, searchQuery, target)
+
+  let totalMatchingCount = $derived(
+    filteredCombos.length + filteredGroups.reduce((sum, g) => sum + g.models.length, 0)
   )
-  let filteredGroups = $derived(resolveFilteredGroups(groups, searchQuery, target))
 
   function handleToggle(val: string) {
-    if (addedModelValues.includes(val)) {
+    if (addedSet.has(val)) {
       if (onDeselect) {
         onDeselect(val)
       } else {
@@ -128,7 +232,30 @@
   }
 
   function clearSearch() {
-    searchQuery = ''
+    searchInput = ''
+    debouncedQuery = ''
+    searchEl?.focus()
+  }
+
+  function expandGroup(groupId: string, needed: number) {
+    const next = new Set(expandedGroupIds)
+    next.add(groupId)
+    expandedGroupIds = next
+    if (needed > 0) {
+      totalBudget += needed
+    }
+  }
+
+  function showMoreModels() {
+    totalBudget += BUDGET_STEP
+  }
+
+  function handleListScroll(e: Event) {
+    if (visibleSlice.hiddenModels <= 0) return
+    const el = e.currentTarget as HTMLDivElement
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 120) {
+      totalBudget += BUDGET_STEP
+    }
   }
 
   function comboHasVision(c: Combo): boolean {
@@ -143,32 +270,32 @@
 </script>
 
 {#if isOpen}
-  <div class="fixed inset-0 z-[70] flex items-center justify-center p-4">
-    <!-- Overlay -->
-    <div class="absolute inset-0 bg-black/50 backdrop-blur-[2px] fade-in" onclick={onClose} aria-hidden="true"></div>
+  <div class="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-4">
+    <!-- Overlay (plain scrim without backdrop-blur for smooth rendering on low-end devices) -->
+    <div class="absolute inset-0 bg-black/55" onclick={onClose} aria-hidden="true"></div>
 
     <div
-      class="relative w-full max-w-md bg-surface border border-border-subtle rounded-[14px] shadow-[var(--shadow-elev)] fade-in overflow-hidden flex flex-col max-h-[85vh] z-10 p-4!"
+      class="relative w-full max-w-lg bg-surface border border-border-subtle rounded-[14px] shadow-[var(--shadow-elev)] overflow-hidden flex flex-col max-h-[85vh] z-10 p-3.5 sm:p-4"
       role="dialog"
       aria-modal="true"
     >
       <!-- Header (traffic lights + title) -->
-      <div class="flex items-center justify-between p-2 border-b border-border-subtle -m-4 mb-4">
-        <div class="flex items-center">
-          <div class="hidden md:flex items-center gap-2 mr-4 ml-2">
+      <div class="flex items-center justify-between px-3 py-2 border-b border-border-subtle -mx-3.5 -mt-3.5 sm:-mx-4 sm:-mt-4 mb-3">
+        <div class="flex items-center min-w-0">
+          <div class="hidden md:flex items-center gap-2 mr-3">
             <button
               type="button"
               onclick={onClose}
               aria-label="Close"
               title="Close"
-              class="w-4 h-4 rounded-full bg-[#FF5F56] hover:brightness-90 transition-all cursor-pointer flex items-center justify-center group"
+              class="w-3.5 h-3.5 rounded-full bg-[#FF5F56] hover:brightness-90 transition-colors cursor-pointer flex items-center justify-center group"
             >
-              <span class="material-symbols-outlined notranslate text-[10px] text-white opacity-0 group-hover:opacity-100 transition-opacity leading-none" translate="no">close</span>
+              <span class="material-symbols-outlined notranslate text-[9px] text-white opacity-0 group-hover:opacity-100 transition-opacity leading-none" translate="no">close</span>
             </button>
-            <div class="w-4 h-4 rounded-full bg-[#3a3a3a]/20 dark:bg-white/15 cursor-not-allowed"></div>
-            <div class="w-4 h-4 rounded-full bg-[#3a3a3a]/20 dark:bg-white/15 cursor-not-allowed"></div>
+            <div class="w-3.5 h-3.5 rounded-full bg-[#3a3a3a]/20 dark:bg-white/15 cursor-not-allowed"></div>
+            <div class="w-3.5 h-3.5 rounded-full bg-[#3a3a3a]/20 dark:bg-white/15 cursor-not-allowed"></div>
           </div>
-          <h2 class="text-lg font-semibold text-text-main">
+          <h2 class="text-sm sm:text-base font-semibold text-text-main truncate">
             {target === 'vision'
               ? 'Add Vision Model'
               : target === 'audio'
@@ -181,49 +308,53 @@
                       ? 'Models this key may call'
                       : 'Add Model to Combo'}
           </h2>
+          <span class="ml-2 rounded-full bg-surface-2 px-2 py-0.5 font-mono text-[10px] font-medium text-text-muted tabular-nums shrink-0">
+            {totalMatchingCount}
+          </span>
         </div>
         <button
           type="button"
           onclick={onClose}
           aria-label="Close"
-          class="md:hidden p-1.5 rounded-[10px] text-text-muted hover:bg-surface-2 hover:text-text-main transition-colors"
+          class="md:hidden p-1 rounded-lg text-text-muted hover:bg-surface-2 hover:text-text-main transition-colors cursor-pointer"
         >
           <X class="w-4 h-4" />
         </button>
       </div>
 
-      <!-- Info bar -->
-      <div class="flex items-center gap-2 mb-3 px-2.5 py-2 bg-brand-500/10 border border-brand-500/20 rounded-lg text-xs text-text-muted">
+      <!-- Compact info line -->
+      <div class="flex items-center gap-1.5 mb-2.5 px-2 py-1.5 bg-brand-500/8 border border-brand-500/15 rounded-lg text-[11px] text-text-muted">
         <Info class="w-3.5 h-3.5 text-brand-500 shrink-0" />
         <span>
           {target === 'key'
-            ? 'Click to add or remove a model. The change is applied when the policy is saved.'
-            : 'Click to add, click again to remove. Changes are saved automatically.'}
+            ? 'Click to add or remove a model. Applied when the policy is saved.'
+            : 'Click to add, click again to remove. Changes save automatically.'}
         </span>
       </div>
 
       <!-- Search -->
-      <div class="mb-3">
+      <div class="mb-2">
         <div class="relative">
           <Search class="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
           <input
+            bind:this={searchEl}
             type="text"
             placeholder="Search models (e.g. claude -haiku, !embed, /regex/)..."
-            bind:value={searchQuery}
-            class="w-full bg-surface border border-border rounded pl-8 pr-24 py-1.5 text-xs text-text-main placeholder:text-text-muted focus:outline-none focus:ring-1 focus:ring-brand-500/50"
+            bind:value={searchInput}
+            class="w-full bg-surface-2/60 border border-border rounded-lg pl-8 pr-20 py-1.5 text-xs text-text-main placeholder:text-text-muted focus:outline-none focus:border-brand-500"
           />
-          <div class="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+          <div class="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
             {#if parsedQuery.isRegex}
               <span class="text-[10px] px-1 py-0.2 rounded bg-brand-500/10 text-brand-500 font-mono font-medium">regex</span>
             {:else if parsedQuery.negativeTerms.length > 0}
               <span class="text-[10px] px-1 py-0.2 rounded bg-amber-500/10 text-amber-500 font-mono font-medium">!exclude</span>
             {/if}
-            {#if searchQuery}
+            {#if searchInput}
               <button
                 type="button"
                 onclick={clearSearch}
                 aria-label="Clear search"
-                class="p-1 rounded text-text-muted hover:text-text-main hover:bg-surface-2 transition-colors"
+                class="p-1 rounded text-text-muted hover:text-text-main hover:bg-surface-2 transition-colors cursor-pointer"
               >
                 <X class="w-3.5 h-3.5" />
               </button>
@@ -232,12 +363,54 @@
         </div>
       </div>
 
-      <!-- Categories & Models List -->
-      <div class="max-h-[400px] overflow-y-auto space-y-3 custom-scrollbar">
+      <!-- Provider Quick-Filter Strip -->
+      {#if filteredGroups.length > 1 || filteredCombos.length > 0}
+        <div class="flex items-center gap-1 overflow-x-auto pb-2 mb-2 border-b border-border-subtle/70 custom-scrollbar shrink-0">
+          <button
+            type="button"
+            onclick={() => (selectedProviderId = '__all__')}
+            class="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer {selectedProviderId === '__all__'
+              ? 'bg-brand-500/15 text-brand-600 dark:text-brand-400 font-semibold'
+              : 'bg-surface-2/60 text-text-muted hover:text-text-main hover:bg-surface-2'}"
+          >
+            All ({totalMatchingCount})
+          </button>
+          {#if filteredCombos.length > 0}
+            <button
+              type="button"
+              onclick={() => (selectedProviderId = '__combos__')}
+              class="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer {selectedProviderId === '__combos__'
+                ? 'bg-brand-500/15 text-brand-600 dark:text-brand-400 font-semibold'
+                : 'bg-surface-2/60 text-text-muted hover:text-text-main hover:bg-surface-2'}"
+            >
+              Combos ({filteredCombos.length})
+            </button>
+          {/if}
+          {#each filteredGroups as g (g.id)}
+            <button
+              type="button"
+              onclick={() => (selectedProviderId = g.id)}
+              class="shrink-0 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer {selectedProviderId === g.id
+                ? 'bg-brand-500/15 text-brand-600 dark:text-brand-400 font-semibold'
+                : 'bg-surface-2/60 text-text-muted hover:text-text-main hover:bg-surface-2'}"
+            >
+              <span class="max-w-[110px] truncate">{formatEmailLabel(g.name, $emailPrivacy)}</span>
+              <span class="font-mono text-[10px] opacity-70">{g.models.length}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+
+      <!-- Categories & Models List (bounded DOM for instant open & search) -->
+      <div
+        bind:this={scrollEl}
+        onscroll={handleListScroll}
+        class="max-h-[420px] min-h-[180px] overflow-y-auto space-y-3 custom-scrollbar pr-0.5"
+      >
         <!-- Combos section - always first -->
-        {#if filteredCombos.length > 0}
+        {#if showCombosSection}
           <div>
-            <div class="flex items-center gap-1.5 mb-1.5 sticky top-0 bg-surface py-0.5 z-10">
+            <div class="flex items-center gap-1.5 mb-1.5">
               <span class="text-xs font-medium text-brand-500">Combos</span>
               <span class="text-[10px] text-text-muted">({filteredCombos.length})</span>
             </div>
@@ -246,7 +419,7 @@
                 <ModelPill
                   label={combo.name}
                   value={combo.name}
-                  isAdded={addedModelValues.includes(combo.name)}
+                  isAdded={addedSet.has(combo.name)}
                   vision={comboHasVision(combo)}
                   reasoning={comboHasReasoning(combo)}
                   onToggle={handleToggle}
@@ -257,27 +430,38 @@
         {/if}
 
         <!-- Provider sections -->
-        {#each filteredGroups as group (group.id)}
-          <div>
-            <div class="flex items-center gap-1.5 mb-1.5 sticky top-0 bg-surface py-0.5 z-10">
-              <ProviderArtwork
-                id={group.id}
-                alt={group.name}
-                class="w-3.5 h-3.5 object-contain rounded-sm text-[9px] leading-none font-semibold"
-              />
-              <span class="text-xs font-medium text-brand-500">
-                {formatEmailLabel(group.name, $emailPrivacy)}
-              </span>
-              <span class="text-[10px] text-text-muted">
-                ({group.models.length})
-              </span>
+        {#each visibleSlice.groups as item (item.group.id)}
+          <div class="cv-auto">
+            <div class="flex items-center justify-between gap-2 mb-1.5">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <ProviderArtwork
+                  id={item.group.id}
+                  alt={item.group.name}
+                  class="w-3.5 h-3.5 object-contain rounded-sm text-[9px] leading-none font-semibold shrink-0"
+                />
+                <span class="text-xs font-medium text-brand-500 truncate">
+                  {formatEmailLabel(item.group.name, $emailPrivacy)}
+                </span>
+                <span class="text-[10px] text-text-muted tabular-nums shrink-0">
+                  ({item.totalCount})
+                </span>
+              </div>
+              {#if item.hiddenCount > 0}
+                <button
+                  type="button"
+                  onclick={() => expandGroup(item.group.id, item.hiddenCount)}
+                  class="text-[11px] font-medium text-brand-500 hover:underline cursor-pointer shrink-0"
+                >
+                  +{item.hiddenCount} more
+                </button>
+              {/if}
             </div>
             <div class="flex flex-wrap gap-1.5">
-              {#each group.models as model (model.value)}
+              {#each item.models as model (model.value)}
                 <ModelPill
                   label={model.name}
                   value={model.value}
-                  isAdded={addedModelValues.includes(model.value)}
+                  isAdded={addedSet.has(model.value)}
                   vision={model.caps.vision}
                   reasoning={model.caps.reasoning}
                   deprecated={model.deprecated}
@@ -288,8 +472,20 @@
           </div>
         {/each}
 
-        {#if filteredCombos.length === 0 && filteredGroups.length === 0}
-          <div class="text-center py-4 text-text-muted">
+        {#if visibleSlice.hiddenModels > 0}
+          <div class="flex items-center justify-center pt-1 pb-2">
+            <button
+              type="button"
+              onclick={showMoreModels}
+              class="rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-xs font-medium text-text-main hover:bg-surface-3 transition-colors cursor-pointer"
+            >
+              Show more ({visibleSlice.hiddenModels} remaining)
+            </button>
+          </div>
+        {/if}
+
+        {#if !showCombosSection && visibleSlice.groups.length === 0}
+          <div class="text-center py-6 text-text-muted">
             <Search class="w-6 h-6 mx-auto mb-1 opacity-50" />
             <p class="text-xs">No models found</p>
           </div>

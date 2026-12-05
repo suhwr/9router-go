@@ -8478,9 +8478,17 @@ export function getModelKind(m: unknown, fallback = "llm"): string {
   return fallback;
 }
 
+const MODEL_CAPS_CACHE_LIMIT = 4096;
+const modelCapsCache = new Map<string, { vision: boolean; audioInput: boolean; reasoning: boolean }>();
+
 export function getModelCaps(modelId: string, modelObj?: unknown): { vision: boolean; audioInput: boolean; reasoning: boolean } {
+  const hasObj = modelObj != null && typeof modelObj === "object";
+  if (!hasObj) {
+    const cached = modelCapsCache.get(modelId);
+    if (cached) return cached;
+  }
   const idLower = (modelId || "").toLowerCase();
-  const obj = modelObj && typeof modelObj === "object" ? (modelObj as Record<string, unknown>) : null;
+  const obj = hasObj ? (modelObj as Record<string, unknown>) : null;
   const nameLower = typeof obj?.name === "string" ? obj.name.toLowerCase() : "";
   const rawCaps = Array.isArray(obj?.capabilities) ? obj.capabilities : [];
   const caps: string[] = rawCaps.filter((c): c is string => typeof c === "string");
@@ -8608,5 +8616,12 @@ export function getModelCaps(modelId: string, modelObj?: unknown): { vision: boo
     if (objCaps.reasoning === true) reasoning = true;
     if (objCaps.reasoning === false) reasoning = false;
   }
-  return { vision, audioInput, reasoning };
+  const result = { vision, audioInput, reasoning };
+  if (!hasObj) {
+    if (modelCapsCache.size >= MODEL_CAPS_CACHE_LIMIT) {
+      modelCapsCache.clear();
+    }
+    modelCapsCache.set(modelId, result);
+  }
+  return result;
 }

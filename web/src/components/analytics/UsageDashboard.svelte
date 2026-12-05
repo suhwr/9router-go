@@ -145,7 +145,7 @@
   })
 </script>
 
-<div class="flex min-w-0 flex-col gap-6">
+<div class="flex min-w-0 flex-col gap-3">
   {#if detailBlocks.length === 0}
     <!-- Every card in this stack is hidden in the arrangement: the section
          draws nothing, so it must not paint a loading card either (#506). -->
@@ -164,20 +164,20 @@
     {#each detailBlocks as block (block.key)}
       {#if block.key === 'details.lifetime'}
     {#if cards.length > 0}
-      <div class="grid min-w-0 grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+      <div class="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
         {#each cards as c (c.label)}
-          <div class="flex min-w-0 flex-col justify-between gap-1.5 rounded-xl border border-border bg-surface p-3.5 shadow-[var(--shadow-soft)]">
-            <span class="truncate text-[11px] font-semibold uppercase tracking-wide text-text-muted">{c.label}</span>
-            <div class="flex h-8 items-center min-w-0">
+          <div class="flex min-w-0 flex-col justify-between gap-0.5 rounded-xl border border-border bg-surface px-3 py-2">
+            <span class="truncate text-[10px] font-semibold uppercase tracking-wide text-text-muted">{c.label}</span>
+            <div class="flex h-7 items-center min-w-0">
               <span
-                class="whitespace-nowrap font-bold truncate tabular-nums {c.shrink ? 'text-xs sm:text-sm font-mono' : 'text-xl sm:text-2xl'} {c.valueClass}"
+                class="whitespace-nowrap font-bold truncate tabular-nums {c.shrink ? 'text-xs font-mono' : 'text-lg sm:text-xl'} {c.valueClass}"
                 title={c.value}
               >{c.value}</span>
             </div>
             {#if c.sub}
-              <span class="truncate text-[11px] text-text-muted" title={c.sub}>{c.sub}</span>
+              <span class="truncate text-[10px] text-text-muted" title={c.sub}>{c.sub}</span>
             {:else}
-              <span class="text-[11px] invisible select-none leading-none">&nbsp;</span>
+              <span class="text-[10px] invisible select-none leading-none">&nbsp;</span>
             {/if}
           </div>
         {/each}
@@ -187,18 +187,18 @@
 
     <Card padding="none" class="overflow-hidden border border-border">
       <div
-        class="flex flex-col gap-3 bg-surface-2 px-5 py-3 sm:flex-row sm:items-center sm:justify-between {heatmapOpen
+        class="flex items-center justify-between gap-2 bg-surface-2 px-3.5 py-2 {heatmapOpen
           ? 'border-b border-border'
           : ''}"
       >
         <div class="min-w-0">
-          <h2 class="font-headline text-sm font-bold text-text-main">Activity Heatmap</h2>
-          <p class="font-body text-xs text-text-muted">Requests per day</p>
+          <h2 class="font-headline text-xs font-bold text-text-main">Activity Heatmap</h2>
+          <p class="font-body text-[11px] text-text-muted">Requests per day</p>
         </div>
         {@render panelToggle(heatmapOpen, 'Activity Heatmap', () => (heatmapOpen = !heatmapOpen))}
       </div>
       {#if heatmapOpen}
-        <div class="p-5">
+        <div class="p-3.5">
           <ActivityHeatmap daily={data.daily || []} currentStreak={lifetime?.currentStreak ?? 0} />
         </div>
       {/if}
@@ -206,18 +206,18 @@
       {:else if block.key === 'details.nodeHealth'}
     <Card padding="none" class="overflow-hidden border border-border">
       <div
-        class="flex flex-col gap-3 bg-surface-2 px-5 py-3 sm:flex-row sm:items-center sm:justify-between {healthOpen
+        class="flex items-center justify-between gap-2 bg-surface-2 px-3.5 py-2 {healthOpen
           ? 'border-b border-border'
           : ''}"
       >
         <div class="min-w-0">
-          <h2 class="font-headline text-sm font-bold text-text-main">Node Health</h2>
-          <p class="font-body text-xs text-text-muted">Last 7 days (≥50 real requests)</p>
+          <h2 class="font-headline text-xs font-bold text-text-main">Node Health</h2>
+          <p class="font-body text-[11px] text-text-muted">Last 7 days (≥50 real requests)</p>
         </div>
         {@render panelToggle(healthOpen, 'Node Health', () => (healthOpen = !healthOpen))}
       </div>
       {#if healthOpen}
-        <div class="p-5">
+        <div class="p-3.5">
           <NodeHealthTable nodes={data.nodes || []} models={data.models || []} />
         </div>
       {/if}

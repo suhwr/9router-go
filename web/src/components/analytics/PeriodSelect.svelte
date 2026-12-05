@@ -122,7 +122,7 @@
   })
 </script>
 
-<div class="relative flex w-full items-center gap-1.5 sm:w-auto sm:self-auto">
+<div class="relative flex w-auto items-center gap-1.5">
   <button
     bind:this={trigger}
     type="button"
@@ -131,13 +131,13 @@
     aria-expanded={open}
     onclick={() => (open = !open)}
     onkeydown={onKeydown}
-    class="inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-3 py-1.5 text-xs font-medium text-text-main shadow-sm transition-colors hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/50 disabled:opacity-50 sm:text-sm"
+    class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-xs font-medium text-text-main transition-colors hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/50 disabled:opacity-50 cursor-pointer"
   >
-    <span>{selectedLabel}</span>
+    <span class="truncate">{selectedLabel}</span>
     {#if !isPreset}
-      <span class="rounded-md bg-surface-3 px-1.5 py-0.5 font-code text-[10px] text-text-muted">{value}</span>
+      <span class="rounded bg-surface-3 px-1 py-0.5 font-code text-[10px] text-text-muted">{value}</span>
     {/if}
-    <span class="material-symbols-outlined text-[16px] text-text-muted" aria-hidden="true">
+    <span class="material-symbols-outlined text-[15px] text-text-muted" aria-hidden="true">
       {open ? 'expand_less' : 'expand_more'}
     </span>
   </button>

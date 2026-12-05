@@ -80,6 +80,20 @@ function heuristicMultimodalEmbed(idLower: string): boolean {
   return /nvclip|vlm-embed|embed-vl|gemini-embedding-2/.test(idLower)
 }
 
+const MODALITY_CACHE_LIMIT = 4096
+const modalityCache = new Map<string, ModelModalities>()
+
+function simpleCapsCacheKey(modelId: string, serverCaps?: Partial<ModelCaps> | null): string | null {
+  if (!serverCaps) return modelId
+  const keys = Object.keys(serverCaps)
+  if (keys.length === 0) return modelId
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i]
+    if (k !== 'vision' && k !== 'reasoning' && k !== 'audioInput') return null
+  }
+  return `${modelId}\0${serverCaps.vision ?? ''}\0${serverCaps.reasoning ?? ''}\0${serverCaps.audioInput ?? ''}`
+}
+
 /**
  * Resolves full granular Input & Output modalities and feature flags for a model.
  * Combines explicit custom-model flags, server `/api/models/caps` data (including
@@ -91,10 +105,30 @@ export function getModelModalities(
   serverCaps?: Partial<ModelCaps> | null,
 ): ModelModalities {
   const obj = modelObj && typeof modelObj === 'object' ? (modelObj as Record<string, unknown>) : null
+  const cacheKey = obj === null ? simpleCapsCacheKey(modelId, serverCaps) : null
+  if (cacheKey !== null) {
+    const hit = modalityCache.get(cacheKey)
+    if (hit) return hit
+  }
+  const result = computeModelModalities(modelId, obj, serverCaps)
+  if (cacheKey !== null) {
+    if (modalityCache.size >= MODALITY_CACHE_LIMIT) {
+      modalityCache.clear()
+    }
+    modalityCache.set(cacheKey, result)
+  }
+  return result
+}
+
+function computeModelModalities(
+  modelId: string,
+  obj: Record<string, unknown> | null,
+  serverCaps?: Partial<ModelCaps> | null,
+): ModelModalities {
   const objCaps = obj?.caps && typeof obj.caps === 'object' ? (obj.caps as Record<string, unknown>) : null
   const idLower = bareLower(modelId || String(obj?.id || ''))
   const kind = effectiveModelKind(obj ?? modelId)
-  const clientCaps = getModelCaps(modelId, modelObj)
+  const clientCaps = getModelCaps(modelId, obj)
 
   const resolveFlag = (
     serverVal: boolean | undefined,

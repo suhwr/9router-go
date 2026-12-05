@@ -10,7 +10,7 @@
   let showInfo = $state(false)
 </script>
 
-<div class="flex flex-col gap-3 rounded-xl border border-border/60 bg-surface-1/50 p-3.5 sm:p-4 backdrop-blur-xs">
+<div class="flex flex-col gap-2.5 rounded-xl border border-border/60 bg-surface p-3">
   <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
     <div class="flex items-center gap-2.5 min-w-0">
       <div class="size-8 sm:size-9 rounded-lg bg-brand-500/10 text-brand-500 flex items-center justify-center shrink-0">

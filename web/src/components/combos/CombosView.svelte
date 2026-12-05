@@ -8,7 +8,7 @@
     Search,
     X
   } from 'lucide-svelte'
-  import { api, type Combo, type ComboGroup, type ProviderConnection, type ProviderNode, type SmartRule } from '../../api/client'
+  import { api, type Combo, type ComboGroup, type ProviderConnection, type ProviderNode, type Settings, type SmartRule } from '../../api/client'
   import {
     ALL_COMBOS_GROUP_SLUG,
     UNGROUPED_GROUP_SLUG,
@@ -46,7 +46,6 @@
   import Button from '../../lib/ui/Button.svelte'
   import Card from '../../lib/ui/Card.svelte'
   import ComboCard from './ComboCard.svelte'
-  import CombosHeader from './CombosHeader.svelte'
   import CreateComboModal from './CreateComboModal.svelte'
   import ModelPickerModal from './ModelPickerModal.svelte'
   import CapacityAdapterSection from './CapacityAdapterSection.svelte'
@@ -56,6 +55,7 @@
     combos?: Combo[]
     connections?: ProviderConnection[]
     providerNodes?: ProviderNode[]
+    initialSettings?: Settings
     onRefresh: () => void
     isCreatingOpen?: boolean
     selectedGroupSlug?: string | null
@@ -67,6 +67,7 @@
     combos = [],
     connections = [],
     providerNodes = [],
+    initialSettings,
     onRefresh,
     isCreatingOpen = $bindable(false),
     selectedGroupSlug = null,
@@ -276,24 +277,29 @@
     selectedIds = new Set()
   }
 
+  function applySettings(s: Settings | undefined | null) {
+    if (!s) return
+    if (s.comboStrategies && typeof s.comboStrategies === 'object') {
+      comboStrategies = s.comboStrategies as Record<string, ComboStrategyInfo>
+    }
+    if (Array.isArray(s.comboGroups)) {
+      comboGroups = s.comboGroups
+    }
+    if (Array.isArray(s.comboUngroupedOrder)) {
+      comboUngroupedOrder = s.comboUngroupedOrder
+    }
+    if (typeof s.comboStrategy === 'string') {
+      globalComboStrategy = s.comboStrategy
+    }
+    if (s.capacityAdapter && typeof s.capacityAdapter === 'object') {
+      capacityAdapter = parseCapacityAdapterSettings(s.capacityAdapter as Record<string, unknown>)
+    }
+  }
+
   async function loadSettings() {
     try {
       const s = await api.getSettings()
-      if (s?.comboStrategies && typeof s.comboStrategies === 'object') {
-        comboStrategies = s.comboStrategies as Record<string, ComboStrategyInfo>
-      }
-      if (Array.isArray(s?.comboGroups)) {
-        comboGroups = s.comboGroups
-      }
-      if (Array.isArray(s?.comboUngroupedOrder)) {
-        comboUngroupedOrder = s.comboUngroupedOrder
-      }
-      if (typeof s?.comboStrategy === 'string') {
-        globalComboStrategy = s.comboStrategy
-      }
-      if (s?.capacityAdapter && typeof s.capacityAdapter === 'object') {
-        capacityAdapter = parseCapacityAdapterSettings(s.capacityAdapter as Record<string, unknown>)
-      }
+      applySettings(s)
     } catch (e) {
       console.error('Failed to load settings:', e)
     }
@@ -458,7 +464,19 @@
     return partition.comboGroupByName.get(combo.name)?.slug || UNGROUPED_GROUP_SLUG
   }
 
-  $effect(() => { loadSettings() })
+  // Seed immediately from App's already-loaded settings, then refresh lazily if absent.
+  let settingsBooted = false
+  $effect(() => {
+    if (initialSettings && !settingsBooted) {
+      applySettings(initialSettings)
+    }
+    if (!settingsBooted) {
+      settingsBooted = true
+      if (!initialSettings || Object.keys(initialSettings).length === 0) {
+        void loadSettings()
+      }
+    }
+  })
   // Reset the create form once per open. Unguarded, this looped forever: the
   // effect bumps `modalNameResetKey`, which the `{#key}` block below reads, that
   // block re-creates CreateComboModal, and that re-queues the effect. Svelte
@@ -883,9 +901,7 @@ async function handleSetContextWindow(combo: Combo, contextWindow: number) {
 
 </script>
 
-<div class="flex min-w-0 flex-col gap-4 px-1 sm:px-0">
-  <CombosHeader onCreateClick={openCreateModal} />
-
+<div class="flex min-w-0 flex-col gap-3">
   {#if !selectedGroupSlug}
     <!-- Overview Mode (/dashboard/combos): Group Cards + Global Cross-Group Search -->
     <ComboGroupsOverview
@@ -977,102 +993,92 @@ async function handleSetContextWindow(combo: Combo, contextWindow: number) {
       </div>
     </Card>
   {:else}
-    <!-- Group Detail Mode (/dashboard/combos/:slug) -->
-    <div class="flex flex-col gap-3 rounded-xl border border-border/70 bg-surface p-3 sm:p-4">
-      <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-        <div class="flex items-start sm:items-center gap-2.5 min-w-0">
-          <button
-            type="button"
-            onclick={() => onBackToGroups?.()}
-            class="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-medium text-text-main hover:bg-surface-3 transition-colors cursor-pointer"
-          >
-            <ArrowLeft class="w-3.5 h-3.5" />
-            <span>Groups</span>
-          </button>
-          <div class="min-w-0">
-            <div class="flex items-center gap-2 flex-wrap">
-              <h2 class="truncate text-sm sm:text-base font-semibold text-text-main">{activeBucket.name}</h2>
-              <span class="rounded-full bg-brand-500/10 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-brand-600 dark:text-brand-400">
-                {activeBucket.combos.length}
-              </span>
-              {#if !activeBucket.isSystem}
-                <button
-                  type="button"
-                  onclick={() => {
-                    const grp = comboGroups.find((g) => g.slug === activeBucket?.slug)
-                    if (grp) openEditGroupModal(grp)
-                  }}
-                  class="inline-flex h-7 w-7 items-center justify-center rounded-md text-text-muted hover:text-text-main hover:bg-surface-2 cursor-pointer"
-                  title="Edit group details"
-                  aria-label="Edit group details"
-                >
-                  <Pencil class="w-3.5 h-3.5" />
-                </button>
-              {/if}
-            </div>
-            {#if activeBucket.description}
-              <p class="text-xs text-text-muted truncate mt-0.5">{activeBucket.description}</p>
-            {/if}
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0">
-          <!-- Compact / Detailed mode toggle -->
-          <div class="inline-flex rounded-lg border border-border bg-surface-2 p-0.5" role="group" aria-label="View density">
+    <!-- Group Detail Mode (/dashboard/combos/:slug) — single compact top bar -->
+    <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-surface px-2.5 py-2">
+      <div class="flex items-center gap-2 min-w-0">
+        <button
+          type="button"
+          onclick={() => onBackToGroups?.()}
+          class="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-border bg-surface-2 px-2 text-xs font-medium text-text-main hover:bg-surface-3 transition-colors cursor-pointer"
+        >
+          <ArrowLeft class="w-3.5 h-3.5" />
+          <span>Groups</span>
+        </button>
+        <div class="flex items-center gap-1.5 min-w-0">
+          <h2 class="truncate text-sm font-semibold text-text-main">{activeBucket.name}</h2>
+          <span class="rounded-full bg-brand-500/10 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-brand-600 dark:text-brand-400 shrink-0">
+            {activeBucket.combos.length}
+          </span>
+          {#if !activeBucket.isSystem}
             <button
               type="button"
-              onclick={() => setViewMode('compact')}
-              class="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer {viewMode === 'compact' ? 'bg-surface text-brand-500 shadow-2xs' : 'text-text-muted hover:text-text-main'}"
+              onclick={() => {
+                const grp = comboGroups.find((g) => g.slug === activeBucket?.slug)
+                if (grp) openEditGroupModal(grp)
+              }}
+              class="inline-flex h-7 w-7 items-center justify-center rounded-md text-text-muted hover:text-text-main hover:bg-surface-2 cursor-pointer shrink-0"
+              title="Edit group details"
+              aria-label="Edit group details"
             >
-              <List class="w-3.5 h-3.5" />
-              <span>Compact</span>
+              <Pencil class="w-3.5 h-3.5" />
             </button>
-            <button
-              type="button"
-              onclick={() => setViewMode('detailed')}
-              class="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer {viewMode === 'detailed' ? 'bg-surface text-brand-500 shadow-2xs' : 'text-text-muted hover:text-text-main'}"
-            >
-              <LayoutGrid class="w-3.5 h-3.5" />
-              <span>Detailed</span>
-            </button>
-          </div>
-
-          <Button icon="add" size="sm" onclick={openCreateModal}>
-            Create Combo
-          </Button>
+          {/if}
         </div>
       </div>
 
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <div class="relative w-full sm:max-w-xs">
-          <Search class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" />
+      <div class="flex flex-wrap items-center gap-1.5 w-full sm:w-auto sm:justify-end">
+        <div class="relative flex-1 sm:flex-none sm:w-48">
+          <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-muted" />
           <input
             type="text"
             bind:value={searchQuery}
             placeholder="Filter in {activeBucket.name}…"
             aria-label="Filter combos in group"
-            class="h-9 w-full rounded-lg border border-border bg-surface-2 pl-8.5 pr-8 text-xs text-text-main transition-colors placeholder:text-text-muted focus:border-brand-500 focus:outline-none"
+            class="h-8 w-full rounded-lg border border-border bg-surface-2 pl-8 pr-7 text-xs text-text-main transition-colors placeholder:text-text-muted focus:border-brand-500 focus:outline-none"
           />
           {#if searchQuery}
             <button
               type="button"
               onclick={() => (searchQuery = '')}
               aria-label="Clear search"
-              class="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-text-muted hover:text-text-main transition-colors cursor-pointer"
+              class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-text-muted hover:text-text-main transition-colors cursor-pointer"
             >
               <X class="h-3.5 w-3.5" />
             </button>
           {/if}
         </div>
-        {#if activeBucket.canReorderCombos && !normalizedQuery && activeBucket.combos.length > 1}
-          <span class="text-[11px] text-text-muted">Use ↑ / ↓ or drag cards to reorder</span>
-        {/if}
+
+        <!-- Compact / Detailed mode toggle -->
+        <div class="inline-flex h-8 rounded-lg border border-border bg-surface-2 p-0.5 shrink-0" role="group" aria-label="View density">
+          <button
+            type="button"
+            onclick={() => setViewMode('compact')}
+            title="Compact view"
+            class="inline-flex items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors cursor-pointer {viewMode === 'compact' ? 'bg-surface text-brand-500' : 'text-text-muted hover:text-text-main'}"
+          >
+            <List class="w-3.5 h-3.5" />
+            <span class="hidden md:inline">Compact</span>
+          </button>
+          <button
+            type="button"
+            onclick={() => setViewMode('detailed')}
+            title="Detailed view"
+            class="inline-flex items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors cursor-pointer {viewMode === 'detailed' ? 'bg-surface text-brand-500' : 'text-text-muted hover:text-text-main'}"
+          >
+            <LayoutGrid class="w-3.5 h-3.5" />
+            <span class="hidden md:inline">Detailed</span>
+          </button>
+        </div>
+
+        <Button icon="add" size="sm" onclick={openCreateModal} class="h-8! shrink-0">
+          Create Combo
+        </Button>
       </div>
     </div>
 
     {#if activeCombos.length > 0}
       <div
-        class="flex min-w-0 flex-col gap-2 rounded-lg border border-black/5 bg-black/[0.015] px-3 py-2 dark:border-white/5 dark:bg-white/[0.02] sm:flex-row sm:items-center sm:justify-between"
+        class="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-surface-2/40 px-2.5 py-1.5"
       >
         <label class="flex cursor-pointer items-center gap-2 text-xs text-text-muted hover:text-primary select-none">
           <input
@@ -1241,92 +1247,93 @@ async function handleSetContextWindow(combo: Combo, contextWindow: number) {
   {/if}
 </div>
 
-<!-- Create / Edit Combo Modal (key forces remount = upstream remount reset) -->
-{#key editingCombo?.id || modalNameResetKey}
-  <CreateComboModal
-    isOpen={isCreatingOpen}
-    {editingCombo}
-    models={modalModels}
-    isSaving={isSavingCombo}
-    saveError={comboSaveError}
-    responseTimeoutMs={editingCombo ? comboStrategies[editingCombo.name]?.firstTokenTimeoutMs ?? 0 : 0}
-    responseGraceMs={editingCombo ? comboStrategies[editingCombo.name]?.firstTokenGraceMs : undefined}
-    onClose={closeModal}
-    onSave={handleSaveCombo}
-    onOpenModelPicker={() => openModelPicker('combo')}
-    onUpdateModels={(newModels) => (modalModels = newModels)}
-    groups={moveGroups}
-    initialGroupSlug={
-      editingCombo
-        ? currentComboGroupSlug(editingCombo)
-        : selectedGroupSlug && selectedGroupSlug !== ALL_COMBOS_GROUP_SLUG
-          ? selectedGroupSlug
-          : UNGROUPED_GROUP_SLUG
-    }
+<!-- Lazy-mounted modals: zero reactive/DOM cost while closed -->
+{#if isCreatingOpen}
+  {#key editingCombo?.id || modalNameResetKey}
+    <CreateComboModal
+      isOpen={isCreatingOpen}
+      {editingCombo}
+      models={modalModels}
+      isSaving={isSavingCombo}
+      saveError={comboSaveError}
+      responseTimeoutMs={editingCombo ? comboStrategies[editingCombo.name]?.firstTokenTimeoutMs ?? 0 : 0}
+      responseGraceMs={editingCombo ? comboStrategies[editingCombo.name]?.firstTokenGraceMs : undefined}
+      onClose={closeModal}
+      onSave={handleSaveCombo}
+      onOpenModelPicker={() => openModelPicker('combo')}
+      onUpdateModels={(newModels) => (modalModels = newModels)}
+      groups={moveGroups}
+      initialGroupSlug={
+        editingCombo
+          ? currentComboGroupSlug(editingCombo)
+          : selectedGroupSlug && selectedGroupSlug !== ALL_COMBOS_GROUP_SLUG
+            ? selectedGroupSlug
+            : UNGROUPED_GROUP_SLUG
+      }
+    />
+  {/key}
+{/if}
+
+{#if groupModalOpen}
+  <ComboGroupModal
+    isOpen={groupModalOpen}
+    {editingGroup}
+    existingSlugs={comboGroups.map((g) => g.slug)}
+    isSaving={isSavingGroup}
+    onClose={() => {
+      groupModalOpen = false
+      editingGroup = null
+    }}
+    onSave={handleSaveGroup}
   />
-{/key}
+{/if}
 
-<!-- Create / Edit Group Modal -->
-<ComboGroupModal
-  isOpen={groupModalOpen}
-  {editingGroup}
-  existingSlugs={comboGroups.map((g) => g.slug)}
-  isSaving={isSavingGroup}
-  onClose={() => {
-    groupModalOpen = false
-    editingGroup = null
-  }}
-  onSave={handleSaveGroup}
-/>
+{#if confirmDeleteGroup}
+  <ConfirmModal
+    isOpen={true}
+    title="Delete Group"
+    message={`Delete group "${confirmDeleteGroup.name}"? Its combos will be moved back to Ungrouped (not deleted).`}
+    onClose={() => (confirmDeleteGroup = null)}
+    onConfirm={handleDeleteGroupConfirm}
+  />
+{/if}
 
-<!-- Confirm Delete Group Modal (moves combos safely back to Ungrouped) -->
-<ConfirmModal
-  isOpen={!!confirmDeleteGroup}
-  title="Delete Group"
-  message={
-    confirmDeleteGroup
-      ? `Delete group "${confirmDeleteGroup.name}"? Its combos will be moved back to Ungrouped (not deleted).`
-      : 'Delete this group?'
-  }
-  onClose={() => (confirmDeleteGroup = null)}
-  onConfirm={handleDeleteGroupConfirm}
-/>
+{#if showModelPicker}
+  <ModelPickerModal
+    isOpen={showModelPicker}
+    target={modelPickerTarget}
+    {connections}
+    combos={llmCombos}
+    {providerNodes}
+    currentComboName={editingCombo?.name}
+    {addedModelValues}
+    onSelect={handleSelectModel}
+    onDeselect={handleDeselectModel}
+    onClose={() => (showModelPicker = false)}
+  />
+{/if}
 
-<!-- Model Picker Modal -->
-<ModelPickerModal
-  isOpen={showModelPicker}
-  target={modelPickerTarget}
-  {connections}
-  combos={llmCombos}
-  {providerNodes}
-  currentComboName={editingCombo?.name}
-  {addedModelValues}
-  onSelect={handleSelectModel}
-  onDeselect={handleDeselectModel}
-  onClose={() => (showModelPicker = false)}
-/>
+{#if policyCombo}
+  <SmartPolicyModal
+    isOpen={true}
+    onClose={() => (policyCombo = null)}
+    comboName={policyCombo.name || ''}
+    currentPolicy={comboStrategies[policyCombo.name]?.smartPolicy}
+    currentThreshold={comboStrategies[policyCombo.name]?.confidenceThreshold}
+    onSave={(cfg) => policyCombo && handleSaveSmartPolicy(policyCombo.name, cfg)}
+  />
+{/if}
 
-<!-- Smart Router policy editor (upstream SmartPolicyModal parity) -->
-<SmartPolicyModal
-  isOpen={!!policyCombo}
-  onClose={() => (policyCombo = null)}
-  comboName={policyCombo?.name || ''}
-  currentPolicy={policyCombo ? comboStrategies[policyCombo.name]?.smartPolicy : undefined}
-  currentThreshold={policyCombo ? comboStrategies[policyCombo.name]?.confidenceThreshold : undefined}
-  onSave={(cfg) => policyCombo && handleSaveSmartPolicy(policyCombo.name, cfg)}
-/>
-
-<!-- Confirm Delete Modal (upstream ConfirmModal parity) -->
-<ConfirmModal
-  isOpen={!!confirmState}
-  title="Delete Combo"
-  message={
-    confirmState
-      ? confirmState.ids.length === 1
+{#if confirmState}
+  <ConfirmModal
+    isOpen={true}
+    title="Delete Combo"
+    message={
+      confirmState.ids.length === 1
         ? `Delete combo "${confirmState.name}"?`
         : `Delete ${confirmState.ids.length} combo(s)? (${confirmState.name})`
-      : 'Delete this combo?'
-  }
-  onClose={() => (confirmState = null)}
-  onConfirm={handleDeleteCombos}
-/>
+    }
+    onClose={() => (confirmState = null)}
+    onConfirm={handleDeleteCombos}
+  />
+{/if}

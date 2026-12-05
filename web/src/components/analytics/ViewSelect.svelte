@@ -93,13 +93,13 @@
     aria-expanded={open}
     onclick={() => (open = !open)}
     onkeydown={onKeydown}
-    class="inline-flex max-w-full items-center gap-2 rounded-xl border border-border bg-surface px-3 py-1.5 text-xs font-medium text-text-main shadow-sm transition-colors hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/50 sm:text-sm"
+    class="inline-flex h-8 max-w-full items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-xs font-medium text-text-main transition-colors hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/50 cursor-pointer"
   >
-    <span class="material-symbols-outlined text-[18px] text-brand-500" aria-hidden="true">
+    <span class="material-symbols-outlined text-[16px] text-brand-500" aria-hidden="true">
       {current.icon}
     </span>
     <span class="truncate">{current.label}</span>
-    <span class="material-symbols-outlined text-[16px] text-text-muted" aria-hidden="true">expand_more</span>
+    <span class="material-symbols-outlined text-[15px] text-text-muted" aria-hidden="true">expand_more</span>
   </button>
 
   {#if open}

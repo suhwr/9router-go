@@ -125,15 +125,15 @@
   })
 </script>
 
-<div class="flex min-w-0 flex-col gap-5">
+<div class="flex min-w-0 flex-col gap-3">
 <UsageDashboard />
 
 {#if isPanelVisible('details.requests')}
 <Card padding="none" class="overflow-hidden border border-border">
-  <div class="px-5 py-3 border-b border-border flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between bg-surface-2">
-    <div>
-      <h2 class="font-headline text-sm font-bold text-text-main">Recent Request Details</h2>
-      <p class="font-body text-xs text-text-muted">Total recorded: {detailsTotal.toLocaleString()} requests</p>
+  <div class="px-3.5 py-2 border-b border-border flex flex-wrap items-center justify-between gap-2 bg-surface-2">
+    <div class="flex items-baseline gap-2 min-w-0">
+      <h2 class="font-headline text-xs font-bold text-text-main">Recent Request Details</h2>
+      <span class="font-body text-[11px] text-text-muted tabular-nums">{detailsTotal.toLocaleString()} total</span>
     </div>
 
     <div class="flex items-center gap-2">

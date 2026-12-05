@@ -73,7 +73,7 @@
   --app-surface: #ffffff;
   --app-surface-2: #f4f4f5;
   --app-surface-3: #e7e7e9;
-  --app-sidebar: rgba(244, 241, 236, 0.85);
+  --app-sidebar: #f4f1ec;
   --app-border: #e5e7eb;
   --app-border-subtle: #f1f1f3;
   /* A link colour that clears WCAG AA on the light surface. The brand
@@ -93,7 +93,7 @@
   --app-surface: #262626;
   --app-surface-2: #303030;
   --app-surface-3: #3a3a3a;
-  --app-sidebar: rgba(30, 30, 30, 0.85);
+  --app-sidebar: #1e1e1e;
   --app-border: #333333;
   --app-border-subtle: #2a2a2a;
   --app-text-main: #ededed;
@@ -131,6 +131,17 @@ body {
  * colour extends behind the inset. */
 @utility pb-safe {
   padding-bottom: max(env(safe-area-inset-bottom), 0.5rem);
+}
+
+/* Skips layout & paint for offscreen list items / cards on low-end devices. */
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
+}
+
+.cv-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
 }
 
 /* Upstream landing grid background */

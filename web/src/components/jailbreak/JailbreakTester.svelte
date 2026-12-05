@@ -74,6 +74,15 @@
   let keys = $state<APIKey[]>([])
   let catalog = $state<string[]>([])
   let catalogLoaded = $state(false)
+  let filteredCatalog = $derived.by(() => {
+    const q = modelId.trim().toLowerCase()
+    if (!q) return catalog.slice(0, 80)
+    const out: string[] = []
+    for (let i = 0; i < catalog.length && out.length < 80; i++) {
+      if (catalog[i].toLowerCase().includes(q)) out.push(catalog[i])
+    }
+    return out
+  })
 
   $effect(() => {
     if (keys.length > 0) return
@@ -380,7 +389,7 @@
       />
     </label>
     <datalist id="tester-model-catalog">
-      {#each catalog as m (m)}
+      {#each filteredCatalog as m (m)}
         <option value={m}></option>
       {/each}
     </datalist>

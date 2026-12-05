@@ -165,6 +165,35 @@ export function matchesSearch(
   return true;
 }
 
+/**
+ * Fast-path matcher against a pre-lowercased haystack string (e.g.
+ * `${name}\0${id}\0${value}`.toLowerCase()). Avoids per-keystroke array
+ * allocations and repeated `.toLowerCase()` calls on large model catalogs
+ * while preserving exact `matchesSearch` semantics.
+ */
+export function matchesPrecomputedSearch(
+  haystackLower: string,
+  parsed: ParsedSearchQuery
+): boolean {
+  if (parsed.isEmpty) return true;
+  if (!haystackLower) return false;
+
+  if (parsed.isRegex && parsed.regex) {
+    parsed.regex.lastIndex = 0;
+    return parsed.regex.test(haystackLower);
+  }
+
+  for (let i = 0; i < parsed.positiveTerms.length; i++) {
+    if (!haystackLower.includes(parsed.positiveTerms[i])) return false;
+  }
+
+  for (let i = 0; i < parsed.negativeTerms.length; i++) {
+    if (haystackLower.includes(parsed.negativeTerms[i])) return false;
+  }
+
+  return true;
+}
+
 export function filterModelsByQuery<T>(
   items: T[],
   query: string | ParsedSearchQuery
