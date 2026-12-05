@@ -198,6 +198,12 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 			// left it selectable, so without this the next connection attempt
 			// picked the same account and resent the same request.
 			var tried []string
+			// Connections skipped or excluded only for this model entry (e.g.
+			// per-model lock, model-scoped error, local admission refusal).
+			// Kept separate from tried (so memberCap counts only attempted
+			// accounts) and from pass-wide excludeIDs (so healthy sibling
+			// models on the same provider can still use these connections).
+			var entrySkipped []string
 			// memberCap bounds the failed accounts this entry may spend before
 			// the combo moves on; 0 keeps the exhaustive ten-connection walk.
 			memberCap := db.ComboMemberAttemptCapFor(settings, modelInfo.Provider)
@@ -228,7 +234,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 				} else {
 					var cData *ConnectionData
 					var err error
-					picked, cData, err = h.getBestConnectionWithContext(candidateCtx, modelInfo.Provider, modelInfo.ConnectionID, entryExcludes(excludeIDs, tried), modelInfo.Model)
+					picked, cData, err = h.getBestConnectionWithContext(candidateCtx, modelInfo.Provider, modelInfo.ConnectionID, entryExcludes(excludeIDs, tried, entrySkipped), modelInfo.Model)
 					if err != nil {
 						// A node the gateway refuses on purpose — expired contract,
 						// spent lifetime quota — must reach the client as that
@@ -266,7 +272,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 					}
 					if locked && !ignoresRateLimit(picked) {
 						log.Warn("combo", "skip locked connection", "provider", modelInfo.Provider, "model", modelInfo.Model, "lockKey", lockKey, "conn", picked.ID)
-						excludeIDs = append(excludeIDs, picked.ID)
+						appendUniqueID(&entrySkipped, picked.ID)
 						if connAttempt == 9 {
 							noteComboUnavailableConnection(&lastErr, fmt.Errorf("no available connections for provider: %s (all excluded)", modelInfo.Provider))
 						}
@@ -373,7 +379,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 						}
 						h.recordModelCooldown(ctx, modelInfo.Provider, modelInfo.Model, connID, ue)
 						if providers.RetryableStatusCodes[ue.StatusCode] {
-							h.comboLockRetryable(ctx, &excludeIDs, connID, modelInfo.Provider, modelInfo.Model, ue)
+							h.comboLockRetryableScoped(ctx, &excludeIDs, &entrySkipped, connID, modelInfo.Provider, modelInfo.Model, ue)
 						}
 						retry.note(ue)
 						lastErr = ue
@@ -507,7 +513,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 							break
 						}
 						if providers.RetryableStatusCodes[ue.StatusCode] {
-							h.comboLockRetryable(ctx, &excludeIDs, connID, modelInfo.Provider, modelInfo.Model, ue)
+							h.comboLockRetryableScoped(ctx, &excludeIDs, &entrySkipped, connID, modelInfo.Provider, modelInfo.Model, ue)
 						}
 						if ue.StatusCode == http.StatusServiceUnavailable || ue.StatusCode == http.StatusBadGateway || ue.StatusCode == http.StatusGatewayTimeout {
 							// In combo loops, fail over immediately to the next connection/model without blocking the client turn

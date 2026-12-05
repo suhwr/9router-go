@@ -33,17 +33,17 @@ import (
 // allowed=false means the request must not go out. The caller reports it to the
 // client as a 503, which is what the caller would have received from the
 // failing provider anyway — the breaker only saves the round trip.
-func (h *ChatHandler) resilienceKeys(provider string, cfg *providers.ProviderConfig) (string, string, string) {
+func (h *ChatHandler) resilienceKeys(provider string, cfg *providers.ProviderConfig, apiKey ...string) (string, string, string) {
 	return providers.ResolveAlias(provider),
-		resilienceAccountKey(cfg, h.apiKeyForResilience(cfg)),
+		resilienceAccountKey(cfg, h.apiKeyForResilience(cfg, apiKey...)),
 		resilienceProxyKey(cfg)
 }
 
-func (h *ChatHandler) resilienceAdmit(ctx context.Context, provider string, cfg *providers.ProviderConfig) (func(), bool) {
+func (h *ChatHandler) resilienceAdmit(ctx context.Context, provider string, cfg *providers.ProviderConfig, apiKey ...string) (func(), bool) {
 	if h.Resilience == nil {
 		return func() {}, true
 	}
-	prov, account, proxy := h.resilienceKeys(provider, cfg)
+	prov, account, proxy := h.resilienceKeys(provider, cfg, apiKey...)
 	release, ok := h.Resilience.Reserve(ctx, prov, account, proxy)
 	if !ok {
 		return nil, false
@@ -58,11 +58,11 @@ func (h *ChatHandler) resilienceAdmit(ctx context.Context, provider string, cfg 
 // about the account or the request, and charging it to the breaker would trip
 // the breaker for every healthy account sharing the provider — which is the
 // opposite of what the layer is for.
-func (h *ChatHandler) resilienceReport(provider string, cfg *providers.ProviderConfig, status int) {
+func (h *ChatHandler) resilienceReport(provider string, cfg *providers.ProviderConfig, status int, apiKey ...string) {
 	if h.Resilience == nil {
 		return
 	}
-	prov, account, proxy := h.resilienceKeys(provider, cfg)
+	prov, account, proxy := h.resilienceKeys(provider, cfg, apiKey...)
 	if status == 0 {
 		// No response was produced: a dial failure, a reset connection, a
 		// context that expired before headers. There is no status to classify,
@@ -89,11 +89,11 @@ func (h *ChatHandler) resilienceReport(provider string, cfg *providers.ProviderC
 
 // resilienceReleaseNonFailure ends an admitted request without charging or
 // closing the provider breaker (used for model-scoped pauses and client cancels).
-func (h *ChatHandler) resilienceReleaseNonFailure(provider string, cfg *providers.ProviderConfig) {
+func (h *ChatHandler) resilienceReleaseNonFailure(provider string, cfg *providers.ProviderConfig, apiKey ...string) {
 	if h.Resilience == nil {
 		return
 	}
-	prov, account, proxy := h.resilienceKeys(provider, cfg)
+	prov, account, proxy := h.resilienceKeys(provider, cfg, apiKey...)
 	h.Resilience.ReleaseProbe(prov, account, proxy, nil)
 }
 
@@ -113,9 +113,15 @@ func resilienceIsProviderFailure(status int) bool {
 }
 
 // apiKeyForResilience returns the credential the request will actually send.
-// The default key is the fallback for providers that authenticate every caller
-// the same way, so it still identifies the account for keying purposes.
-func (h *ChatHandler) apiKeyForResilience(cfg *providers.ProviderConfig) string {
+// A per-connection apiKey passed by the caller takes precedence so distinct
+// accounts on the same provider/host get independent concurrency semaphores;
+// cfg.DefaultAPIKey is the fallback for shared-credential providers.
+func (h *ChatHandler) apiKeyForResilience(cfg *providers.ProviderConfig, apiKey ...string) string {
+	for _, key := range apiKey {
+		if key != "" {
+			return key
+		}
+	}
 	if cfg == nil {
 		return ""
 	}

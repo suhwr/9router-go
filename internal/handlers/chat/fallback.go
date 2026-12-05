@@ -482,7 +482,9 @@ func (h *ChatHandler) handleAccountFallback(
 			// not model-scoped (e.g. 401 auth issues, or a rule that said so
 			// itself such as an NVIDIA NIM degraded cluster), so unrelated
 			// models stay available.
-			if classification.ModelScoped || isModelScopedError(ue.StatusCode, errorText, model, ue.Body) {
+			if classification.ModelScoped ||
+				isModelScopedError(ue.StatusCode, errorText, model, ue.Body) ||
+				providers.IsTransientBusyError(ue.StatusCode, ue.Body) {
 				if recErr := h.Repo.RecordConnectionScopedError(ctx, connObj.ID, model, "chat", ue.StatusCode, errorText, classification.NewBackoffLevel); recErr != nil {
 					log.Warn("fallback", "record connection error failed", "conn", connObj.ID, "error", recErr)
 				}

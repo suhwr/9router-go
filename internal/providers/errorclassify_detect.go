@@ -354,17 +354,52 @@ func IsModelUnavailableError(statusCode int, body []byte) bool {
 	return false
 }
 
+// TransientBusyPatterns matches explicit transient upstream-busy / overload
+// signals across providers (Anthropic overloaded_error, multi-model gateway
+// upstream_busy / server_overloaded / no available channel, etc.) that reflect
+// temporary load on a model or upstream channel rather than a dead provider or
+// malformed request.
+var TransientBusyPatterns = []string{
+	"wz_upstream_busy",
+	"upstream_busy",
+	"upstream busy",
+	"overloaded_error",
+	"server_overloaded",
+	"model_overloaded",
+	"engine_overloaded",
+	"temporarily overloaded",
+	"currently overloaded",
+	"overloaded, please try again",
+	"service is busy",
+	"server is busy",
+	"server sedang sibuk",
+	"all channels are busy",
+	"no available channel",
+	"capacity exceeded",
+	"insufficient capacity",
+	"too many concurrent",
+}
+
 // IsTransientBusyError reports whether an HTTP error body carries an explicit
-// transient upstream-busy code (such as Weize's wz_upstream_busy on 400) so
-// combo failover treats it as retryable load rather than a malformed request.
+// transient upstream-busy or overload signal across any provider, so failover
+// treats it as retryable load without tripping the provider-wide circuit
+// breaker or locking the entire account across healthy sibling models.
 func IsTransientBusyError(statusCode int, body []byte) bool {
 	if len(body) == 0 {
 		return false
 	}
 	switch statusCode {
-	case http.StatusBadRequest, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable:
+	case http.StatusBadRequest, http.StatusTooManyRequests,
+		http.StatusBadGateway, http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout, 529:
 	default:
 		return false
 	}
-	return strings.Contains(strings.ToLower(string(body)), "wz_upstream_busy")
+	lower := strings.ToLower(string(body))
+	for _, pattern := range TransientBusyPatterns {
+		if strings.Contains(lower, pattern) {
+			return true
+		}
+	}
+	return false
 }

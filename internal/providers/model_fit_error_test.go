@@ -162,10 +162,66 @@ func TestIsModelUnavailableError(t *testing.T) {
 }
 
 func TestIsTransientBusyError(t *testing.T) {
-	if !IsTransientBusyError(http.StatusBadRequest, []byte(`{"error":{"code":"wz_upstream_busy","message":"Server sedang sibuk."}}`)) {
-		t.Error("expected 400 wz_upstream_busy to be classified as transient busy")
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{
+			name:   "400 wz_upstream_busy",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"code":"wz_upstream_busy","message":"Server sedang sibuk."}}`,
+			want:   true,
+		},
+		{
+			name:   "502 generic upstream_busy",
+			status: http.StatusBadGateway,
+			body:   `{"error":{"code":"upstream_busy","message":"Upstream busy, please retry"}}`,
+			want:   true,
+		},
+		{
+			name:   "529 anthropic overloaded_error",
+			status: 529,
+			body:   `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`,
+			want:   true,
+		},
+		{
+			name:   "503 gateway all channels busy",
+			status: http.StatusServiceUnavailable,
+			body:   `{"error":{"message":"No available channel for model foo"}}`,
+			want:   true,
+		},
+		{
+			name:   "503 model temporarily overloaded",
+			status: http.StatusServiceUnavailable,
+			body:   `{"error":{"message":"Model is currently overloaded, try again later"}}`,
+			want:   true,
+		},
+		{
+			name:   "plain 400 invalid parameter",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"message":"invalid parameter"}}`,
+			want:   false,
+		},
+		{
+			name:   "plain 502 bad gateway without busy code",
+			status: http.StatusBadGateway,
+			body:   `{"error":{"message":"bad gateway","type":"upstream_error"}}`,
+			want:   false,
+		},
+		{
+			name:   "401 unauthorized ignores busy text",
+			status: http.StatusUnauthorized,
+			body:   `{"error":{"code":"upstream_busy","message":"invalid key"}}`,
+			want:   false,
+		},
 	}
-	if IsTransientBusyError(http.StatusBadRequest, []byte(`{"error":{"message":"invalid parameter"}}`)) {
-		t.Error("did not expect plain 400 invalid parameter to match transient busy")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsTransientBusyError(tt.status, []byte(tt.body)); got != tt.want {
+				t.Errorf("IsTransientBusyError(%d, %q) = %v, want %v", tt.status, tt.body, got, tt.want)
+			}
+		})
 	}
 }

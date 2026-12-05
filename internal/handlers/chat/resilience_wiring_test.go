@@ -13,6 +13,7 @@ import (
 	"9router/proxy/internal/db"
 	"9router/proxy/internal/promptcache"
 	"9router/proxy/internal/providers"
+	internalproxy "9router/proxy/internal/proxy"
 	"9router/proxy/internal/resilience"
 )
 
@@ -557,5 +558,265 @@ func TestCombo_RegularPausedFailsOverAndAllCooldownReturns503(t *testing.T) {
 		strings.NewReader(`{"model":"combo-weize-tier","messages":[{"role":"user","content":"hi"}],"stream":false}`)))
 	if recCooldownOnly.Code != http.StatusServiceUnavailable {
 		t.Fatalf("cooldown-only status = %d, want 503; body=%s", recCooldownOnly.Code, recCooldownOnly.Body.String())
+	}
+}
+
+// TestForwardRequest_DistinctAPIKeysUseIndependentSemaphoreGates pins Fix #1:
+// two connections to the same provider and host with distinct API keys must
+// reserve separate concurrency semaphores instead of sharing a single host gate.
+func TestForwardRequest_DistinctAPIKeysUseIndependentSemaphoreGates(t *testing.T) {
+	key1Entered := make(chan struct{})
+	releaseKey1 := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") == "Bearer sk-key-1" {
+			select {
+			case <-key1Entered:
+			default:
+				close(key1Entered)
+			}
+			<-releaseKey1
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"ok","choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
+	}))
+	defer srv.Close()
+
+	h, provider := newResilienceTestHandler(t)
+	h.Resilience = resilience.NewController(
+		resilience.BreakerOptions{FailureThreshold: 5, ResetTimeout: time.Minute},
+		resilience.SemaphoreOptions{MaxConcurrency: 1, Timeout: 150 * time.Millisecond},
+	)
+	cfg := &providers.ProviderConfig{
+		BaseURL:    srv.URL + "/v1/chat/completions",
+		AuthHeader: "Authorization",
+		AuthScheme: "bearer",
+	}
+
+	reqBody := []byte(`{"model":"m1","messages":[{"role":"user","content":"hi"}]}`)
+	doneKey1 := make(chan error, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		doneKey1 <- h.forwardRequest(t.Context(), rec, cfg, "sk-key-1", reqBody, false, false, &streamMetrics{}, srv.Client(), provider, false, false)
+	}()
+
+	select {
+	case <-key1Entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("key-1 request did not reach upstream")
+	}
+
+	// A concurrent request with a DIFFERENT API key on the exact same provider
+	// and host must succeed immediately without waiting on key-1's semaphore.
+	recKey2 := httptest.NewRecorder()
+	if err := h.forwardRequest(t.Context(), recKey2, cfg, "sk-key-2", reqBody, false, false, &streamMetrics{}, srv.Client(), provider, false, false); err != nil {
+		close(releaseKey1)
+		t.Fatalf("distinct API key was throttled by key-1 semaphore: %v", err)
+	}
+	if recKey2.Code != http.StatusOK {
+		close(releaseKey1)
+		t.Fatalf("key-2 status = %d, want 200", recKey2.Code)
+	}
+
+	// A second concurrent request with the SAME API key (sk-key-1) must still
+	// respect MaxConcurrency=1 and time out locally with 503.
+	recKey1Dup := httptest.NewRecorder()
+	errDup := h.forwardRequest(t.Context(), recKey1Dup, cfg, "sk-key-1", reqBody, false, false, &streamMetrics{}, srv.Client(), provider, false, false)
+	close(releaseKey1)
+	if errDup == nil {
+		t.Fatal("expected second concurrent request on sk-key-1 to be refused by its semaphore")
+	}
+	if err := <-doneKey1; err != nil {
+		t.Fatalf("first sk-key-1 request failed: %v", err)
+	}
+}
+
+// TestForwardRequest_TransientBusy502DoesNotTripProviderBreaker pins Fix #2:
+// repeated transient upstream-busy / overload 502/503/529 verdicts on one model
+// must NOT open the provider-wide circuit breaker for healthy sibling models,
+// whereas genuine generic 502s still open the breaker.
+func TestForwardRequest_TransientBusy502DoesNotTripProviderBreaker(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(raw, &payload)
+		model, _ := payload["model"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		switch model {
+		case "busy-502":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":{"code":"upstream_busy","message":"Upstream busy, please retry"}}`))
+		case "overloaded-529":
+			w.WriteHeader(529)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`))
+		case "hard-502":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":{"message":"bad gateway","type":"upstream_error"}}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"ok","choices":[{"message":{"role":"assistant","content":"healthy-sibling"}}]}`))
+		}
+	}))
+	defer srv.Close()
+
+	h, provider := newResilienceTestHandler(t)
+	h.Resilience = resilience.NewController(
+		resilience.BreakerOptions{FailureThreshold: 2, ResetTimeout: time.Minute},
+		resilience.SemaphoreOptions{MaxConcurrency: 4, Timeout: 2 * time.Second},
+	)
+	cfg := &providers.ProviderConfig{
+		BaseURL:    srv.URL + "/v1/chat/completions",
+		AuthHeader: "Authorization",
+		AuthScheme: "bearer",
+	}
+
+	// Pass a tight seat budget so retryTransientUpstream does not sleep 3s x 3 in tests.
+	fastCtx := internalproxy.WithSeatBudget(t.Context(), 1)
+	for range 4 {
+		rec := httptest.NewRecorder()
+		err := h.forwardRequest(fastCtx, rec, cfg, "sk-k1", []byte(`{"model":"busy-502","messages":[{"role":"user","content":"hi"}]}`), false, false, &streamMetrics{}, srv.Client(), provider, false, false)
+		if err == nil {
+			t.Fatal("expected error for busy-502")
+		}
+	}
+	for range 4 {
+		rec := httptest.NewRecorder()
+		err := h.forwardRequest(fastCtx, rec, cfg, "sk-k1", []byte(`{"model":"overloaded-529","messages":[{"role":"user","content":"hi"}]}`), false, false, &streamMetrics{}, srv.Client(), provider, false, false)
+		if err == nil {
+			t.Fatal("expected error for overloaded-529")
+		}
+	}
+
+	// Breaker must still be CLOSED and healthy sibling model must succeed.
+	if st := h.Resilience.BreakerStatus(provider); st.State != resilience.StateClosed {
+		t.Fatalf("breaker state after transient busy errors = %s, want CLOSED", st.State)
+	}
+	recSibling := httptest.NewRecorder()
+	if err := h.forwardRequest(fastCtx, recSibling, cfg, "sk-k1", []byte(`{"model":"sibling-ok","messages":[{"role":"user","content":"hi"}]}`), false, false, &streamMetrics{}, srv.Client(), provider, false, false); err != nil {
+		t.Fatalf("healthy sibling failed after transient busy errors: %v", err)
+	}
+	if recSibling.Code != http.StatusOK || !strings.Contains(recSibling.Body.String(), "healthy-sibling") {
+		t.Fatalf("sibling status=%d body=%s", recSibling.Code, recSibling.Body.String())
+	}
+
+	// Genuine non-busy 502s must still open the breaker as before.
+	for range 2 {
+		rec := httptest.NewRecorder()
+		_ = h.forwardRequest(fastCtx, rec, cfg, "sk-k1", []byte(`{"model":"hard-502","messages":[{"role":"user","content":"hi"}]}`), false, false, &streamMetrics{}, srv.Client(), provider, false, false)
+	}
+	if st := h.Resilience.BreakerStatus(provider); st.State != resilience.StateOpen {
+		t.Fatalf("breaker state after hard 502s = %s, want OPEN", st.State)
+	}
+}
+
+// TestCombo_SiblingModelUsesSameConnectionAfterTransientBusyAndModelLock pins Fix #3:
+// on a single-connection (or multi-model) provider, when candidate 1/2 fails with
+// a transient busy 502 or is already per-model locked, candidate 2/2 on the SAME
+// provider and connection must still be selected and succeed on both /v1/chat/completions
+// and /v1/messages.
+func TestCombo_SiblingModelUsesSameConnectionAfterTransientBusyAndModelLock(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(raw, &payload)
+		model, _ := payload["model"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		if model == "model-busy" {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":{"code":"upstream_busy","message":"Server is busy, try again"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"ok","choices":[{"message":{"role":"assistant","content":"sibling-ok"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
+	}))
+	defer srv.Close()
+
+	resilience.ResetAllBreakers()
+	resilience.ResetSemaphores()
+	t.Cleanup(func() {
+		resilience.ResetAllBreakers()
+		resilience.ResetSemaphores()
+	})
+
+	database, cleanup := setupChatTestDB(t)
+	defer cleanup()
+	if _, err := database.Exec(`DELETE FROM providerConnections WHERE id IN ('conn-1', 'conn-2')`); err != nil {
+		t.Fatalf("clear seeded connections: %v", err)
+	}
+	repo := db.NewRepo(database)
+	nodeID := "openai-compatible-chat-sibling-test"
+	if _, err := repo.CreateProviderNode(nodeID, "openai-compatible", "Sibling Test",
+		`{"prefix":"sib","apiType":"chat","baseUrl":"`+srv.URL+`"}`); err != nil {
+		t.Fatalf("CreateProviderNode: %v", err)
+	}
+	connData, _ := json.Marshal(map[string]any{"apiKey": "sk-sole", "baseUrl": srv.URL})
+	if _, err := database.Exec(`INSERT INTO providerConnections (id, provider, authType, name, priority, isActive, data, createdAt, updatedAt) VALUES
+		('sole-conn', ?, 'apikey', 'sole', 0, 1, ?, '2026-07-18T00:00:00Z', '2026-07-18T00:00:00Z')`,
+		nodeID, string(connData)); err != nil {
+		t.Fatalf("insert sole-conn: %v", err)
+	}
+	comboModels, _ := json.Marshal([]string{"sib/model-busy", "sib/model-healthy"})
+	if _, err := database.Exec(`INSERT INTO combos (id, name, kind, models, createdAt, updatedAt) VALUES
+		('combo-sibling', 'combo-sibling', 'fallback', ?, '2026-07-18T00:00:00Z', '2026-10-23T00:00:00Z')`,
+		string(comboModels)); err != nil {
+		t.Fatalf("insert combo: %v", err)
+	}
+
+	h := NewChatHandler(repo)
+	h.Resilience = resilience.NewController(
+		resilience.BreakerOptions{FailureThreshold: 1, ResetTimeout: time.Minute},
+		resilience.SemaphoreOptions{MaxConcurrency: 4, Timeout: 2 * time.Second},
+	)
+	// Keep retryTransientUpstream fast in unit test.
+	t.Setenv("SEAT_ATTEMPT_BUDGET_MS", "1")
+
+	// 1. /v1/chat/completions: model-busy returns 502 upstream_busy on sole-conn;
+	// combo must NOT lock sole-conn account-wide or add it to pass-wide excludeIDs,
+	// so model-healthy immediately succeeds on sole-conn!
+	rec1 := httptest.NewRecorder()
+	h.HandleChatCompletions(rec1, httptest.NewRequest("POST", "/v1/chat/completions",
+		strings.NewReader(`{"model":"combo-sibling","messages":[{"role":"user","content":"hi"}],"stream":false}`)))
+	if rec1.Code != http.StatusOK || !strings.Contains(rec1.Body.String(), "sibling-ok") {
+		t.Fatalf("chat turn 1 status=%d body=%s, want 200 sibling-ok", rec1.Code, rec1.Body.String())
+	}
+
+	// Verify account-level rateLimitedUntil was NOT set on sole-conn.
+	var rawConn string
+	_ = database.QueryRow(`SELECT data FROM providerConnections WHERE id = 'sole-conn'`).Scan(&rawConn)
+	if _, cooled := db.ConnectionCooldownUntil(rawConn); cooled {
+		t.Fatalf("sole-conn should not have account-level cooldown after transient busy 502")
+	}
+
+	// 2. Now model-busy is per-model locked on sole-conn; a second /v1/chat/completions
+	// request must skip sole-conn for model-busy via entrySkipped (NOT pass-wide excludeIDs)
+	// and still serve model-healthy on sole-conn!
+	rec2 := httptest.NewRecorder()
+	h.HandleChatCompletions(rec2, httptest.NewRequest("POST", "/v1/chat/completions",
+		strings.NewReader(`{"model":"combo-sibling","messages":[{"role":"user","content":"hi again"}],"stream":false}`)))
+	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), "sibling-ok") {
+		t.Fatalf("chat turn 2 (model-locked skip) status=%d body=%s, want 200 sibling-ok", rec2.Code, rec2.Body.String())
+	}
+
+	// 3. Same guarantee on /v1/messages when model-busy is per-model locked on sole-conn.
+	recMsg := httptest.NewRecorder()
+	h.HandleMessages(recMsg, httptest.NewRequest("POST", "/v1/messages",
+		strings.NewReader(`{"model":"combo-sibling","max_tokens":64,"messages":[{"role":"user","content":"hi claude"}]}`)))
+	if recMsg.Code != http.StatusOK || !strings.Contains(recMsg.Body.String(), "sibling-ok") {
+		t.Fatalf("messages turn status=%d body=%s, want 200 sibling-ok", recMsg.Code, recMsg.Body.String())
+	}
+
+	// 4. Local admission refusal must only exclude the connection for the current
+	// entry, never pass-wide excludeIDs.
+	var passExcl, entryExcl []string
+	h.comboLockRetryableScoped(t.Context(), &passExcl, &entryExcl, "sole-conn", nodeID, "model-busy", &upstreamError{
+		StatusCode: http.StatusServiceUnavailable,
+		Body:       []byte(`{"error":{"message":"provider temporarily unavailable"}}`),
+		Local:      true,
+	})
+	if len(passExcl) != 0 {
+		t.Errorf("local refusal polluted passExcludeIDs = %v, want empty", passExcl)
+	}
+	if len(entryExcl) != 1 || entryExcl[0] != "sole-conn" {
+		t.Errorf("local refusal entryExcludeIDs = %v, want [sole-conn]", entryExcl)
 	}
 }

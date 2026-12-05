@@ -20,12 +20,20 @@ import (
 	"9router/proxy/internal/translator"
 )
 
-// isModelScopedBreakerExempt reports whether an upstream error explicitly describes
-// a single model/tier being unavailable rather than a provider-wide outage, so the
-// provider circuit breaker does not block healthy sibling models.
+// isModelScopedBreakerExempt reports whether an upstream error explicitly
+// describes a single model/tier being unavailable, model-scoped quota
+// exhaustion, or transient upstream overload rather than a provider-wide
+// outage, so the provider circuit breaker does not block healthy sibling models.
 func isModelScopedBreakerExempt(status int, body []byte) bool {
-	return providers.IsModelUnavailableError(status, body) ||
-		modelbreaker.CountsTowardBreaker(modelbreaker.Classify(status, body))
+	if providers.IsModelUnavailableError(status, body) ||
+		providers.IsTransientBusyError(status, body) ||
+		modelbreaker.CountsTowardBreaker(modelbreaker.Classify(status, body)) {
+		return true
+	}
+	if status == http.StatusServiceUnavailable && isModelQuotaText(extractErrorText(body)) {
+		return true
+	}
+	return false
 }
 
 // forwardRequest sends the request to the upstream provider and streams/pipes the response.
@@ -97,7 +105,7 @@ func (h *ChatHandler) forwardRequest(
 	// traffic to it, and one busy account must not throttle the others. Both
 	// are consulted here, at the single point every OpenAI-compatible lane
 	// goes through, so no lane can quietly bypass them.
-	release, allowed := h.resilienceAdmit(ctx, provider, cfg)
+	release, allowed := h.resilienceAdmit(ctx, provider, cfg, apiKey)
 	if !allowed {
 		return &upstreamError{
 			StatusCode: http.StatusServiceUnavailable,
@@ -111,26 +119,27 @@ func (h *ChatHandler) forwardRequest(
 		var ue *internalproxy.UpstreamError
 		if errors.As(err, &ue) && ue != nil && ue.StatusCode > 0 {
 			// Upstream answered with an HTTP verdict: report the real status
-			// (never 0) and exempt explicit model-scoped pauses/outages so one
-			// paused model or tier never opens the provider-wide breaker.
+			// (never 0) and exempt explicit model-scoped pauses/outages and
+			// transient busy/overload responses so one busy or paused model
+			// never opens the provider-wide breaker for healthy siblings.
 			if isModelScopedBreakerExempt(ue.StatusCode, ue.Body) {
-				h.resilienceReleaseNonFailure(provider, cfg)
+				h.resilienceReleaseNonFailure(provider, cfg, apiKey)
 			} else {
-				h.resilienceReport(provider, cfg, ue.StatusCode)
+				h.resilienceReport(provider, cfg, ue.StatusCode, apiKey)
 			}
 		} else if errors.Is(ctx.Err(), context.Canceled) && !isRequestDeadline(ctx) {
-			h.resilienceReleaseNonFailure(provider, cfg)
+			h.resilienceReleaseNonFailure(provider, cfg, apiKey)
 		} else {
 			// A transport failure never produced a status, which counts for the
 			// breaker exactly as a 503 does: the provider did not answer.
-			h.resilienceReport(provider, cfg, 0)
+			h.resilienceReport(provider, cfg, 0, apiKey)
 		}
 		return fmt.Errorf("forward to upstream: %w", err)
 	}
 	// The status is the provider's verdict, so report it before the error is
 	// translated — only provider-level failures may charge the breaker, and a
 	// 401 or 429 says something about the account rather than the provider.
-	h.resilienceReport(provider, cfg, resp.StatusCode)
+	h.resilienceReport(provider, cfg, resp.StatusCode, apiKey)
 	release()
 
 	var bodyCloser io.Closer = resp.Body
