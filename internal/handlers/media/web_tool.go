@@ -12,11 +12,9 @@ import (
 )
 
 // The hosted-web loop in the chat lane executes model-issued tool calls
-// against the gateway's own /v1/search and /v1/web/fetch lanes. Those calls
-// are in-process: the same forwarder the HTTP endpoints use, driven with a
-// synthetic request and a capture writer, so search providers, combos,
-// per-account rotation and error mapping all behave exactly as they do for a
-// client that called the lane directly.
+// against the gateway's own /v1/search and /v1/web/fetch handlers. The calls
+// are in-process, but go through the same destination validation and provider
+// selection as public requests.
 //
 // The synthetic request carries no API key. forwardMediaRequest gates on the
 // caller's key, so the context is marked handlerutil.WithInternalTool: the
@@ -61,7 +59,7 @@ func (h *MediaHandler) RunWebSearch(ctx context.Context, query string) (string, 
 	if err != nil {
 		return "", fmt.Errorf("web search: %w", err)
 	}
-	return h.runWebTool(ctx, "/v1/search", h.defaultWebSearchModel(), body)
+	return runWebTool(ctx, "/v1/search", body, h.HandleSearch)
 }
 
 // RunWebFetch executes one fetch for a model-issued web tool call.
@@ -74,11 +72,11 @@ func (h *MediaHandler) RunWebFetch(ctx context.Context, url string) (string, err
 	if err != nil {
 		return "", fmt.Errorf("web fetch: %w", err)
 	}
-	return h.runWebTool(ctx, "/v1/web/fetch", h.defaultWebFetchModel(), body)
+	return runWebTool(ctx, "/v1/web/fetch", body, h.HandleWebFetch)
 }
 
 // runWebTool drives one media lane call in-process and returns its body.
-func (h *MediaHandler) runWebTool(ctx context.Context, endpoint, model string, body []byte) (string, error) {
+func runWebTool(ctx context.Context, endpoint string, body []byte, handle http.HandlerFunc) (string, error) {
 	req, err := http.NewRequestWithContext(
 		handlerutil.WithInternalTool(ctx),
 		http.MethodPost,
@@ -91,7 +89,7 @@ func (h *MediaHandler) runWebTool(ctx context.Context, endpoint, model string, b
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := &captureWriter{}
-	h.forwardMediaRequest(rec, req, body, model, endpoint)
+	handle(rec, req)
 
 	status := rec.status
 	if status == 0 {
