@@ -103,19 +103,42 @@ func TestPeekFirstStreamEvent_RefusesEmptyTurn(t *testing.T) {
 // error frame is caught while it is still reversible. After the headers are
 // written the same frame can only be relayed to the client.
 func TestPeekFirstStreamEvent_RefusesErrorEvent(t *testing.T) {
-	stream := "event: error\n" +
-		"data: {\"error\":{\"code\":429,\"message\":\"model overloaded\"}}\n\n"
-
-	_, _, err := PeekFirstStreamEvent(context.Background(), strings.NewReader(stream), 0)
-	if err == nil {
-		t.Fatal("expected an error event to be refused")
+	cases := []struct {
+		name   string
+		stream string
+		status int
+		msg    string
+	}{
+		{
+			name:   "numeric rate limit",
+			stream: "event: error\n" + `data: {"error":{"code":429,"message":"model overloaded"}}` + "\n\n",
+			status: http.StatusTooManyRequests,
+			msg:    "model overloaded",
+		},
+		{
+			name:   "quota mentioned only in prose",
+			stream: `data: {"error":{"code":503,"message":"insufficient_quota is not the cause"}}` + "\n\n",
+			status: http.StatusServiceUnavailable,
+			msg:    "insufficient_quota is not the cause",
+		},
+		{
+			name:   "labelled plain text",
+			stream: "event: error\ndata: upstream failed\n\n",
+			status: http.StatusBadGateway,
+			msg:    "upstream failed",
+		},
 	}
-	var ue *UpstreamError
-	if !errors.As(err, &ue) {
-		t.Fatalf("expected *UpstreamError, got %T: %v", err, err)
-	}
-	if ue.StatusCode != http.StatusTooManyRequests {
-		t.Errorf("expected the provider's own 429 to survive, got %d", ue.StatusCode)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := PeekFirstStreamEvent(t.Context(), strings.NewReader(tc.stream), 0)
+			var ue *UpstreamError
+			if !errors.As(err, &ue) || errors.Is(err, ErrStreamingPreOutputQuota) {
+				t.Fatalf("expected an ordinary *UpstreamError, got %T: %v", err, err)
+			}
+			if ue.StatusCode != tc.status || !strings.Contains(string(ue.Body), tc.msg) {
+				t.Errorf("expected status %d and message %q to survive, got %v", tc.status, tc.msg, ue)
+			}
+		})
 	}
 }
 
