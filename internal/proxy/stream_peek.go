@@ -219,6 +219,9 @@ func streamEventCarriesAnswer(data []byte) bool {
 func inbandEventFailure(ev SSEEvent) error {
 	line := append([]byte("data: "), ev.Data...)
 	if code, msg, found := DetectInbandSSEError(line); found {
+		if quota := InbandBillingQuotaCode(line); quota != "" {
+			return &PreOutputQuotaError{Code: quota, Msg: msg}
+		}
 		return UpstreamFailure(code, msg)
 	}
 	if ev.Event != "error" {
