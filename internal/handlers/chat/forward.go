@@ -114,7 +114,8 @@ func (h *ChatHandler) forwardRequest(
 		}
 	}
 	resp, err := internalproxy.ForwardOpenAI(ctx, httpClient, cfg, apiKey, body, isStream)
-	if err != nil {
+	// The generic repair writes a Chat Completions string, not a Messages object.
+	if err != nil && !upstreamClaude && !internalproxy.IsAnthropicEndpoint(cfg) {
 		var upstreamErr *upstreamError
 		if errors.As(err, &upstreamErr) {
 			if rewritten, ok := executor.DowngradeRejectedToolChoice(body, upstreamErr.StatusCode, upstreamErr.Body); ok {

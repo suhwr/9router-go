@@ -156,33 +156,15 @@ func ForwardOpenAI(w http.ResponseWriter, req *Request) error {
 	if req.Provider == "gemini" || (req.Config != nil && req.Config.IsGeminiOpenAICompat()) {
 		body = SanitizeGeminiOpenAICompatBody(body)
 	}
-	if req.OnUpstreamError == nil {
-		req.OnUpstreamError = func(status int, detail []byte) ([]byte, bool) {
-			return DowngradeRejectedToolChoice(body, status, detail)
-		}
-	} else {
-		// Preserve an existing provider hook while still allowing the generic
-		// forced-pin repair. The composed hook remains one replay total.
-		providerHook := req.OnUpstreamError
-		req.OnUpstreamError = func(status int, detail []byte) ([]byte, bool) {
-			if rewritten, ok := providerHook(status, detail); ok {
-				return rewritten, true
-			}
-			return DowngradeRejectedToolChoice(body, status, detail)
-		}
-	}
 	// The response body is transferred to bodyCloser below, not leaked here.
 	resp, err := proxy.ForwardOpenAI(req.Ctx, req.Client, req.Config, req.APIKey, body, req.IsStream) //nolint:bodyclose
-	if err != nil && req.OnUpstreamError != nil {
-		// Non-2xx answers arrive as a typed UpstreamError with the body already
-		// captured. A provider-scoped hook may repair a fixable param; replay
-		// at most once, then fall through to the original error.
+	if err != nil {
+		// Repair and replay at most once, even if the replay is also rejected.
 		var upstreamErr *proxy.UpstreamError
 		if errors.As(err, &upstreamErr) {
-			if rewritten, ok := req.OnUpstreamError(upstreamErr.StatusCode, upstreamErr.Body); ok {
+			if rewritten, ok := repairOpenAIUpstreamError(req, body, upstreamErr); ok {
 				req.OnUpstreamError = nil
-				body = rewritten
-				resp, err = proxy.ForwardOpenAI(req.Ctx, req.Client, req.Config, req.APIKey, body, req.IsStream) //nolint:bodyclose
+				resp, err = proxy.ForwardOpenAI(req.Ctx, req.Client, req.Config, req.APIKey, rewritten, req.IsStream) //nolint:bodyclose
 			}
 		}
 	}
@@ -267,6 +249,20 @@ func ForwardOpenAI(w http.ResponseWriter, req *Request) error {
 		return jsonResponse(req.Ctx, w, bytes.NewReader(raw), req.TranslateResp, req.ResponseBuf)
 	}
 	return jsonResponse(req.Ctx, w, resp.Body, req.TranslateResp, req.ResponseBuf)
+}
+
+// repairOpenAIUpstreamError gives the provider first refusal over the single
+// replay. The generic fallback is only safe for a non-Messages upstream.
+func repairOpenAIUpstreamError(req *Request, body []byte, err *proxy.UpstreamError) ([]byte, bool) {
+	if hook := req.OnUpstreamError; hook != nil {
+		if rewritten, ok := hook(err.StatusCode, err.Body); ok {
+			return rewritten, true
+		}
+	}
+	if req.UpstreamClaude || proxy.IsAnthropicEndpoint(req.Config) {
+		return nil, false
+	}
+	return DowngradeRejectedToolChoice(body, err.StatusCode, err.Body)
 }
 
 func execSSEStream(w http.ResponseWriter, upstream io.Reader, req *Request, patchers ...func([]byte) []byte) error {

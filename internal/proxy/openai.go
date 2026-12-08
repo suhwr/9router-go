@@ -85,13 +85,14 @@ func ForwardOpenAI(ctx context.Context, client *http.Client, cfg *providers.Prov
 	if client == nil {
 		client = http.DefaultClient
 	}
-	if isAnthropicEndpoint(cfg) {
+	if IsAnthropicEndpoint(cfg) {
 		return forwardAnthropicSDK(ctx, client, cfg, apiKey, body, isStream)
 	}
 	return forwardOpenAISDK(ctx, client, cfg, apiKey, body, isStream)
 }
 
-func isAnthropicEndpoint(cfg *providers.ProviderConfig) bool {
+// IsAnthropicEndpoint reports whether ForwardOpenAI will use the Messages transport.
+func IsAnthropicEndpoint(cfg *providers.ProviderConfig) bool {
 	if cfg == nil {
 		return false
 	}

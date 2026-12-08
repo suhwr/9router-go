@@ -65,8 +65,8 @@ func PeekFirstStreamEvent(ctx context.Context, r io.Reader, maxBytes int) ([]byt
 		// plain data frame whose payload carries an `error` object — OpenRouter
 		// relays a dead downstream the second way on HTTP 200. Both are
 		// reversible only until the headers are written.
-		if ev.Event == "error" || inbandErrorCarried(ev.Data) {
-			buf.refuse(inbandEventError(ev))
+		if failure := inbandEventFailure(ev); failure != nil {
+			buf.refuse(failure)
 			return false
 		}
 		// A frame that "carries an answer" may be carrying an upstream fault
@@ -213,18 +213,16 @@ func streamEventCarriesAnswer(data []byte) bool {
 	return missingCompletion(probe) == ""
 }
 
-// inbandErrorCarried reports whether an event's data holds a provider error
-// envelope.
-func inbandErrorCarried(data []byte) bool {
-	_, _, found := DetectInbandSSEError(append([]byte("data: "), data...))
-	return found
-}
-
-// inbandEventError turns a provider error frame into the failure the fallback
-// layer retries on, preserving the provider's own status when it gave one.
-func inbandEventError(ev SSEEvent) error {
-	if code, msg, found := DetectInbandSSEError(append([]byte("data: "), ev.Data...)); found {
+// inbandEventFailure classifies an error frame before output is committed.
+// Structured billing-quota codes use the same reversible failure as SSECopy;
+// other error frames retain their existing status and message.
+func inbandEventFailure(ev SSEEvent) error {
+	line := append([]byte("data: "), ev.Data...)
+	if code, msg, found := DetectInbandSSEError(line); found {
 		return UpstreamFailure(code, msg)
+	}
+	if ev.Event != "error" {
+		return nil
 	}
 	if msg := strings.TrimSpace(string(ev.Data)); msg != "" {
 		return UpstreamFailure(http.StatusBadGateway, InbandStreamErrorMessage+": "+msg)

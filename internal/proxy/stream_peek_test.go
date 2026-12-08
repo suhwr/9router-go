@@ -119,6 +119,62 @@ func TestPeekFirstStreamEvent_RefusesErrorEvent(t *testing.T) {
 	}
 }
 
+func TestPeekFirstStreamEvent_PreOutputBillingQuota(t *testing.T) {
+	cases := []struct {
+		name   string
+		stream string
+		code   string
+		msg    string
+	}{
+		{
+			name:   "data-only error code",
+			stream: billingQuotaLine + "\n\n",
+			code:   "insufficient_quota",
+			msg:    "You exceeded your current quota",
+		},
+		{
+			name: "labelled error type after preamble",
+			stream: ": keep-alive\n\n" +
+				"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n" +
+				"event: error\n" + `data: {"error":{"type":"credit_balance_exhausted","message":"No credits left"}}` + "\n\n",
+			code: "credit_balance_exhausted",
+			msg:  "No credits left",
+		},
+		{
+			name:   "nested Responses error",
+			stream: "event: response.failed\n" + `data: {"type":"response.failed","response":{"error":{"code":"insufficient_quota","message":"Budget spent"}}}` + "\n\n",
+			code:   "insufficient_quota",
+			msg:    "Budget spent",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			peeked, rest, err := PeekFirstStreamEvent(t.Context(), strings.NewReader(tc.stream), 0)
+			var quota *PreOutputQuotaError
+			if !errors.As(err, &quota) || !errors.Is(err, ErrStreamingPreOutputQuota) {
+				t.Fatalf("expected a reversible *PreOutputQuotaError, got %T: %v", err, err)
+			}
+			if quota.Code != tc.code || quota.Msg != InbandStreamErrorMessage+": "+tc.msg {
+				t.Errorf("quota error lost the upstream details: %+v", quota)
+			}
+			if peeked != nil || rest != nil {
+				t.Error("pre-output quota error must not return bytes or a reader for relay")
+			}
+		})
+	}
+}
+
+func TestPeekFirstStreamEvent_ReplaysBillingQuotaAfterAnswer(t *testing.T) {
+	stream := "data: {\"choices\":[{\"delta\":{\"content\":\"partial answer\"}}]}\n\n" + billingQuotaLine + "\n\n"
+	_, rest, err := PeekFirstStreamEvent(t.Context(), strings.NewReader(stream), 0)
+	if err != nil {
+		t.Fatalf("quota after an answer must not cause a pre-output refusal: %v", err)
+	}
+	if got := readAll(t, rest); got != stream {
+		t.Errorf("replay changed the stream\nwant %q\ngot  %q", stream, got)
+	}
+}
+
 // TestPeekFirstStreamEvent_HonoursCancellation keeps a client that hung up
 // from buying the gateway a blocked read: the caller reports 499 and must be
 // able to tell cancellation apart from an unusable upstream.

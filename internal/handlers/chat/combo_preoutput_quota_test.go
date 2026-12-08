@@ -60,6 +60,35 @@ func TestHandleChatCompletions_ComboRotatesOnPreOutputBillingQuota(t *testing.T)
 	}
 }
 
+func TestHandleChatCompletions_ExhaustedGenericStreamComboPreservesBillingQuota(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(`data: {"choices":[],"error":{"code":"credit_balance_exhausted","message":"No credits left"}}` + "\n\n"))
+	}))
+	t.Cleanup(upstream.Close)
+	// A custom Chat Completions node uses the generic forwarder, rather than
+	// a registered executor that already recognizes the quota via SSECopy.
+	repo := seedCompatibleAMDNode(t, upstream.URL, "")
+	const combo = "generic-stream-quota"
+	if err := repo.CreateCombo(combo, combo, "", `["amd/quota-model"]`, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	NewChatHandler(repo).HandleChatCompletions(rec,
+		httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+			strings.NewReader(`{"model":"generic-stream-quota","messages":[{"role":"user","content":"hi"}],"stream":true}`)))
+
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("exhausted combo status = %d, want 429: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/event-stream") ||
+		!strings.HasPrefix(rec.Body.String(), "data: ") ||
+		!strings.Contains(rec.Body.String(), `"code":"credit_balance_exhausted"`) {
+		t.Errorf("expected SSE with the structured quota code, got %q: %s", rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+}
+
 // TestHandleChatCompletions_ComboDoesNotRotateOnMidStreamBillingQuota pins
 // the post-output contract: once output was committed the turn is no longer
 // reversible, so the committed output and the error frame are both relayed
