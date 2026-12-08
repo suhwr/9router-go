@@ -846,6 +846,8 @@
   // Modals state
   let showRiskNoticeModal = $state(false)
   let showOAuthModal = $state(false)
+  let reconnectConnectionId = $state<string | null>(null)
+  let canReconnectOAuth = $derived(providerId === 'gemini-cli' || providerId === 'iflow')
   let oauthAuthUrl = $state('')
   let copiedAuthUrl = $state(false)
   let callbackInput = $state('')
@@ -2143,6 +2145,7 @@
   // poll loop it started have to be released with it.
   function closeOAuthModal() {
     showOAuthModal = false
+    reconnectConnectionId = null
     stopDevicePoll()
     stopCodexPoll()
     kiroSocialCodeVerifier = ''
@@ -2151,7 +2154,8 @@
     }
   }
 
-  async function openAuthCodeOAuth() {
+  async function openAuthCodeOAuth(reconnectId: string | null = null) {
+    reconnectConnectionId = reconnectId
     oauthError = null
     callbackInput = ''
     try {
@@ -2184,6 +2188,7 @@
         window.open(oauthAuthUrl, '_blank', 'width=600,height=700')
       }
     } catch (err) {
+      reconnectConnectionId = null
       alert(`Failed to initiate authorization: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
@@ -2718,11 +2723,14 @@
       }
       if (isAuthCodeOAuth) {
         try {
+          const reconnectId = reconnectConnectionId
+          reconnectConnectionId = null
           const res = await api.authcodeExchange({
             provider: providerId,
             code,
             redirectUri: redirectUri || pkceRedirectUri || undefined,
             state: pkceState || undefined,
+            reconnectConnectionId: reconnectId ?? undefined,
           })
           if (!res || (res as { error?: string })?.error || (res as { status?: string })?.status === 'error') {
             oauthError = (res as { error?: string })?.error || 'Authorization failed'
@@ -4713,6 +4721,9 @@
                           onSelect={() => renewDeepSeekCredential(conn)}
                         />
                       {/if}
+                      {#if canReconnectOAuth && conn.authType === 'oauth'}
+                        <MenuItem label="Reconnect" icon="refresh" onSelect={() => openAuthCodeOAuth(conn.id)} />
+                      {/if}
                       <MenuItem label="Edit" icon="edit" onSelect={() => openEditConnection(conn)} />
 
                       {#if appealUrl(conn)}
@@ -5600,7 +5611,7 @@
       ></div>
     <div class="relative w-full bg-surface border border-border-subtle rounded-[14px] shadow-[var(--shadow-elev)] fade-in max-w-lg p-6">
       <div class="flex items-center justify-between pb-3 border-b border-border-subtle mb-4">
-        <h2 class="text-lg font-semibold text-text-main">Connect {providerName}</h2>
+        <h2 class="text-lg font-semibold text-text-main">{reconnectConnectionId ? 'Reconnect' : 'Connect'} {providerName}</h2>
         <button
           type="button"
           onclick={closeOAuthModal}
@@ -5913,8 +5924,7 @@
           <button
             type="button"
             onclick={() => {
-              showOAuthModal = false
-              stopDevicePoll()
+              closeOAuthModal()
               if (freebuffPollTimer) {
                 clearInterval(freebuffPollTimer)
                 freebuffPollTimer = null
