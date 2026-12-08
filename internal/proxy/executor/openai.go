@@ -156,6 +156,21 @@ func ForwardOpenAI(w http.ResponseWriter, req *Request) error {
 	if req.Provider == "gemini" || (req.Config != nil && req.Config.IsGeminiOpenAICompat()) {
 		body = SanitizeGeminiOpenAICompatBody(body)
 	}
+	if req.OnUpstreamError == nil {
+		req.OnUpstreamError = func(status int, detail []byte) ([]byte, bool) {
+			return DowngradeRejectedToolChoice(body, status, detail)
+		}
+	} else {
+		// Preserve an existing provider hook while still allowing the generic
+		// forced-pin repair. The composed hook remains one replay total.
+		providerHook := req.OnUpstreamError
+		req.OnUpstreamError = func(status int, detail []byte) ([]byte, bool) {
+			if rewritten, ok := providerHook(status, detail); ok {
+				return rewritten, true
+			}
+			return DowngradeRejectedToolChoice(body, status, detail)
+		}
+	}
 	// The response body is transferred to bodyCloser below, not leaked here.
 	resp, err := proxy.ForwardOpenAI(req.Ctx, req.Client, req.Config, req.APIKey, body, req.IsStream) //nolint:bodyclose
 	if err != nil && req.OnUpstreamError != nil {
@@ -254,7 +269,7 @@ func ForwardOpenAI(w http.ResponseWriter, req *Request) error {
 	return jsonResponse(req.Ctx, w, resp.Body, req.TranslateResp, req.ResponseBuf)
 }
 
-func execSSEStream(w http.ResponseWriter, upstream io.Reader, req *Request) error {
+func execSSEStream(w http.ResponseWriter, upstream io.Reader, req *Request, patchers ...func([]byte) []byte) error {
 	startTime := req.StartTime
 	if startTime.IsZero() {
 		startTime = time.Now()
@@ -264,6 +279,7 @@ func execSSEStream(w http.ResponseWriter, upstream io.Reader, req *Request) erro
 		TTFT: req.TTFT, Buf: req.ResponseBuf, Ctx: req.Ctx, ToolNameMap: req.ToolNameMap,
 		LiftReasoningAliases: req.LiftReasoningAliases,
 		MistralVibe:          isMistralVibeRequest(req),
+		ExtraPatchers:        patchers,
 	})
 }
 
@@ -292,6 +308,9 @@ type sseStreamOpts struct {
 	// MistralVibe enables GLM content-part normalization and tool-call finish
 	// repair on the /v1/chat/completions wire.
 	MistralVibe bool
+	// ExtraPatchers are provider-scoped payload rewriters appended to the
+	// passthrough relay's patchers (e.g. CodeBuddy's empty finish_reason).
+	ExtraPatchers []func([]byte) []byte
 }
 
 // sseStream pipes SSE chunks to client with optional format translation.
@@ -415,6 +434,7 @@ func sseStream(o sseStreamOpts) error {
 		if o.MistralVibe {
 			patchers = append(patchers, (&mistralVibeStreamPatcher{}).Process)
 		}
+		patchers = append(patchers, o.ExtraPatchers...)
 		var streamUsage *translator.OpenAIUsage
 		return proxy.SSECopy(hw, upstream, flusher, func(chunk []byte) {
 			markTTFT(&Request{TTFT: ttft, StartTime: startTime}, startTime)

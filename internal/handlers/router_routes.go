@@ -37,6 +37,9 @@ func SetupRoutes(r interface {
 	mediaH := media.NewMediaHandler(repo, ts, chatH)
 	if chatH != nil {
 		chatH.WebTools = mediaH
+		// Hosted web tools reuse the same media lanes as direct requests.
+		chatH.WebSearch = mediaH.RunWebSearch
+		chatH.WebFetch = mediaH.RunWebFetch
 	}
 	oauthH := oauth.NewOAuthHandler(repo)
 
@@ -207,6 +210,9 @@ func SetupRoutes(r interface {
 	// chi matches in order, so a route added after it would be read as a
 	// connection id.
 	r.Get("/api/usage/api-keys", dashH.HandleGetUsageByAPIKey)
+	// AutoClaw credits. A static segment registered before the {connectionId}
+	// route for the same reason as api-keys above.
+	r.Get("/api/usage/autoclaw-credits", dashH.HandleGetAutoClawCredits)
 	r.Get("/api/usage/{connectionId}", dashH.HandleGetConnectionUsage)
 	r.Get("/api/usage/{connectionId}/reset-credits", dashH.HandleListCodexResetCredits)
 	r.Post("/api/usage/{connectionId}/reset-credits/consume", dashH.HandleConsumeCodexResetCredit)
@@ -306,6 +312,9 @@ func SetupDashboardRoutes(r chi.Router, repo *db.Repo, chatH *chat.ChatHandler) 
 	// chi matches in order, so a route added after it would be read as a
 	// connection id.
 	r.Get("/api/usage/api-keys", dashH.HandleGetUsageByAPIKey)
+	// AutoClaw credits. A static segment registered before the {connectionId}
+	// route for the same reason as api-keys above.
+	r.Get("/api/usage/autoclaw-credits", dashH.HandleGetAutoClawCredits)
 	r.Get("/api/usage/{connectionId}", dashH.HandleGetConnectionUsage)
 
 	r.Get("/api/usage/{connectionId}/reset-credits", dashH.HandleListCodexResetCredits)
@@ -333,6 +342,14 @@ func SetupDashboardRoutes(r chi.Router, repo *db.Repo, chatH *chat.ChatHandler) 
 	r.Get("/api/cache/entries", dashH.HandleGetCacheEntries)
 	r.Delete("/api/cache/entries", dashH.HandleDeleteCacheEntry)
 	r.Post("/api/cache/semantic/invalidate", dashH.HandleInvalidateSemanticCache)
+
+	// Blocked IPs blacklist management. Registered here (the real server's
+	// dashboard group, under RequireDashboardAuth + always-protected gate) as
+	// well as in dashboard.RegisterRoutes (tests-only): a route added to that
+	// table alone 404s on a production boot.
+	r.Get("/api/blocked-ips", dashH.HandleListBlockedIPs)
+	r.Post("/api/blocked-ips", dashH.HandleBlockIP)
+	r.Delete("/api/blocked-ips", dashH.HandleUnblockIP)
 
 	// Compression Analytics
 	r.Get("/api/analytics/compression", dashH.HandleGetCompressionAnalytics)

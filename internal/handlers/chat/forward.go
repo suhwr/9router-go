@@ -115,6 +115,14 @@ func (h *ChatHandler) forwardRequest(
 	}
 	resp, err := internalproxy.ForwardOpenAI(ctx, httpClient, cfg, apiKey, body, isStream)
 	if err != nil {
+		var upstreamErr *upstreamError
+		if errors.As(err, &upstreamErr) {
+			if rewritten, ok := executor.DowngradeRejectedToolChoice(body, upstreamErr.StatusCode, upstreamErr.Body); ok {
+				resp, err = internalproxy.ForwardOpenAI(ctx, httpClient, cfg, apiKey, rewritten, isStream) //nolint:bodyclose
+			}
+		}
+	}
+	if err != nil {
 		release()
 		var ue *internalproxy.UpstreamError
 		if errors.As(err, &ue) && ue != nil && ue.StatusCode > 0 {
