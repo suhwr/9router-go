@@ -76,6 +76,7 @@ func (h *ChatHandler) handleStreamResponse(ctx context.Context, w http.ResponseW
 			trimmed := bytes.TrimSpace(payload)
 			if bytes.Equal(trimmed, []byte("[DONE]")) {
 				sawDone = true
+				toolFill.DiscardHeld()
 			} else if code, msg, isErr := internalproxy.DetectInbandSSEError(trimmed); isErr {
 				// A provider-injected error arriving after a clean completion
 				// (finish_reason: stop / tool_calls) is ignored so the already-
@@ -101,6 +102,11 @@ func (h *ChatHandler) handleStreamResponse(ctx context.Context, w http.ResponseW
 				}
 			}
 			if patched, changed := toolFill.Fill(payload); changed {
+				if len(patched) == 0 {
+					// Held until the fragment that names this tool-call index
+					// arrives; the client must not see a nameless index.
+					return
+				}
 				payload = patched
 			}
 			if metrics.TTFT == 0 {
@@ -140,6 +146,7 @@ func (h *ChatHandler) handleStreamResponse(ctx context.Context, w http.ResponseW
 			// read abort in-band so clients see an explicit stream error instead
 			// of silently truncated text.
 			if !sawDone && ctx.Err() == nil {
+				toolFill.DiscardHeld()
 				code, message := internalproxy.ClassifyStreamAbort(err)
 				errFrame := internalproxy.BuildStreamErrorBytes(code, message, internalproxy.SSEFormatOpenAI)
 				_, _ = metrics.ResponseBuf.Write(errFrame)
@@ -151,6 +158,7 @@ func (h *ChatHandler) handleStreamResponse(ctx context.Context, w http.ResponseW
 			return err
 		}
 		if sawInbandErr && !sawCleanStop {
+			toolFill.DiscardHeld()
 			if !sawDone {
 				doneFrame := []byte("data: [DONE]\n\n")
 				_, _ = metrics.ResponseBuf.Write(doneFrame)
@@ -166,6 +174,7 @@ func (h *ChatHandler) handleStreamResponse(ctx context.Context, w http.ResponseW
 			// finish_reason or [DONE]. Close with finish_reason="network_error"
 			// + [DONE] and report a failure so telemetry/logs do not mark a
 			// truncated stream as HTTP 200 success.
+			toolFill.DiscardHeld()
 			truncFrames := []byte("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"network_error\"}]}\n\ndata: [DONE]\n\n")
 			_, _ = metrics.ResponseBuf.Write(truncFrames)
 			_, _ = hw.Write(truncFrames)

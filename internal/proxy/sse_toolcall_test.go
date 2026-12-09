@@ -176,11 +176,21 @@ func TestStreamToolCallIDFill_DropsEmptyPlaceholders(t *testing.T) {
 		t.Errorf("whitespace argument fragment dropped or id lost: %s", out)
 	}
 
-	// 7. Id-only and name-only fragments are KEPT
+	// 7. A name-only fragment is KEPT; an id-only opener is HELD until the
+	// name arrives. An id-only new index is exactly what strict clients park
+	// in pendingTools and reject at finish_reason, so it must never reach the
+	// wire before its function.name.
 	f = NewStreamToolCallIDFill()
-	out, _ = f.Fill([]byte(`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_id_only"}}]}}]}`))
+	out, changed = f.Fill([]byte(`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_id_only"}]}}]}`))
+	if !changed || len(out) != 0 {
+		t.Errorf("id-only opener relayed before its name: %s", out)
+	}
+	out, changed = f.Fill([]byte(`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"name":"read","arguments":""}}]}}]}`))
 	if !strings.Contains(string(out), `"id":"call_id_only"`) {
-		t.Errorf("id-only fragment dropped: %s", out)
+		t.Errorf("held id lost when the name arrived: %s", out)
+	}
+	if !strings.Contains(string(out), `"name":"read"`) {
+		t.Errorf("name-bearing fragment lost: %s", out)
 	}
 
 	out, _ = f.Fill([]byte(`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":2,"function":{"name":"ls"}}]}}]}`))
@@ -209,5 +219,111 @@ func TestStreamToolCallIDFill_DropsEmptyPlaceholders(t *testing.T) {
 	}
 	if _, ok := delta["tool_calls"]; ok {
 		t.Error("empty tool_calls not removed")
+	}
+}
+
+// An index that opens with arguments before its function name must be held and
+// merged into the fragment that finally names it. Relaying it as-is is what
+// makes strict clients (OpenCode) park a nameless tool in pendingTools and
+// abort the turn at finish_reason.
+func TestStreamToolCallIDFill_MergesArgumentsArrivingBeforeName(t *testing.T) {
+	f := NewStreamToolCallIDFill()
+
+	out, changed := f.Fill([]byte(`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"{\"command\":"}}]}}]}`))
+	if !changed || len(out) != 0 {
+		t.Fatalf("argument-before-name fragment relayed: changed=%v out=%s", changed, out)
+	}
+	out, changed = f.Fill([]byte(`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"\"ls\"}"}}]}}]}`))
+	if !changed || len(out) != 0 {
+		t.Fatalf("second argument fragment relayed before the name: changed=%v out=%s", changed, out)
+	}
+
+	out, changed = f.Fill([]byte(`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_x","function":{"name":"shell","arguments":""}}]}}]}`))
+	if !changed {
+		t.Fatal("name-bearing fragment not rebuilt")
+	}
+	var m map[string]any
+	if err := json.Unmarshal(out, &m); err != nil {
+		t.Fatalf("merged fragment is not JSON: %v", err)
+	}
+	tc := firstToolCall(t, m)
+	if tc["id"] != "call_x" {
+		t.Errorf("id = %v, want call_x", tc["id"])
+	}
+	fn, _ := tc["function"].(map[string]any)
+	if fn["name"] != "shell" {
+		t.Errorf("name = %v, want shell", fn["name"])
+	}
+	if fn["arguments"] != `{"command":"ls"}` {
+		t.Errorf("arguments = %q, want merged in arrival order", fn["arguments"])
+	}
+
+	// A later argument fragment for the resolved index is relayed normally and
+	// reuses the id.
+	out, _ = f.Fill([]byte(`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":" "}}]}}]}`))
+	if !strings.Contains(string(out), `"id":"call_x"`) {
+		t.Errorf("resolved index lost its id: %s", out)
+	}
+}
+
+// A turn that ends before the function name ever arrives must drop the parked
+// fragment. The client sees no nameless index, so its decoder cannot abort.
+func TestStreamToolCallIDFill_DropsHeldCallAtFinish(t *testing.T) {
+	f := NewStreamToolCallIDFill()
+	out, changed := f.Fill([]byte(`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"{\"command\":\"ls\"}"}}]}}]}`))
+	if !changed || len(out) != 0 {
+		t.Fatalf("nameless fragment relayed: %s", out)
+	}
+	out, _ = f.Fill([]byte(`{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`))
+	if !strings.Contains(string(out), `"finish_reason":"tool_calls"`) {
+		t.Errorf("terminal frame lost: %s", out)
+	}
+	if strings.Contains(string(out), `"tool_calls":[`) {
+		t.Errorf("dropped tool call leaked into the terminal: %s", out)
+	}
+	if len(f.held) != 0 {
+		t.Errorf("held call survived the terminal: %v", f.held)
+	}
+}
+
+// End-to-end through SSECopy: the relay must never send a new tool-call index
+// without its function name, and the merge must preserve argument order.
+func TestSSECopy_MergesToolCallArgumentsBeforeName(t *testing.T) {
+	rec := &mockResponseWriter{}
+	upstream := strings.NewReader(
+		"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"{\\\"command\\\":\"}}]}}]}\n\n" +
+			"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_x\",\"function\":{\"name\":\"shell\",\"arguments\":\"\\\"ls\\\"}\"}}]}}]}\n\n" +
+			"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+			"data: [DONE]\n\n")
+	if err := SSECopy(rec, upstream, rec, nil); err != nil {
+		t.Fatalf("SSECopy: %v", err)
+	}
+	out := rec.String()
+	if got := strings.Count(out, `"tool_calls":[`); got != 1 {
+		t.Errorf("tool_calls frames = %d, want 1 merged frame:\n%s", got, out)
+	}
+	if !strings.Contains(out, `"arguments":"{\"command\":\"ls\"}"`) {
+		t.Errorf("arguments not merged in arrival order:\n%s", out)
+	}
+	if !strings.Contains(out, `"name":"shell"`) || !strings.Contains(out, `"id":"call_x"`) {
+		t.Errorf("merged fragment lost identity:\n%s", out)
+	}
+}
+
+func TestSSECopy_DropsToolCallThatNeverNames(t *testing.T) {
+	rec := &mockResponseWriter{}
+	upstream := strings.NewReader(
+		"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_x\",\"function\":{\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"}}]}}]}\n\n" +
+			"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+			"data: [DONE]\n\n")
+	if err := SSECopy(rec, upstream, rec, nil); err != nil {
+		t.Fatalf("SSECopy: %v", err)
+	}
+	out := rec.String()
+	if strings.Contains(out, `"tool_calls":[`) {
+		t.Errorf("nameless tool call reached the client:\n%s", out)
+	}
+	if !strings.Contains(out, `"finish_reason":"tool_calls"`) || !strings.Contains(out, "[DONE]") {
+		t.Errorf("terminal frames lost:\n%s", out)
 	}
 }

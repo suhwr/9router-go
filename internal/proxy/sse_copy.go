@@ -262,6 +262,12 @@ func (c *sseCopier) patchLine(line []byte) ([]byte, bool) {
 	}
 	if c.toolFill != nil {
 		if filled, ok := c.toolFill.Fill(payload); ok {
+			// A payload holding a tool-call fragment whose function name has
+			// not arrived yet yields nothing: the frame is dropped from the
+			// relay and flushed by the fragment that finally names it.
+			if len(filled) == 0 {
+				return nil, true
+			}
 			payload = filled
 			changed = true
 		}
@@ -288,6 +294,12 @@ func (c *sseCopier) patchLine(line []byte) ([]byte, bool) {
 // without the space) and hasDone makes finish() skip the tail (upstream
 // 9ae6e147, #5592).
 func (c *sseCopier) writeDoneLine() error {
+	// A tool-call fragment parked for a name that never arrived can never be
+	// emitted after this terminal; release it before the stream closes or the
+	// client aborts the turn at finish_reason.
+	if c.toolFill != nil {
+		c.toolFill.DiscardHeld()
+	}
 	if c.seenInbandError && !c.hasTerminal {
 		if c.preOutputQuota {
 			// The swallowed billing-quota frame closes the stream with
@@ -411,6 +423,9 @@ func (c *sseCopier) finish() error {
 	if c.hasDone {
 		return nil
 	}
+	if c.toolFill != nil {
+		c.toolFill.DiscardHeld()
+	}
 	if len(c.pending) > 0 {
 		frag := c.pending
 		c.pending = nil
@@ -456,6 +471,9 @@ func (c *sseCopier) abort(cause error) {
 	}
 	if !c.seenSSE || c.hasDone {
 		return
+	}
+	if c.toolFill != nil {
+		c.toolFill.DiscardHeld()
 	}
 	code, message := ClassifyStreamAbort(cause)
 	_ = c.ensureBlank()
