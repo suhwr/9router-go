@@ -1,0 +1,8 @@
+### Changed
+- Synced merged `luqman-v1/9router-go` changes through `af101894` (#2085–#2102). Nothing in this batch collided with a fork-modified file: the diff touches exactly the 51 upstream files, and the fork's release metadata, dashboards, chat/combo resilience code and PostgreSQL schema bootstrap are byte-identical to the pre-sync tree.
+- Refactors carried over verbatim: SSE terminal detectors -> `internal/proxy/sse_terminal.go`, client-IP resolution -> `internal/auth/clientip.go`, tool-name traversal -> `internal/translator/tool_fit_traverse.go`, Qoder attachment wire helpers -> `internal/proxy/executor/qoder_attachments_wire.go`, usage presentation helpers -> `internal/handlers/usage_window_display.go`.
+### Fixed
+- Backup restore now reads a SQLite 0/1 spelling as itself instead of coercing every non-bool to enabled (#2091, #2099), so a disabled connection, pool, key or policy stays disabled after a restore.
+- Guardrail policy reads bind the `enabled` flag as a bool on both engines (#2087, #2094); `enabled = 1` on PostgreSQL fails with SQLSTATE 42883 and the resolver then fails closed. The same binding fix landed on the OAuth device, Free-Pi and ZCode paths.
+- Every `.(float64)` read of an upstream-shaped number now goes through one `jsonNumber` helper (#2102) that accepts the integer and decimal spellings of a JSON number instead of assuming one. Affected shapes: Codex `output_index`, token counts, `statusCode`, quota figures.
+- `pg-smoke` now runs the full differential list, `internal/dbmigrate` included, and covers the reconnect-merge differential (#2088, #2097).
