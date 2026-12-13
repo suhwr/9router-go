@@ -35,6 +35,18 @@ function nextExchangeBody(): Promise<Record<string, unknown>> {
   ).then((req) => req.postDataJSON() as Record<string, unknown>)
 }
 
+/** Resolves with the URL of the next authorize GET the page performs. */
+function nextAuthorizeUrl(): Promise<string> {
+  const { promise, resolve: resolveUrl } = Promise.withResolvers<string>()
+  const listener = (req: { url(): string; method(): string }) => {
+    if (req.url().includes('/api/oauth/authcode/authorize') && req.method() === 'GET') {
+      page.off('request', listener)
+      resolveUrl(req.url())
+    }
+  }
+  page.on('request', listener)
+  return promise
+}
 async function seedConnection(baseURL: string): Promise<string> {
   return page.evaluate(async (base) => {
     const res = await fetch(`${base}/api/connections`, {
@@ -107,6 +119,7 @@ describe('Gemini CLI reconnect', () => {
       await page.reload()
       await page.getByText(CONN_NAME, { exact: true }).first().waitFor({ timeout: SLOW })
 
+      const authorizePromise = nextAuthorizeUrl()
       // The connection list is a plain div, not a table: the row is the name
       // cell's own group block.
       const row = page.getByText(CONN_NAME, { exact: true }).first().locator('xpath=ancestor::div[contains(@class,"group")][1]')
@@ -115,6 +128,8 @@ describe('Gemini CLI reconnect', () => {
       const reconnect = page.getByRole('menuitem', { name: 'Reconnect' })
       await expect(reconnect.count()).resolves.toBe(1)
       await reconnect.click()
+      const authUrl = await authorizePromise
+      expect(new URL(authUrl).searchParams.get('reconnectConnectionId')).toBe(id)
 
       // Reconnect names the row's flow: the modal heading identifies it and
       // the submit button reads Reconnect, so an operator cannot mistake which

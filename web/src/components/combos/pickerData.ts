@@ -319,12 +319,13 @@ export function resolveModelPickerGroups(
     // when hardcoded models exist — the "Add Model" button pattern).
     const rawCustoms = customsByAlias.get(alias) || []
     const customs = rawCustoms.filter((m) => !hardcodedIds.has(m.id))
-    const visibleCustoms: CustomEntry[] = []
-    for (const m of customs) {
-      if (m.type && m.type !== 'llm' && MEDIA_KINDS[m.type]) continue
-      if (hasHardcoded && (m.name || m.id) !== m.id) continue
-      visibleCustoms.push(m)
-    }
+    // Custom models registered via /api/models/custom are ALWAYS listed for a
+    // catalog provider whether or not its built-ins exist (upstream #2109). A
+    // name `Qwen Free` for id `qwen-free` is the normal registration shape, not
+    // an alias: only the alias enumeration below is name-gated.
+    const visibleCustoms: CustomEntry[] = customs.filter(
+      (m) => !m.type || m.type === 'llm' || !MEDIA_KINDS[m.type]
+    )
 
     // Upstream parity: aliases stored as {aliasName: "alias/modelId"}.
     const rawAliasEntries = aliasesByPrefix.get(alias) || []

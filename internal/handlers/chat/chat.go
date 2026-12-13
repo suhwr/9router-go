@@ -101,7 +101,11 @@ func (h *ChatHandler) HandleChatCompletions(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	ctx := handlerutil.WithSessionID(r.Context(), handlerutil.ExtractSessionID(r))
+	sessionID := handlerutil.ExtractSessionID(r)
+	if sessionID == "" {
+		sessionID = claudeSessionIDFromBody(body)
+	}
+	ctx := handlerutil.WithSessionID(r.Context(), sessionID)
 	// One settings read, one model resolution, one jailbreak lookup per
 	// request: every later helper that needs any of them takes it from these
 	// holders instead of querying SQLite again.
@@ -243,6 +247,10 @@ func (h *ChatHandler) dispatchChatBody(ctx context.Context, w http.ResponseWrite
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Same session-slot lift as the Messages lane: a conversation-bound
+	// target pins its opening account even when the client sent no session
+	// identity at all. See withConversationSession.
+	ctx = withConversationSession(ctx, modelInfo, body)
 
 	// The caller's key may carry a context ceiling below the model's own
 	// window. It is applied here, once, so every attempt — single model, combo
@@ -260,7 +268,7 @@ func (h *ChatHandler) dispatchChatBody(ctx context.Context, w http.ResponseWrite
 	requiredCaps := DetectRequiredCapabilities(body)
 
 	if len(modelInfo.ComboModels) > 0 {
-		augmented, comboStrategy, injected := h.applyCapacityAdapter(modelInfo.ComboModels, requiredCaps, modelInfo.Strategy, requestedModel, requestKeyID(r))
+		augmented, comboStrategy, injected := h.applyCapacityAdapter(ctx, modelInfo.ComboModels, requiredCaps, modelInfo.Strategy, requestedModel, requestKeyID(r))
 		// The capacity pool can prepend a capable model from a provider the
 		// client excluded, so the augmented list faces the same preference
 		// filter the combo's own members already passed.
@@ -280,19 +288,19 @@ func (h *ChatHandler) dispatchChatBody(ctx context.Context, w http.ResponseWrite
 		// is text-only. When no candidate can serve it, strip it rather than
 		// let a text-only upstream reject the whole conversation on a block
 		// this turn does not need.
-		body = maybeStripLegacyMediaBytes(body, augmented)
-		if h.comboBudgetExhausted(requestedModel) {
+		body = h.stripLegacyMediaBytes(body, augmented)
+		if h.comboBudgetExhausted(ctx, requestedModel) {
 			// The combo spent its call ceiling inside this window, so it is
 			// withheld rather than reordered: a budget exists to stop the spend
 			// behind the combo, not to try a different model next. The first
 			// member is served as a plain single-model request, which is the
 			// same shape the request would have had without the combo.
 			log.Info("combo", "budget ceiling reached, combo withheld", "combo", requestedModel)
-			h.recordComboBudgetCall(requestedModel)
+			h.recordComboBudgetCall(ctx, requestedModel)
 			h.handleSingleModel(ctx, w, body, h.singleModelFromCombo(ctx, modelInfo, augmented), isStream, false)
 			return
 		}
-		h.recordComboBudgetCall(requestedModel)
+		h.recordComboBudgetCall(ctx, requestedModel)
 		h.handleComboFallback(ctx, w, body, augmented, comboStrategy, isStream, false, requestedModel, modelInfo.StickyLimit, injected...)
 		return
 	}
@@ -302,7 +310,7 @@ func (h *ChatHandler) dispatchChatBody(ctx context.Context, w http.ResponseWrite
 	if !strings.Contains(targetEntry, "/") && modelInfo != nil && modelInfo.Provider != "" {
 		targetEntry = modelInfo.Provider + "/" + modelInfo.Model
 	}
-	augmented, strat := h.AugmentModelsWithCapacityAdapter([]string{targetEntry}, requiredCaps, requestKeyID(r))
+	augmented, strat := h.AugmentModelsWithCapacityAdapter(ctx, []string{targetEntry}, requiredCaps, requestKeyID(r))
 	// The capacity pool can prepend a capable model from a provider the
 	// client excluded, so the augmented list faces the same preference
 	// filter the target already passed.
@@ -311,7 +319,7 @@ func (h *ChatHandler) dispatchChatBody(ctx context.Context, w http.ResponseWrite
 		return
 	}
 	augmented = filtered
-	body = maybeStripLegacyMediaBytes(body, augmented)
+	body = h.stripLegacyMediaBytes(body, augmented)
 	if len(augmented) > 1 {
 		injected := augmented[:len(augmented)-1]
 		log.Info("chat", "capacity adapter auto-switch", "target", requestedModel, "switched_to", augmented[0], "caps", keysString(requiredCaps))
@@ -335,8 +343,8 @@ func (h *ChatHandler) dispatchChatBody(ctx context.Context, w http.ResponseWrite
 // absent from the combo appeared to leak out of it. An augmented list is
 // therefore governed by the adapter's own strategy; the combo's strategy
 // applies only when nothing was injected.
-func (h *ChatHandler) applyCapacityAdapter(comboModels []string, required map[string]bool, comboStrategy, requestedModel, keyID string) ([]string, string, []string) {
-	augmented, adapterStrategy := h.AugmentModelsWithCapacityAdapter(comboModels, required, keyID)
+func (h *ChatHandler) applyCapacityAdapter(ctx context.Context, comboModels []string, required map[string]bool, comboStrategy, requestedModel, keyID string) ([]string, string, []string) {
+	augmented, adapterStrategy := h.AugmentModelsWithCapacityAdapter(ctx, comboModels, required, keyID)
 	if len(augmented) == len(comboModels) {
 		return augmented, comboStrategy, nil
 	}

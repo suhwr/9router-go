@@ -368,6 +368,14 @@ func prepareWebMediaForwardRequest(
 			}
 			targetURL = specstreamURL
 			finalBody = nil
+		} else if method == http.MethodGet && provider == "desearch" {
+			// Desearch reads ?query=...&start=... (offset 0-100), no body.
+			desearchURL, err := desearchSearchParams(targetURL, origBody)
+			if err != nil {
+				return targetURL, method, finalBody, extraHeaders, err
+			}
+			targetURL = desearchURL
+			finalBody = nil
 		} else if method == http.MethodGet && qText != "" {
 			if u, err := url.Parse(targetURL); err == nil {
 				q := u.Query()

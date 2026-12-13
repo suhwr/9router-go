@@ -553,6 +553,13 @@ func TestCombo_RegularPausedFailsOverAndAllCooldownReturns503(t *testing.T) {
 	if err := repo.ResetProviderHealth(t.Context(), nodeID, ""); err != nil {
 		t.Fatalf("ResetProviderHealth: %v", err)
 	}
+	// The reset clears the account cooldown too (upstream 7bc93a5c), so park
+	// both accounts again: only the rate-limit cooldown remains, no modelLock.
+	for _, id := range []string{"k1", "k2"} {
+		if err := repo.LockConnectionRateLimit(t.Context(), id, until, 1, http.StatusServiceUnavailable, "busy"); err != nil {
+			t.Fatalf("re-lock %s: %v", id, err)
+		}
+	}
 	recCooldownOnly := httptest.NewRecorder()
 	h.HandleChatCompletions(recCooldownOnly, httptest.NewRequest("POST", "/v1/chat/completions",
 		strings.NewReader(`{"model":"combo-weize-tier","messages":[{"role":"user","content":"hi"}],"stream":false}`)))

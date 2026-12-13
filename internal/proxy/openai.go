@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"9router/proxy/internal/constants"
+	"9router/proxy/internal/headerquota"
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/providers"
 
@@ -85,10 +86,45 @@ func ForwardOpenAI(ctx context.Context, client *http.Client, cfg *providers.Prov
 	if client == nil {
 		client = http.DefaultClient
 	}
+	var (
+		resp *http.Response
+		err  error
+	)
 	if IsAnthropicEndpoint(cfg) {
-		return forwardAnthropicSDK(ctx, client, cfg, apiKey, body, isStream)
+		resp, err = forwardAnthropicSDK(ctx, client, cfg, apiKey, body, isStream)
+	} else {
+		resp, err = forwardOpenAISDK(ctx, client, cfg, apiKey, body, isStream)
 	}
-	return forwardOpenAISDK(ctx, client, cfg, apiKey, body, isStream)
+	captureHeaderQuota(ctx, cfg, resp, err)
+	return resp, err
+}
+
+// captureHeaderQuota records any header-carried quota (upstream #2137) before
+// the result branches: success carries resp, and a non-200 arrives as an
+// UpstreamError carrying the same headers — the daily-quota 429 is exactly the
+// response whose reading matters most. Capture never fails the request; Parse
+// ignores absent and malformed values.
+func captureHeaderQuota(ctx context.Context, cfg *providers.ProviderConfig, resp *http.Response, err error) {
+	if cfg == nil {
+		return
+	}
+	names := cfg.QuotaHeaders
+	if !names.Enabled() {
+		return
+	}
+	connID := headerquota.ConnectionIDFromContext(ctx)
+	if connID == "" {
+		return
+	}
+	switch {
+	case resp != nil:
+		headerquota.Capture(connID, resp.Header, names)
+	case err != nil:
+		var ue *UpstreamError
+		if errors.As(err, &ue) {
+			headerquota.Capture(connID, ue.Header, names)
+		}
+	}
 }
 
 // IsAnthropicEndpoint reports whether ForwardOpenAI will use the Messages transport.

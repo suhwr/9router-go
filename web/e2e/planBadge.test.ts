@@ -69,7 +69,7 @@ beforeAll(async () => {
           : { session: { used: 10, total: 100, remaining: 90, resetAt: null, unlimited: false } },
         subscription: isClaude
           ? { plan: 'Max 20x' }
-          : { plan: codexPlan, expiresAt: '2026-12-09T15:04:05Z' },
+          : { plan: codexPlan, expiresAt: '2030-12-09T15:04:05Z' },
       }),
     })
   })
@@ -86,9 +86,11 @@ afterAll(async () => {
  * and which group that is depends on the sort, so a test that assumed the Codex
  * card was on screen would pass or fail on row order rather than on the badge.
  *
- * Scoped to `section >` on purpose: the sidebar's own disclosure buttons also
+ * Scoped to `section` on purpose: the sidebar's own disclosure buttons also
  * carry aria-expanded, and clicking the first of those navigates away from the
- * tracker instead of opening a group.
+ * tracker instead of opening a group. The toggle is a descendant rather than a
+ * direct child because the section header also carries the drag handle and the
+ * reorder arrows, so the button sits inside the header row.
  */
 async function expandGroups(): Promise<void> {
   // The sections are drawn from the connection list, which arrives after the

@@ -32,6 +32,66 @@ func preferredMediaConnID(r *http.Request, modelInfo *chat.ModelInfo) string {
 	return modelInfo.ConnectionID
 }
 
+// mediaForwardURL is the one URL builder for both the direct connection lane
+// and the combo lane. The gateway endpoint is a route, not a vendor path, and
+// a registry BaseURL ending in /v1 already carries that segment: appending it
+// again produced /v1/v1/audio/speech. A provider that publishes a dedicated
+// lane URL still wins unless the connection overrode its BaseURL.
+func mediaForwardURL(providerCfg *providers.ProviderConfig, connData *chat.ConnectionData, endpoint string) string {
+	baseURL := strings.TrimRight(providerCfg.BaseURL, "/")
+	if connData != nil && connData.BaseURL != "" {
+		baseURL = strings.TrimRight(connData.BaseURL, "/")
+	}
+	// The fork's normaliser strips every chat/embeddings/rerank suffix and
+	// the version segment, so a custom node stored as ".../v1/chat/completions"
+	// or ".../v1beta" still reaches the media route.
+	cleanBase := cleanMediaBaseURL(baseURL)
+
+	hasCustomBaseURL := connData != nil && connData.BaseURL != "" && connData.BaseURL != providerCfg.BaseURL
+
+	switch endpoint {
+	case "/v1/images/generations", "/images/generations":
+		if !hasCustomBaseURL && providerCfg.ImageURL != "" {
+			return providerCfg.ImageURL
+		}
+		return cleanBase + "/v1/images/generations"
+	case "/v1/images/edits", "/images/edits":
+		if !hasCustomBaseURL && providerCfg.ImageURL != "" {
+			return providerCfg.ImageURL
+		}
+		return cleanBase + "/v1/images/edits"
+	case "/v1/audio/speech", "/audio/speech":
+		if !hasCustomBaseURL && providerCfg.TTSURL != "" {
+			return providerCfg.TTSURL
+		}
+		return cleanBase + "/v1/audio/speech"
+	case "/v1/audio/transcriptions", "/audio/transcriptions":
+		if !hasCustomBaseURL && providerCfg.STTURL != "" {
+			return providerCfg.STTURL
+		}
+		return cleanBase + "/v1/audio/transcriptions"
+	case "/v1/videos/generations", "/videos/generations":
+		if !hasCustomBaseURL && providerCfg.VideoURL != "" {
+			if strings.HasSuffix(providerCfg.VideoURL, "/generations") {
+				return providerCfg.VideoURL
+			}
+			return strings.TrimRight(providerCfg.VideoURL, "/") + "/generations"
+		}
+		return cleanBase + "/v1/videos/generations"
+	case "/v1/systemone", "/systemone":
+		if !hasCustomBaseURL && providerCfg.SystemoneURL != "" {
+			return providerCfg.SystemoneURL
+		}
+		return cleanBase + "/v1/systemone"
+	default:
+		normEp := endpoint
+		if !strings.HasPrefix(normEp, "/v1/") && strings.HasPrefix(normEp, "/") {
+			normEp = "/v1" + normEp
+		}
+		return cleanBase + normEp
+	}
+}
+
 type mediaForwardAttemptErr struct {
 	status    int
 	headers   http.Header
@@ -102,63 +162,8 @@ func (h *MediaHandler) tryMediaForwardConn(
 		usagetracker.GetTracker().TrackPending(modelInfo.Model, modelInfo.Provider, connID, false, attemptErr != nil)
 	}()
 
-	baseURL := strings.TrimRight(providerCfg.BaseURL, "/")
-	if connData != nil && connData.BaseURL != "" {
-		baseURL = strings.TrimRight(connData.BaseURL, "/")
-	}
-	cleanBase := cleanMediaBaseURL(baseURL)
-
+	targetURL := mediaForwardURL(providerCfg, connData, endpoint)
 	hasCustomBaseURL := connData != nil && connData.BaseURL != "" && connData.BaseURL != providerCfg.BaseURL
-
-	var targetURL string
-	switch endpoint {
-	case "/v1/images/generations", "/images/generations":
-		if !hasCustomBaseURL && providerCfg.ImageURL != "" {
-			targetURL = providerCfg.ImageURL
-		} else {
-			targetURL = cleanBase + "/v1/images/generations"
-		}
-	case "/v1/images/edits", "/images/edits":
-		if !hasCustomBaseURL && providerCfg.ImageURL != "" {
-			targetURL = providerCfg.ImageURL
-		} else {
-			targetURL = cleanBase + "/v1/images/edits"
-		}
-	case "/v1/audio/speech", "/audio/speech":
-		if !hasCustomBaseURL && providerCfg.TTSURL != "" {
-			targetURL = providerCfg.TTSURL
-		} else {
-			targetURL = cleanBase + "/v1/audio/speech"
-		}
-	case "/v1/audio/transcriptions", "/audio/transcriptions":
-		if !hasCustomBaseURL && providerCfg.STTURL != "" {
-			targetURL = providerCfg.STTURL
-		} else {
-			targetURL = cleanBase + "/v1/audio/transcriptions"
-		}
-	case "/v1/videos/generations", "/videos/generations":
-		if !hasCustomBaseURL && providerCfg.VideoURL != "" {
-			if strings.HasSuffix(providerCfg.VideoURL, "/generations") {
-				targetURL = providerCfg.VideoURL
-			} else {
-				targetURL = strings.TrimRight(providerCfg.VideoURL, "/") + "/generations"
-			}
-		} else {
-			targetURL = cleanBase + "/v1/videos/generations"
-		}
-	case "/v1/systemone", "/systemone":
-		if !hasCustomBaseURL && providerCfg.SystemoneURL != "" {
-			targetURL = providerCfg.SystemoneURL
-		} else {
-			targetURL = cleanBase + "/v1/systemone"
-		}
-	default:
-		normEp := endpoint
-		if !strings.HasPrefix(normEp, "/v1/") && strings.HasPrefix(normEp, "/") {
-			normEp = "/v1" + normEp
-		}
-		targetURL = cleanBase + normEp
-	}
 	method := r.Method
 	var extraHeaders map[string]string
 	attemptBody := baseFinalBody
@@ -199,10 +204,14 @@ func (h *MediaHandler) tryMediaForwardConn(
 	req.Header = r.Header.Clone()
 	req.Header.Del("Host")
 	req.Header.Del("Content-Length")
-	if endpoint == "/v1/search" || endpoint == "/v1/web/fetch" || endpoint == "/v1/scrape" {
-		req.Header.Del("Authorization")
-		req.Header.Del("X-Api-Key")
-	}
+	// The gateway caller's credentials are for the gateway, not the upstream
+	// provider. Provider authentication is set below, so dropping these first
+	// keeps a provider that does not authenticate on Authorization from
+	// receiving the gateway key or the caller's cookies.
+	req.Header.Del("Authorization")
+	req.Header.Del("X-Api-Key")
+	req.Header.Del("Cookie")
+	req.Header.Del("Proxy-Authorization")
 	for k, v := range providerCfg.StaticHeaders {
 		req.Header.Set(k, v)
 	}
@@ -393,6 +402,17 @@ func rewriteMultipartModelPart(body []byte, contentType, oldModel, newModel stri
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// isImageEndpoint reports whether the endpoint is one of the gateway's image
+// routes, in both the /v1-prefixed and bare spellings.
+func isImageEndpoint(endpoint string) bool {
+	switch endpoint {
+	case "/v1/images/generations", "/images/generations",
+		"/v1/images/edits", "/images/edits":
+		return true
+	}
+	return false
 }
 
 // isVideoCreateEndpoint reports whether the endpoint creates a billable async
