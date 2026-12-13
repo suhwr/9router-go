@@ -36,24 +36,24 @@ func TestComboConversationPin(t *testing.T) {
 	}
 
 	t.Run("every turn of one conversation stays on the member that served it", func(t *testing.T) {
-		comboConversationPins.reset()
+		h = &ChatHandler{}
 		ctx, first := order("pin-rr", "refactor the parser", 1)
-		noteComboServed(ctx, first[0])
+		h.noteComboServed(ctx, first[0])
 		for turn := 2; turn <= 5; turn++ {
 			ctx, next := order("pin-rr", "refactor the parser", turn)
 			if next[0] != first[0] {
 				t.Fatalf("turn %d led with %q, the conversation is pinned to %q", turn, next[0], first[0])
 			}
-			noteComboServed(ctx, next[0])
+			h.noteComboServed(ctx, next[0])
 		}
 	})
 
 	t.Run("new conversations still spread across members", func(t *testing.T) {
-		comboConversationPins.reset()
+		h = &ChatHandler{}
 		leads := map[string]bool{}
 		for i := range 3 {
 			ctx, o := order("pin-spread", fmt.Sprintf("task number %d", i), 1)
-			noteComboServed(ctx, o[0])
+			h.noteComboServed(ctx, o[0])
 			leads[o[0]] = true
 		}
 		if len(leads) < 2 {
@@ -62,10 +62,10 @@ func TestComboConversationPin(t *testing.T) {
 	})
 
 	t.Run("a failover re-pins to the member that served", func(t *testing.T) {
-		comboConversationPins.reset()
+		h = &ChatHandler{}
 		ctx, first := order("pin-failover", "write the migration", 1)
 		// The first member failed; the second one answered.
-		noteComboServed(ctx, first[1])
+		h.noteComboServed(ctx, first[1])
 		_, next := order("pin-failover", "write the migration", 2)
 		if next[0] != first[1] {
 			t.Fatalf("after failover the next turn led with %q, want the serving member %q", next[0], first[1])
@@ -73,11 +73,11 @@ func TestComboConversationPin(t *testing.T) {
 	})
 
 	t.Run("priority strategies keep the operator's order", func(t *testing.T) {
-		comboConversationPins.reset()
+		h = &ChatHandler{}
 		body := turnBody("pin-fallback", "hello", 1)
 		ctx := h.withConversationAffinity(context.Background(), body)
 		ctx, o := h.orderComboForConversation(ctx, "fallback", seats, "pin-fallback", 1, body, seats)
-		noteComboServed(ctx, seats[2])
+		h.noteComboServed(ctx, seats[2])
 		_, again := h.orderComboForConversation(ctx, "fallback", seats, "pin-fallback", 1, turnBody("pin-fallback", "hello", 2), seats)
 		if o[0] != seats[0] || again[0] != seats[0] {
 			t.Fatalf("fallback order moved: %v then %v", o, again)

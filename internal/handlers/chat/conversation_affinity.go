@@ -105,19 +105,19 @@ func (h *ChatHandler) orderComboForConversation(ctx context.Context, strategy st
 		pinKey = convKey
 	}
 	order := h.applyComboStrategyForConversation(ctx, strategy, comboModels, comboName, stickyLimit, newTurn, "", comboOwn)
-	order = comboConversationPins.lead(comboName, pinKey, order)
+	order = h.comboPins().lead(comboName, pinKey, order)
 	return context.WithValue(ctx, comboPinCtxKey{}, comboPinRef{combo: comboName, key: pinKey}), order
 }
 
 // noteComboServed pins the conversation to the member that just served it.
 // After a failover that is the new member, so the next turn stays where the
 // prefix is now cached instead of bouncing back and paying for it twice.
-func noteComboServed(ctx context.Context, entry string) {
+func (h *ChatHandler) noteComboServed(ctx context.Context, entry string) {
 	if ctx == nil || entry == "" {
 		return
 	}
 	if ref, ok := ctx.Value(comboPinCtxKey{}).(comboPinRef); ok {
-		comboConversationPins.pin(ref.combo, ref.key, entry)
+		h.comboPins().pin(ref.combo, ref.key, entry)
 	}
 }
 
@@ -139,7 +139,16 @@ type comboPinStore struct {
 	pins map[string]comboPin
 }
 
-var comboConversationPins = &comboPinStore{pins: map[string]comboPin{}}
+// comboPinStores holds one store per handler, like memberHealthStores.
+var comboPinStores sync.Map // *ChatHandler -> *comboPinStore
+
+func (h *ChatHandler) comboPins() *comboPinStore {
+	if v, ok := comboPinStores.Load(h); ok {
+		return v.(*comboPinStore)
+	}
+	v, _ := comboPinStores.LoadOrStore(h, &comboPinStore{pins: map[string]comboPin{}})
+	return v.(*comboPinStore)
+}
 
 func comboPinKey(combo, key string) string { return combo + "\x00" + key }
 
@@ -211,11 +220,4 @@ func (s *comboPinStore) pruneLocked() {
 			delete(s.pins, k)
 		}
 	}
-}
-
-// reset clears every pin; tests use it to start from a known state.
-func (s *comboPinStore) reset() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.pins = map[string]comboPin{}
 }

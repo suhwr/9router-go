@@ -115,6 +115,8 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 		}
 		// A model that recently timed out sits out its grace period.
 		models = h.withoutBenchedModels(comboName, models, timeoutGrace)
+		// A member that keeps answering with gateway faults moves to the back.
+		models = h.demoteFaultyMembers(models)
 		// A request-level provider.order outranks every ranking above: the
 		// strategies reorder by their own logic (smart evaluation, cascade
 		// price, rotation), so the client's steer is reapplied last. Its
@@ -157,6 +159,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 		lastTried := newComboLastTried(ctx, h, models)
 
 		for i, entry := range models {
+			memberMark := comboAttemptMark(ctx)
 			modelInfo := h.resolveModelEntry(ctx, entry)
 			if modelInfo == nil {
 				continue
@@ -587,7 +590,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 					"ms", time.Since(attemptStart).Milliseconds(),
 				)
 				recordServedRoute(ctx, entry)
-				noteComboServed(ctx, entry)
+				h.noteComboServed(ctx, entry)
 				entrySuccess = true
 				break
 			}
@@ -602,6 +605,11 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 			// turn re-evaluates instead of returning to a dead model.
 			if !entrySuccess {
 				h.clearFailedSmartSticky(ctx, entry)
+			}
+			// A response timeout has its own operator-set grace (benchTimedOutModel),
+			// so it is not counted as a gateway fault here.
+			if !modelTimedOut {
+				h.noteComboMemberOutcome(ctx, entry, memberMark, entrySuccess)
 			}
 			if inbandError {
 				break
