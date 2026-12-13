@@ -109,6 +109,7 @@ func ForwardOpenAI(w http.ResponseWriter, req *Request) error {
 	if req.Provider == "openai" {
 		req.Body = renameMaxTokensBody(req.Body)
 		req.Body = sanitizeOpenAIReasoningBody(req.Body)
+		req.Body = withOpenAIPromptCacheKey(req.Ctx, req.Body)
 	}
 	if req.Provider == "deepseek" {
 		req.Body = DowngradeJsonSchemaToJSONObject(req.Body)

@@ -22,8 +22,6 @@ import (
 // also scopes the per-model rate limiter, and a per-conversation scope there
 // would let one key multiply its budget by opening conversations.
 
-type affinityConversationKey struct{}
-
 // conversationAffinityOn reports whether the operator left conversation
 // affinity on (the default). A request with no settings row keeps it on.
 func (h *ChatHandler) conversationAffinityOn(ctx context.Context) bool {
@@ -38,7 +36,7 @@ func (h *ChatHandler) withConversationAffinity(ctx context.Context, body []byte)
 		return ctx
 	}
 	if fp := conversationFingerprint(body); fp != "" {
-		return context.WithValue(ctx, affinityConversationKey{}, "conv:"+fp)
+		return handlerutil.WithConversationKey(ctx, "conv:"+fp)
 	}
 	return ctx
 }
@@ -46,14 +44,7 @@ func (h *ChatHandler) withConversationAffinity(ctx context.Context, body []byte)
 // affinitySessionID is the identity session affinity keys on: the client's
 // explicit session first, then the derived conversation identity.
 func affinitySessionID(ctx context.Context) string {
-	if ctx == nil {
-		return ""
-	}
-	if sid := handlerutil.GetSessionID(ctx); sid != "" {
-		return sid
-	}
-	key, _ := ctx.Value(affinityConversationKey{}).(string)
-	return key
+	return handlerutil.AffinityKey(ctx)
 }
 
 // conversationKeyFor reuses the fingerprint withConversationAffinity derived
@@ -62,7 +53,7 @@ func affinitySessionID(ctx context.Context) string {
 // body this combo loop sees.
 func conversationKeyFor(ctx context.Context, body []byte) string {
 	if ctx != nil {
-		if key, _ := ctx.Value(affinityConversationKey{}).(string); key != "" {
+		if key := handlerutil.GetConversationKey(ctx); key != "" {
 			return strings.TrimPrefix(key, "conv:")
 		}
 	}
