@@ -206,7 +206,7 @@ func (h *ChatHandler) getBestConnectionWithContext(ctx context.Context, provider
 			excludeSet[id] = true
 		}
 
-		sessionID := handlerutil.GetSessionID(ctx)
+		sessionID := affinitySessionID(ctx)
 		conn = nil
 		var cooldownUntil time.Time
 		var inCooldown []*models.ProviderConnection

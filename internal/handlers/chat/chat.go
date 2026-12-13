@@ -110,6 +110,9 @@ func (h *ChatHandler) HandleChatCompletions(w http.ResponseWriter, r *http.Reque
 	// request: every later helper that needs any of them takes it from these
 	// holders instead of querying SQLite again.
 	ctx = withRequestMemos(ctx)
+	// Conversation affinity identity for clients that sent no session: keeps
+	// later turns on the account and combo member holding the prompt cache.
+	ctx = h.withConversationAffinity(ctx, body)
 	// The access gate reads the holders off the request context, so the
 	// request has to carry the context that holds them.
 	r = r.WithContext(ctx)

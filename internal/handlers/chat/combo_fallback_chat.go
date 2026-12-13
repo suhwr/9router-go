@@ -101,7 +101,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 			if narrowed, _, _changed := h.applyIntentRouting(ctx, comboName, comboModels, body); _changed {
 				comboModels = narrowed
 			}
-			models = h.applyComboStrategyForConversation(ctx, strategy, comboModels, comboName, stickyLimit, detectNewTurn(body), conversationFingerprint(body), comboOwn)
+			ctx, models = h.orderComboForConversation(ctx, strategy, comboModels, comboName, stickyLimit, body, comboOwn)
 		}
 
 		// 2. Auto-capability-switch: float models that satisfy the request's required capabilities to the front.
@@ -587,6 +587,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 					"ms", time.Since(attemptStart).Milliseconds(),
 				)
 				recordServedRoute(ctx, entry)
+				noteComboServed(ctx, entry)
 				entrySuccess = true
 				break
 			}

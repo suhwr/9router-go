@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"9router/proxy/internal/db"
-	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
 )
 
@@ -316,7 +315,7 @@ func (h *ChatHandler) applySmartRouting(ctx context.Context, body []byte, comboM
 	isPerTurn := policy == "per-turn" || !sessionSticky
 	isStrict := policy == "strict"
 	threshold := smartSwitchThreshold(cfg)
-	sessionID := handlerutil.GetSessionID(ctx)
+	sessionID := affinitySessionID(ctx)
 
 	var activeModel string
 	if !isPerTurn && sessionID != "" {

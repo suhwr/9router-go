@@ -232,7 +232,7 @@ func (h *ChatHandler) handleAccountFallback(
 
 	// Apply provider connection routing strategy (round-robin, sticky, random) or session affinity
 	if !planOrdered && len(allConns) > 1 && strat.RotateStrategy != "" && strat.RotateStrategy != "none" {
-		sessionID := handlerutil.GetSessionID(ctx)
+		sessionID := affinitySessionID(ctx)
 		hasAffinity := false
 		if sessionID != "" && affinityEligible {
 			if boundID, ok := h.getSessionAffinity().Get(provider, model, sessionID); ok && boundID != "" {
@@ -351,7 +351,7 @@ func (h *ChatHandler) handleAccountFallback(
 		err = h.walkPoolOnFreeTierRefusalWithExcluded(params, connObj.ID, connObjName(connObj), connObjEmail(connObj), excludedPools, err)
 		if err == nil {
 			RecordAttemptFromContext(ctx, connObj.ID, connObjName(connObj), provider, model, 200, nil, time.Since(attemptStart).Milliseconds())
-			if sessionID := handlerutil.GetSessionID(ctx); sessionID != "" && affinityEligible {
+			if sessionID := affinitySessionID(ctx); sessionID != "" && affinityEligible {
 				if providers.BindsConversations(provider) {
 					h.getSessionAffinity().BindPinned(provider, model, sessionID, connObj.ID)
 				} else {
@@ -366,7 +366,7 @@ func (h *ChatHandler) handleAccountFallback(
 			var ue *upstreamError
 			if errors.As(lastErr, &ue) {
 				if ue.StatusCode == http.StatusTooManyRequests || ue.StatusCode == http.StatusUnauthorized || ue.StatusCode == http.StatusForbidden {
-					if sessionID := handlerutil.GetSessionID(ctx); sessionID != "" {
+					if sessionID := affinitySessionID(ctx); sessionID != "" {
 						h.getSessionAffinity().Evict(provider, model, sessionID)
 					}
 				}

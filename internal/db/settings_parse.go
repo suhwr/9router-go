@@ -256,6 +256,9 @@ func applyCacheSettings(s *SettingsData, raw map[string]any) {
 	if v, ok := raw["autoUpdate"].(bool); ok {
 		s.AutoUpdate = v
 	}
+	if v, ok := raw["conversationAffinity"].(bool); ok {
+		s.ConversationAffinity = v
+	}
 }
 
 func applyObservabilitySettings(s *SettingsData, raw map[string]any) {

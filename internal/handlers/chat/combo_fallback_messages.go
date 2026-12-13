@@ -99,7 +99,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 			if narrowed, _, _changed := h.applyIntentRouting(ctx, comboName, comboModels, bodyJSON); _changed {
 				comboModels = narrowed
 			}
-			models = h.applyComboStrategyForConversation(ctx, strategy, comboModels, comboName, stickyLimit, detectNewTurn(bodyJSON), conversationFingerprint(bodyJSON), comboOwn)
+			ctx, models = h.orderComboForConversation(ctx, strategy, comboModels, comboName, stickyLimit, bodyJSON, comboOwn)
 		}
 		if required := DetectRequiredCapabilities(bodyJSON); len(required) > 0 && len(models) > 0 {
 			reordered := h.reorderComboByCapabilities(models, required)
@@ -536,6 +536,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 					"ms", time.Since(attemptStart).Milliseconds(),
 				)
 				recordServedRoute(ctx, entry)
+				noteComboServed(ctx, entry)
 				entrySuccess = true
 				break
 			}

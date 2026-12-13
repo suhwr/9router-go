@@ -252,7 +252,12 @@ type SettingsData struct {
 	// differently — a cache write costs 1.25x at 5m and 2x at 1h — and which is
 	// cheaper depends on how long the operator's sessions pause between turns.
 	// Empty means "5m", so a row that never set it keeps the default.
-	ClaudeCacheTTL             string `json:"claudeCacheTtl,omitempty"`
+	ClaudeCacheTTL string `json:"claudeCacheTtl,omitempty"`
+	// ConversationAffinity keeps every turn of one conversation on the combo
+	// member and the account that served its first turn, so the upstream's
+	// prompt cache for that prefix is reused instead of rebuilt elsewhere.
+	// On by default; new conversations still spread across members.
+	ConversationAffinity       bool   `json:"conversationAffinity"`
 	AutoUpdate                 bool   `json:"autoUpdate"`
 	FallbackStrategy           string `json:"fallbackStrategy,omitempty"`
 	StickyRoundRobinLimit      int    `json:"stickyRoundRobinLimit,omitempty"`
@@ -389,6 +394,7 @@ func DefaultSettings() *SettingsData {
 		SemanticCacheMaxEntries: 1000,
 		CompactEnabled:          false,
 		PromptCacheEnabled:      false,
+		ConversationAffinity:    true,
 		AutoUpdate:              false,
 		CapacityAdapter: map[string]CapacityAdapterEntry{
 			"vision":     {Enabled: true, RoundRobin: false, Models: []string{}},

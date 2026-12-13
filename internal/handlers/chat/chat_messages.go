@@ -176,6 +176,8 @@ func (h *ChatHandler) HandleMessages(w http.ResponseWriter, r *http.Request) {
 	ctx = withConversationSession(ctx, modelInfo, body)
 	// Same one-settings-holder install as the Chat Completions path.
 	ctx = withRequestSettingsHolder(ctx)
+	// Same conversation affinity identity as the Chat Completions path.
+	ctx = h.withConversationAffinity(ctx, body)
 	// Same end-to-end bound as the Chat Completions path.
 	ctx, cancelDeadline := WithTotalRequestDeadline(ctx, h.totalRequestTimeout(ctx))
 	defer cancelDeadline()

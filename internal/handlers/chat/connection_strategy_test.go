@@ -403,6 +403,11 @@ func TestEndToEnd_RoundRobin_ComboAndProviderViaHTTP(t *testing.T) {
 	}
 
 	repo := db.NewRepo(database)
+	// This test pins the rotation mechanics with identical bodies, which
+	// conversation affinity would (correctly) treat as one conversation.
+	if err := repo.UpdateSettingsRaw(map[string]any{"conversationAffinity": false}); err != nil {
+		t.Fatalf("disable conversation affinity: %v", err)
+	}
 	h := NewChatHandler(repo)
 
 	reqBody := `{"model":"combo-e2e","messages":[{"role":"user","content":"hi"}]}`
