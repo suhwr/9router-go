@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { CACHE_NOT_REPORTED_HINT, cacheRateLabel, cacheRateReported } from './cacheRate'
   import { onMount, onDestroy, type Snippet } from 'svelte'
   import {
     api,
@@ -510,9 +511,15 @@
                   <td class="py-2.5 px-3 text-right text-purple-400 font-mono font-medium">
                     {row.cacheCreationTokens.toLocaleString()}
                   </td>
-                  <td class="py-2.5 px-3 text-right font-medium text-emerald-500">
-                    {row.rate.toFixed(1)}%
-                  </td>
+                  {#if cacheRateReported(row)}
+                    <td class="py-2.5 px-3 text-right font-medium text-emerald-500">
+                      {cacheRateLabel(row)}
+                    </td>
+                  {:else}
+                    <td class="py-2.5 px-3 text-right text-text-muted italic" title={CACHE_NOT_REPORTED_HINT}>
+                      {cacheRateLabel(row)}
+                    </td>
+                  {/if}
                 </tr>
               {/each}
             </tbody>
@@ -567,9 +574,15 @@
                   <td class="py-2.5 px-3 text-right text-purple-400 font-mono font-medium">
                     {row.cacheCreationTokens.toLocaleString()}
                   </td>
-                  <td class="py-2.5 px-3 text-right font-medium text-emerald-500">
-                    {row.rate.toFixed(1)}%
-                  </td>
+                  {#if cacheRateReported(row)}
+                    <td class="py-2.5 px-3 text-right font-medium text-emerald-500">
+                      {cacheRateLabel(row)}
+                    </td>
+                  {:else}
+                    <td class="py-2.5 px-3 text-right text-text-muted italic" title={CACHE_NOT_REPORTED_HINT}>
+                      {cacheRateLabel(row)}
+                    </td>
+                  {/if}
                 </tr>
               {/each}
             </tbody>

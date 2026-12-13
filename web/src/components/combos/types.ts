@@ -127,6 +127,38 @@ export function comboStrategyOptions(globalStrategy?: string | null): { value: s
 }
 
 /**
+ * The everyday routing modes. Every other strategy still works and still
+ * saves; it is listed under "Advanced" so the picker leads with the two
+ * modes most combos use. Nothing is removed: upstream keeps all of them, and
+ * a combo already set to one keeps showing it.
+ */
+export const PRIMARY_COMBO_STRATEGIES = ['inherit', 'fallback', 'round-robin']
+
+/**
+ * Strategies a new choice is not offered: per-request shuffles move every
+ * turn to a different member, which throws away the provider prompt cache
+ * that conversation affinity keeps. A combo already on one still shows it.
+ */
+export const HIDDEN_COMBO_STRATEGIES = ['random', 'strict-random']
+
+export type ComboStrategyGroup = { label: string; options: { value: string; label: string }[] }
+
+/**
+ * The strategy <select> as two <optgroup>s: the everyday modes, then the
+ * advanced ones. `current` (the combo's own strategy) is always listed, even
+ * when it is a hidden one, so the select never shows a value it lacks.
+ */
+export function comboStrategyGroups(globalStrategy?: string | null, current?: string | null): ComboStrategyGroup[] {
+  const shown = comboStrategyOptions(globalStrategy).filter(
+    (o) => !HIDDEN_COMBO_STRATEGIES.includes(o.value) || o.value === current
+  )
+  return [
+    { label: 'Common', options: shown.filter((o) => PRIMARY_COMBO_STRATEGIES.includes(o.value)) },
+    { label: 'Advanced', options: shown.filter((o) => !PRIMARY_COMBO_STRATEGIES.includes(o.value)) }
+  ].filter((g) => g.options.length > 0)
+}
+
+/**
  * The strategy a combo actually routes with: its own override when it has one,
  * otherwise the global mode. The server resolves the same precedence (a
  * non-empty per-combo strategy first, the global one second), so the card

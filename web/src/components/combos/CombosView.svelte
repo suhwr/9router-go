@@ -25,7 +25,7 @@
   import ComboGroupsOverview from './ComboGroupsOverview.svelte'
   import {
     clearJudgeModel,
-    comboStrategyOptions,
+    comboStrategyGroups,
     getComboModels,
     INHERIT_STRATEGY,
     parseCapacityAdapterSettings,
@@ -1106,8 +1106,12 @@ async function handleSetContextWindow(combo: Combo, contextWindow: number) {
                   class="w-full h-9 sm:h-8 bg-surface-2 border border-border rounded-lg px-2.5 text-xs text-text-main focus:outline-none focus:ring-brand-500 focus:border-brand-500 cursor-pointer"
                 >
                   <option value="" disabled>Set strategy…</option>
-                  {#each comboStrategyOptions(globalComboStrategy) as strategy (strategy.value)}
-                    <option value={strategy.value}>{strategy.label}</option>
+                  {#each comboStrategyGroups(globalComboStrategy) as group (group.label)}
+                    <optgroup label={group.label}>
+                      {#each group.options as strategy (strategy.value)}
+                        <option value={strategy.value}>{strategy.label}</option>
+                      {/each}
+                    </optgroup>
                   {/each}
                 </select>
               </div>

@@ -5,6 +5,7 @@
   import TokenSaverHeadroom from './token-saver/TokenSaverHeadroom.svelte'
   import TokenSaverCaveman from './token-saver/TokenSaverCaveman.svelte'
   import TokenSaverRtk from './token-saver/TokenSaverRtk.svelte'
+  import ConversationAffinityToggle from './token-saver/ConversationAffinityToggle.svelte'
   import { api, type Settings } from '../api/client'
 
   interface Props {
@@ -655,6 +656,8 @@
       >
       <span class="h-px flex-1 bg-border"></span>
     </div>
+
+    <ConversationAffinityToggle />
 
     <!-- Prompt & Response Cache -->
     <div class="flex items-center justify-between pt-4 mt-4 border-t border-border gap-4 flex-wrap">

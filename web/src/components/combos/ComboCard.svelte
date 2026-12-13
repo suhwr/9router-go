@@ -24,7 +24,7 @@
     BUDGET_CALLS_HELP,
     BUDGET_WINDOW_HELP,
     budgetWindowMsToMinutes,
-    comboStrategyOptions,
+    comboStrategyGroups,
     displayModelInCombo,
     effectiveComboStrategy,
     getComboModels,
@@ -218,7 +218,7 @@
   let isExpiryFirst = $derived(effStrategy === 'expiry-first')
   let routerModel = $derived(strategyInfo.routerModel || '')
   let policyLabel = $derived(smartPolicyLabel(strategyInfo))
-  let strategyOptions = $derived(comboStrategyOptions(globalStrategy))
+  let strategyGroups = $derived(comboStrategyGroups(globalStrategy, currentStrategy))
 
   let hasCustomTuning = $derived(
     Boolean(
@@ -325,8 +325,12 @@
             aria-label="Strategy for {combo.name}"
             class="h-7 flex-1 md:flex-none md:w-[162px] min-w-0 bg-surface-2 border border-border rounded-lg px-2 text-xs font-medium text-text-main focus:outline-none focus:border-brand-500 cursor-pointer"
           >
-            {#each strategyOptions as strategy (strategy.value)}
-              <option value={strategy.value}>{strategy.label}</option>
+            {#each strategyGroups as group (group.label)}
+              <optgroup label={group.label}>
+                {#each group.options as strategy (strategy.value)}
+                  <option value={strategy.value}>{strategy.label}</option>
+                {/each}
+              </optgroup>
             {/each}
           </select>
         {/if}
@@ -536,8 +540,12 @@
             onchange={(e) => onSetStrategy(combo, e.currentTarget.value)}
             class="w-full bg-surface-2 border border-border rounded-lg px-2.5 py-1.5 text-xs font-medium text-text-main focus:outline-none focus:border-brand-500 cursor-pointer"
           >
-            {#each strategyOptions as strategy (strategy.value)}
-              <option value={strategy.value}>{strategy.label}</option>
+            {#each strategyGroups as group (group.label)}
+              <optgroup label={group.label}>
+                {#each group.options as strategy (strategy.value)}
+                  <option value={strategy.value}>{strategy.label}</option>
+                {/each}
+              </optgroup>
             {/each}
           </select>
         </div>

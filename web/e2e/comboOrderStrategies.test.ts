@@ -27,9 +27,9 @@ const BASE = process.env.E2E_BASE === '1'
 let app: Dashboard
 let page: Page
 
-/** The combo card's strategy select (unnamed, first select inside the card). */
+/** The combo card's strategy select. */
 function strategySelect(page: Page) {
-  return page.locator('select').first()
+  return page.getByLabel('Strategy for e2e-strategies').first()
 }
 
 beforeAll(async () => {
@@ -42,8 +42,12 @@ beforeAll(async () => {
   await page.waitForTimeout(500)
   await page.locator('input[placeholder="my-combo"]').fill('e2e-strategies')
   await page.waitForTimeout(300)
-  await page.getByRole('button', { name: 'Create', exact: true }).click()
+  await page.getByRole('button', { name: 'Create Combo', exact: true }).last().click()
   await page.waitForTimeout(1500)
+  // Combo cards (and their strategy picker) render on the all-combos list;
+  // the landing page shows groups.
+  await page.goto(`${app.baseURL}/dashboard/combos/all`)
+  await page.getByLabel('Strategy for e2e-strategies').first().waitFor({ timeout: 15_000 })
 }, 120_000)
 
 afterAll(async () => {
@@ -51,11 +55,16 @@ afterAll(async () => {
 })
 
 describe('order-only combo strategies', () => {
-  test('the strategy picker offers lkgp, least-used, random, strict-random', async () => {
+  test('the strategy picker offers lkgp and least-used under Advanced', async () => {
     if (BASE) return
     const sel = strategySelect(page)
-    for (const value of ['lkgp', 'least-used', 'random', 'strict-random']) {
-      await expect(sel.locator(`option[value="${value}"]`).count()).resolves.toBe(1)
+    for (const value of ['lkgp', 'least-used']) {
+      await expect(sel.locator(`optgroup[label="Advanced"] option[value="${value}"]`).count()).resolves.toBe(1)
+    }
+    // Per-request shuffles discard the provider prompt cache; a new choice is
+    // not offered them (a combo already on one still shows it).
+    for (const value of ['random', 'strict-random']) {
+      await expect(sel.locator(`option[value="${value}"]`).count()).resolves.toBe(0)
     }
   })
 

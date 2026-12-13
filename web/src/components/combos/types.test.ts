@@ -4,6 +4,7 @@ import {
   clearJudgeModel,
   COMBO_SORT_OPTIONS,
   COMBO_STRATEGIES,
+  comboStrategyGroups,
   displayModelInCombo,
   effectiveComboStrategy,
   isComboSorted,
@@ -482,5 +483,30 @@ describe('displayModelInCombo (issue #1258)', () => {
   it('maps an anthropic-compatible node id to its prefix', () => {
     const nodes = [node('anthropic-compatible-claude-node', 'cl')]
     expect(displayModelInCombo('anthropic-compatible-claude-node/claude-sonnet', nodes)).toBe('cl/claude-sonnet')
+  })
+})
+
+describe('comboStrategyGroups', () => {
+  it('leads with fallback and round-robin and lists the rest as advanced', () => {
+    const groups = comboStrategyGroups('first-model')
+    expect(groups.map((g) => g.label)).toEqual(['Common', 'Advanced'])
+    expect(groups[0].options.map((o) => o.value)).toEqual(['inherit', 'fallback', 'round-robin'])
+    const advanced = groups[1].options.map((o) => o.value)
+    expect(advanced).toContain('lkgp')
+    expect(advanced).toContain('smart')
+  })
+
+  it('hides the per-request shuffles unless the combo already uses one', () => {
+    const all = (current?: string) => comboStrategyGroups('fallback', current).flatMap((g) => g.options.map((o) => o.value))
+    expect(all()).not.toContain('random')
+    expect(all()).not.toContain('strict-random')
+    expect(all('random')).toContain('random')
+  })
+
+  it('still offers every non-hidden strategy', () => {
+    const shown = comboStrategyGroups('fallback').flatMap((g) => g.options.map((o) => o.value))
+    for (const value of OPTION_VALUES) {
+      if (value !== 'random' && value !== 'strict-random') expect(shown).toContain(value)
+    }
   })
 })
