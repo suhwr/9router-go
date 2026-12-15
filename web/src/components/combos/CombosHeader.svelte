@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { Layers, HelpCircle } from 'lucide-svelte'
   import Button from '../../lib/ui/Button.svelte'
 
   interface Props {
@@ -7,63 +6,20 @@
   }
 
   let { onCreateClick }: Props = $props()
-  let showInfo = $state(false)
 </script>
 
-<div class="flex flex-col gap-2.5 rounded-xl border border-border/60 bg-surface p-3">
-  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-    <div class="flex items-center gap-2.5 min-w-0">
-      <div class="size-8 sm:size-9 rounded-lg bg-brand-500/10 text-brand-500 flex items-center justify-center shrink-0">
-        <Layers class="w-4 h-4 sm:w-4.5 sm:h-4.5" />
-      </div>
-      <div class="min-w-0">
-        <h2 class="text-sm sm:text-base font-semibold text-text-main flex items-center gap-2">
-          Model Combos
-          <button
-            type="button"
-            onclick={() => (showInfo = !showInfo)}
-            class="text-text-muted hover:text-brand-500 transition-colors p-0.5 rounded cursor-pointer"
-            title="Toggle strategy explanation"
-          >
-            <HelpCircle class="w-3.5 h-3.5" />
-          </button>
-        </h2>
-        <p class="text-xs text-text-muted truncate">
-          Group models under a unified endpoint with automated routing & fallbacks
-        </p>
-      </div>
-    </div>
-
-    <div class="flex items-center gap-2 shrink-0">
-      <Button icon="add" size="sm" onclick={onCreateClick} class="w-full sm:w-auto font-medium shadow-xs">
-        Create Combo
-      </Button>
-    </div>
-  </div>
-
-  {#if showInfo}
-    <div class="mt-2 pt-3 border-t border-border/50 grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs text-text-muted">
-      <div class="p-2.5 rounded-lg bg-surface-2/60 border border-border/40">
-        <div class="font-medium text-text-main flex items-center gap-1.5 mb-1">
-          <span class="size-1.5 rounded-full bg-emerald-500"></span>
-          Fallback
-        </div>
-        <p class="text-[11px] leading-relaxed">Tries models sequentially in priority order. Fails over immediately to the next model upon rate limit or failure.</p>
-      </div>
-      <div class="p-2.5 rounded-lg bg-surface-2/60 border border-border/40">
-        <div class="font-medium text-text-main flex items-center gap-1.5 mb-1">
-          <span class="size-1.5 rounded-full bg-blue-500"></span>
-          Round Robin
-        </div>
-        <p class="text-[11px] leading-relaxed">Rotates traffic evenly across models on each request to spread quota usage and prevent throttling.</p>
-      </div>
-      <div class="p-2.5 rounded-lg bg-surface-2/60 border border-border/40">
-        <div class="font-medium text-text-main flex items-center gap-1.5 mb-1">
-          <span class="size-1.5 rounded-full bg-purple-500"></span>
-          Fusion & Smart
-        </div>
-        <p class="text-[11px] leading-relaxed">Fusion queries panel models in parallel with judge synthesis. Smart Router dynamically analyzes intent.</p>
-      </div>
-    </div>
-  {/if}
+<div class="flex flex-wrap items-start gap-x-4 gap-y-2">
+  <Button icon="add" size="sm" onclick={onCreateClick}>
+    Create Combo
+  </Button>
+  <details class="min-w-0 text-sm text-text-muted">
+    <summary class="w-fit cursor-pointer rounded-md py-1.5 font-medium hover:text-text-main focus-visible:outline-2 focus-visible:outline-brand-500">
+      Routing strategy guide
+    </summary>
+    <ul class="mt-2 grid max-w-2xl gap-1">
+      <li><strong class="text-text-main">Fallback</strong> tries models in order and moves on after a failure.</li>
+      <li><strong class="text-text-main">Round Robin</strong> rotates models across requests to spread load.</li>
+      <li><strong class="text-text-main">Fusion</strong> queries models in parallel. The judge combines their answers, so each request bills the models and the judge.</li>
+    </ul>
+  </details>
 </div>

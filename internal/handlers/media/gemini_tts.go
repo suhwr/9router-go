@@ -1,17 +1,22 @@
 package media
 
 import (
+	"bytes"
 	"encoding/base64"
 	json "encoding/json/v2"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"strings"
+
+	"9router/proxy/internal/handlers/chat"
+	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/log"
+	"9router/proxy/internal/models"
+	"9router/proxy/internal/providers"
 )
 
-// The request lane itself (forwardGeminiTTS / tryGeminiTTSConn) is the
-// fork's implementation in tts_forward.go, which also serves Antigravity and
-// OAuth credentials and converts the PCM answer to WAV/MP3; this file keeps
-// upstream's pure helpers.
-//
 // Gemini TTS is a native generateContent model, not an OpenAI audio/speech
 // endpoint: the generic forward dialled …/openai/v1/audio/speech, which
 // Google answers 404 under every credential. The native shape is the same
@@ -96,4 +101,137 @@ func geminiAudioFromGenerateContent(body []byte) ([]byte, string, error) {
 		}
 	}
 	return nil, "", fmt.Errorf("gemini returned no audio")
+}
+
+// forwardGeminiTTS synthesizes speech through the native lane, rotating
+// accounts on a classified fallback exactly like the Nvidia lane (upstream
+// tts.js credential loop).
+func (h *MediaHandler) forwardGeminiTTS(w http.ResponseWriter, r *http.Request, modelInfo *chat.ModelInfo, input, voice, respFmt string) {
+	preferredConnID := preferredMediaConnID(r, modelInfo)
+	usePinned := preferredConnID != ""
+	excludeIDs := []string{}
+	tried := make(map[string]struct{})
+	var lastStatus int
+	var lastMsg string
+	for {
+		if r.Context().Err() != nil {
+			if lastStatus != 0 {
+				handlerutil.WriteJSONError(w, lastStatus, lastMsg)
+				return
+			}
+			handlerutil.WriteJSONError(w, http.StatusBadGateway, r.Context().Err().Error())
+			return
+		}
+		conn, connData, err := h.ChatH.GetBestConnectionWithContext(r.Context(), "gemini", preferredConnID, excludeIDs, modelInfo.Model)
+		if err != nil || connData == nil {
+			if lastStatus != 0 {
+				handlerutil.WriteJSONError(w, lastStatus, lastMsg)
+				return
+			}
+			handlerutil.WriteJSONError(w, http.StatusNotFound, "no active connections for provider: gemini")
+			return
+		}
+		if _, seen := tried[conn.ID]; seen {
+			if lastStatus != 0 {
+				handlerutil.WriteJSONError(w, lastStatus, lastMsg)
+				return
+			}
+			handlerutil.WriteJSONError(w, http.StatusNotFound, "no active connections for provider: gemini")
+			return
+		}
+		tried[conn.ID] = struct{}{}
+		status, msg, retryable, written := h.tryGeminiTTSConn(w, r, modelInfo, input, voice, respFmt, conn, connData)
+		if written {
+			return
+		}
+		lastStatus, lastMsg = status, msg
+		if usePinned || !retryable || r.Context().Err() != nil {
+			handlerutil.WriteJSONError(w, lastStatus, lastMsg)
+			return
+		}
+		excludeIDs = append(excludeIDs, conn.ID)
+	}
+}
+
+func (h *MediaHandler) tryGeminiTTSConn(w http.ResponseWriter, r *http.Request, modelInfo *chat.ModelInfo, input, voice, respFmt string, conn *models.ProviderConnection, connData *chat.ConnectionData) (int, string, bool, bool) {
+	apiKey := chat.ExtractAPIKey(connData)
+	if apiKey == "" {
+		return http.StatusUnauthorized, "no API key found for gemini", true, false
+	}
+	providerCfg, err := h.ChatH.GetProviderConfig("gemini", connData)
+	if err != nil {
+		return http.StatusInternalServerError, fmt.Sprintf("get gemini config: %v", err), false, false
+	}
+
+	modelID := geminiTTSModelID(modelInfo.Model)
+	payload, err := geminiTTSPayload(input, geminiTTSVoice(voice, modelInfo.Model))
+	if err != nil {
+		return http.StatusInternalServerError, "build gemini tts request", false, false
+	}
+
+	baseURL := geminiNativeBaseFrom(connData.BaseURL, providerCfg.BaseURL)
+	targetURL := fmt.Sprintf("%s/models/%s:generateContent", baseURL, url.PathEscape(modelID))
+
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, targetURL, bytes.NewReader(payload))
+	if err != nil {
+		return http.StatusInternalServerError, "failed to create gemini tts request", false, false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	setGeminiNativeAuth(req.Header, apiKey)
+
+	client, clientErr := h.ChatH.GetClientForConnection(connData)
+	if clientErr != nil {
+		return http.StatusBadGateway, clientErr.Error(), true, false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return http.StatusBadGateway, "gemini tts request failed: " + err.Error(), r.Context().Err() == nil, false
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return http.StatusBadGateway, "read gemini tts response", r.Context().Err() == nil, false
+	}
+	if resp.StatusCode != http.StatusOK {
+		errText := strings.TrimSpace(string(respBody[:min(500, len(respBody))]))
+		if errText == "" {
+			errText = resp.Status
+		}
+		log.Warn("media", "gemini tts upstream error", "status", resp.StatusCode, "body", errText)
+		backoff := 0
+		if h.Repo != nil {
+			backoff = h.Repo.GetConnectionBackoffLevel(r.Context(), conn.ID)
+		}
+		classification := providers.ClassifyError(resp.StatusCode, errText, backoff, respBody)
+		if classification.ShouldFallback && h.Repo != nil && !handlerutil.IsProbeContext(r.Context()) {
+			cooldownSec := max(classification.CooldownMs/1000, 1)
+			_ = h.Repo.LockConnectionModel(r.Context(), conn.ID, modelInfo.Model, cooldownSec, classification.NewBackoffLevel)
+		}
+		return resp.StatusCode, errText, classification.ShouldFallback, false
+	}
+
+	audioBytes, mimeType, err := geminiAudioFromGenerateContent(respBody)
+	if err != nil {
+		return http.StatusBadGateway, err.Error(), false, false
+	}
+	ext := "wav"
+	if m := strings.TrimPrefix(mimeType, "audio/"); mimeType != "" && m != mimeType && m != "" {
+		ext = m
+		if i := strings.Index(ext, ";"); i >= 0 {
+			ext = strings.TrimSpace(ext[:i])
+		}
+	}
+
+	if h.Repo != nil {
+		_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
+		h.clearMediaAccountStateOnSuccess(r, conn.ID, modelInfo.Model)
+	}
+	h.trackTTSUsage("gemini", modelInfo.Model)
+	contentType := mimeType
+	if contentType == "" {
+		contentType = "audio/wav"
+	}
+	h.writeTTSResponse(w, r, respFmt, audioBytes, contentType, ext)
+	return 0, "", false, true
 }

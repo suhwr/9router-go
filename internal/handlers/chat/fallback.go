@@ -232,7 +232,7 @@ func (h *ChatHandler) handleAccountFallback(
 
 	// Apply provider connection routing strategy (round-robin, sticky, random) or session affinity
 	if !planOrdered && len(allConns) > 1 && strat.RotateStrategy != "" && strat.RotateStrategy != "none" {
-		sessionID := affinitySessionID(ctx)
+		sessionID := handlerutil.GetSessionID(ctx)
 		hasAffinity := false
 		if sessionID != "" && affinityEligible {
 			if boundID, ok := h.getSessionAffinity().Get(provider, model, sessionID); ok && boundID != "" {
@@ -351,7 +351,7 @@ func (h *ChatHandler) handleAccountFallback(
 		err = h.walkPoolOnFreeTierRefusalWithExcluded(params, connObj.ID, connObjName(connObj), connObjEmail(connObj), excludedPools, err)
 		if err == nil {
 			RecordAttemptFromContext(ctx, connObj.ID, connObjName(connObj), provider, model, 200, nil, time.Since(attemptStart).Milliseconds())
-			if sessionID := affinitySessionID(ctx); sessionID != "" && affinityEligible {
+			if sessionID := handlerutil.GetSessionID(ctx); sessionID != "" && affinityEligible {
 				if providers.BindsConversations(provider) {
 					h.getSessionAffinity().BindPinned(provider, model, sessionID, connObj.ID)
 				} else {
@@ -366,7 +366,7 @@ func (h *ChatHandler) handleAccountFallback(
 			var ue *upstreamError
 			if errors.As(lastErr, &ue) {
 				if ue.StatusCode == http.StatusTooManyRequests || ue.StatusCode == http.StatusUnauthorized || ue.StatusCode == http.StatusForbidden {
-					if sessionID := affinitySessionID(ctx); sessionID != "" {
+					if sessionID := handlerutil.GetSessionID(ctx); sessionID != "" {
 						h.getSessionAffinity().Evict(provider, model, sessionID)
 					}
 				}
@@ -419,12 +419,6 @@ func (h *ChatHandler) handleAccountFallback(
 		// cache inside recordModelCooldown.
 		if errors.As(lastErr, &ue) {
 			h.recordModelCooldown(ctx, provider, model, connObj.ID, ue)
-			if providers.IsModelUnavailableError(ue.StatusCode, ue.Body) {
-				log.Warn("fallback", "model temporarily paused/unavailable across provider",
-					"provider", provider, "model", model, "status", ue.StatusCode)
-				h.lockProviderModelAllConnections(ctx, provider, model, providers.ModelPausedCooldownSec)
-				return lastErr
-			}
 		}
 		modelScoped := errors.As(lastErr, &ue) && providers.RetryModelScopedError(ue.StatusCode, extractErrorText(ue.Body), provider)
 		if modelScoped || (errors.As(lastErr, &ue) && providers.RetryableStatusCodes[ue.StatusCode]) {
@@ -463,23 +457,55 @@ func (h *ChatHandler) handleAccountFallback(
 				excludeIDs = append(excludeIDs, connObj.ID)
 				continue
 			}
-			// A local admission refusal (queue full or breaker open) is not an
-			// upstream verdict: the account never saw the request, so skip
-			// writing cooldowns for this pass.
+			// A per-model breaker refusal applies to every account of this
+			// (provider, model) pair: stop rotating immediately instead of
+			// hitting the same open breaker on every sibling connection.
+			if isModelBreakerRefusal(ue) {
+				log.Warn("fallback", "model breaker open, stopping account rotation",
+					"conn", connObj.ID, "provider", provider, "model", model)
+				break
+			}
+			// A local queue refusal is not an upstream verdict: the account never
+			// saw the request, so cooling it would park a healthy connection
+			// because our own admission queue was busy.
 			if isLocalQueueRefusal(ue) {
-				log.Warn("fallback", "local admission refusal, not locking the account",
-					"conn", connObj.ID, "provider", provider, "model", model, "status", ue.StatusCode)
+				log.Warn("fallback", "local queue full, not locking the account",
+					"conn", connObj.ID, "provider", provider, "model", model)
 				excludeIDs = append(excludeIDs, connObj.ID)
 				continue
 			}
 			// Extract error text from upstream body for classification
 			errorText := extractErrorText(ue.Body)
+			// A Claude failure is classified against the unified rate-limit
+			// windows before the generic rules: a transport reset or a
+			// model-level 429 belongs to this request, so the connection is
+			// excluded for the rest of the pass and no lock or cooldown is
+			// written (upstream classifyClaudeError, decolua/9router 85e9243f).
+			if provider == "claude" {
+				if claudeErr := classifyClaudeError(ue.StatusCode, errorText, ue.Header); claudeErr != nil {
+					if claudeErr.RequestScoped {
+						log.Warn("fallback", "request-scoped claude failure, not locking the account",
+							"conn", connObj.ID, "provider", provider, "model", model,
+							"status", ue.StatusCode, "scope", claudeErr.ErrorScope)
+						excludeIDs = append(excludeIDs, connObj.ID)
+						continue
+					}
+				}
+			}
 			// Get current backoff level from this connection
 			currentBackoffLevel := h.Repo.GetConnectionBackoffLevel(ctx, connObj.ID)
 			// Classify error to get dynamic cooldown; provider-scoped rules
 			// key off the canonical provider the request routed to.
 			classification := providers.ClassifyErrorForProvider(ue.StatusCode, errorText, currentBackoffLevel, provider, ue.Body)
 			cooldownSec := retryableCooldownSec(ue.StatusCode, time.Duration(classification.CooldownMs)*time.Millisecond, ue, provider)
+			// Anthropic's unified 5h/7d windows carry an exact reset: the
+			// generic 30-minute cap would park a healthy account long past
+			// the window it lost.
+			if provider == "claude" && (ue.StatusCode == http.StatusTooManyRequests || ue.StatusCode == http.StatusBadGateway) {
+				if claudeErr := classifyClaudeError(ue.StatusCode, errorText, ue.Header); claudeErr != nil && claudeErr.CooldownMs > 0 {
+					cooldownSec = ceilSeconds(time.Duration(claudeErr.CooldownMs) * time.Millisecond)
+				}
+			}
 			errMsg := errorText
 			if errMsg == "" {
 				errMsg = fmt.Sprintf("%d upstream error", ue.StatusCode)
@@ -501,9 +527,7 @@ func (h *ChatHandler) handleAccountFallback(
 			// not model-scoped (e.g. 401 auth issues, or a rule that said so
 			// itself such as an NVIDIA NIM degraded cluster), so unrelated
 			// models stay available.
-			if classification.ModelScoped ||
-				isModelScopedError(ue.StatusCode, errorText, model, ue.Body) ||
-				providers.IsTransientBusyError(ue.StatusCode, ue.Body) {
+			if classification.ModelScoped || isModelScopedError(ue.StatusCode, errorText, model, ue.Body) {
 				if recErr := h.Repo.RecordConnectionScopedError(ctx, connObj.ID, model, "chat", ue.StatusCode, errorText, classification.NewBackoffLevel); recErr != nil {
 					log.Warn("fallback", "record connection error failed", "conn", connObj.ID, "error", recErr)
 				}
@@ -539,12 +563,6 @@ func (h *ChatHandler) handleAccountFallback(
 				"conn", connObj.ID, "provider", provider, "model", model,
 				"lockKey", lockKey, "status", ue.StatusCode, "cooldown_s", cooldownSec,
 			}, connIdentityKV(connObj)...)...)
-			if writerCommitted(w) {
-				// Headers (and possibly partial SSE chunks) are already on the
-				// wire to the client; dialing a second account would splice a
-				// second response onto the same stream.
-				return lastErr
-			}
 			excludeIDs = append(excludeIDs, connObj.ID)
 			continue
 		}

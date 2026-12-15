@@ -148,6 +148,9 @@ func (t *comboLastTried) lastSendableComboIndex(excludeIDs []string) int {
 // on every exclusion change, and re-querying a provider's rows each time would
 // put the database back in the hot loop this tracker exists to keep it out of.
 func (h *ChatHandler) comboEntrySendable(ctx context.Context, modelInfo *ModelInfo, excludeIDs []string, cache map[string][]*models.ProviderConnection) bool {
+	if !handlerutil.IsProbeContext(ctx) && !modelBreakerAllowed(modelInfo.Provider, modelInfo.Model) {
+		return false
+	}
 	if cfg, ok := providers.KnownProviders[modelInfo.Provider]; ok && (cfg.NoAuth || cfg.DefaultAPIKey != "") {
 		return true
 	}
@@ -396,9 +399,17 @@ func (h *ChatHandler) comboLockRetryableScoped(ctx context.Context, passExcludeI
 			"provider", provider, "model", model, "conn", connID, "status", ue.StatusCode)
 		return
 	}
-	// Local admission refusal (queue full or breaker open): exclude the
-	// connection for this entry only so sibling models are not starved once
-	// capacity is available, without writing DB locks.
+	// Per-model breaker refusal is scoped to (provider, model), not the
+	// credential: leave excludeIDs and account cooldown untouched so sibling
+	// models on the same provider keep using this healthy connection.
+	if isModelBreakerRefusal(ue) {
+		log.Warn("combo", "model breaker open, keeping account for sibling models",
+			"provider", provider, "model", model, "conn", connID)
+		return
+	}
+	// Local admission refusal (queue full): exclude the connection for this
+	// entry only so sibling models are not starved once capacity is available,
+	// without writing DB locks.
 	if isLocalQueueRefusal(ue) {
 		appendUniqueID(entryExcludeIDs, connID)
 		log.Warn("combo", "local admission refusal, not locking the account",
@@ -411,6 +422,23 @@ func (h *ChatHandler) comboLockRetryableScoped(ctx context.Context, passExcludeI
 	if h.comboSkipClassifiedEmptyContent(ctx, entryExcludeIDs, connID, provider, model, ue) {
 		return
 	}
+	// A request-scoped Claude failure belongs to this request: do not cool
+	// the credential. A shared-quota rejection keeps the exact unified reset.
+	var claudeResetMs int
+	if provider == "claude" {
+		if claudeErr := classifyClaudeError(ue.StatusCode, extractErrorText(ue.Body), ue.Header); claudeErr != nil {
+			if claudeErr.RequestScoped {
+				appendUniqueID(entryExcludeIDs, connID)
+				log.Warn("combo", "request-scoped claude failure, not locking the account",
+					"provider", provider, "model", model, "conn", connID,
+					"status", ue.StatusCode, "scope", claudeErr.ErrorScope)
+				return
+			}
+			if claudeErr.CooldownMs > 0 {
+				claudeResetMs = claudeErr.CooldownMs
+			}
+		}
+	}
 	currentLevel := h.Repo.GetConnectionBackoffLevel(ctx, connID)
 	cls := providers.ClassifyErrorForProvider(ue.StatusCode, extractErrorText(ue.Body), currentLevel, provider, ue.Body)
 	// Upstream parity (checkFallbackError): request-scoped 4xx (400/404/405/
@@ -420,6 +448,9 @@ func (h *ChatHandler) comboLockRetryableScoped(ctx context.Context, passExcludeI
 		return
 	}
 	cooldownSec := retryableCooldownSec(ue.StatusCode, time.Duration(cls.CooldownMs)*time.Millisecond, ue, provider)
+	if claudeResetMs > 0 {
+		cooldownSec = ceilSeconds(time.Duration(claudeResetMs) * time.Millisecond)
+	}
 	lockKey := canonicalLockModel(provider, model)
 	// ignoreRateLimit skips the per-model locks too: on a custom endpoint a
 	// model-scoped 429 is the same upstream window as an account one, and a

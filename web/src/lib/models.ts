@@ -21,6 +21,7 @@ export const PROVIDER_ID_TO_ALIAS: Record<string, string> = {
   "dahl": "dahl",
   "daoxe": "dx",
   "sumopod": "sp",
+  "orcarouter": "orcarouter",
   "tokenharbor": "tokenharbor",
   "alicode": "alicode",
   "alicode-intl": "alicode-intl",
@@ -53,6 +54,7 @@ export const PROVIDER_ID_TO_ALIAS: Record<string, string> = {
   "cloudflare-ai": "cf",
   "codebuddy-cn": "cbcn",
   "codebuddy-intl": "cbai",
+  "chatgpt": "cgt",
   "codex": "cx",
   "cohere": "cohere",
   "comfyui": "comfyui",
@@ -74,6 +76,7 @@ export const PROVIDER_ID_TO_ALIAS: Record<string, string> = {
   "gemini": "gemini",
   "gemini-cli": "gc",
   "gemini-web": "gweb",
+  "google-ai-plan": "gaip",
   "github": "gh",
   "gitlab": "gitlab",
   "glm": "glm",
@@ -149,6 +152,7 @@ export const PROVIDER_ID_TO_ALIAS: Record<string, string> = {
   "v1m": "v1m",
   "voyage-ai": "voyage",
   "windsurf": "windsurf",
+  "workbuddy": "wb",
   "xai": "xai",
   "xiaomi-mimo": "mimo",
   "xiaomi-tokenplan": "xmtp",
@@ -1713,6 +1717,32 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
       "name": "Seed 2 0 Pro"
     },
   ],
+  "orcarouter": [
+    {
+      "id": "openai/gpt-5",
+      "name": "GPT 5"
+    },
+    {
+      "id": "openai/gpt-4o-mini",
+      "name": "GPT 4O Mini"
+    },
+    {
+      "id": "anthropic/claude-fable-5",
+      "name": "Claude Fable 5"
+    },
+    {
+      "id": "anthropic/claude-opus-4.8",
+      "name": "Claude Opus 4.8"
+    },
+    {
+      "id": "google/gemini-3.6-flash",
+      "name": "Gemini 3.6 Flash"
+    },
+    {
+      "id": "deepseek/deepseek-chat",
+      "name": "DeepSeek Chat"
+    },
+  ],
   "dahl": [
     {
       "id": "zai-org/GLM-5.3-Flash",
@@ -2900,6 +2930,30 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
       "kind": "stt"
     },
     {
+      "id": "gemini-3.5-transcribe-live",
+      "name": "Gemini 3.5 Transcribe Live",
+      "params": [
+        "language",
+        "prompt",
+        "system_instruction",
+        "setup_timeout_ms",
+        "turn_timeout_ms"
+      ],
+      "kind": "stt"
+    },
+    {
+      "id": "gemini-2.5-flash-native-audio-preview-09-17",
+      "name": "Gemini Live Transcription (Realtime)",
+      "params": [
+        "language",
+        "prompt",
+        "system_instruction",
+        "setup_timeout_ms",
+        "turn_timeout_ms"
+      ],
+      "kind": "stt"
+    },
+    {
       "id": "gemini-3.1-flash-tts-preview",
       "name": "Gemini 3.1 Flash TTS",
       "kind": "tts"
@@ -2967,6 +3021,28 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
     {
       "id": "gemini-4-argon",
       "name": "Gemini 4 Argon"
+    },
+  ],
+  "google-ai-plan": [
+    {
+      "id": "gemini-4-hydrogen",
+      "name": "Gemini 4 Hydrogen"
+    },
+    {
+      "id": "gemini-4-neon",
+      "name": "Gemini 4 Neon"
+    },
+    {
+      "id": "gemini-4-carbon",
+      "name": "Gemini 4 Carbon"
+    },
+    {
+      "id": "gemini-3.5-flash-lite",
+      "name": "Gemini 3.5 Flash-Lite"
+    },
+    {
+      "id": "gemini-flash-lite-latest",
+      "name": "Gemini Flash-Lite Latest"
     },
   ],
   "gh": [
@@ -6971,6 +7047,16 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
         "resolution"
       ],
       "kind": "video"
+    },
+    {
+      "id": "grok-tts",
+      "name": "Grok TTS",
+      "kind": "tts"
+    },
+    {
+      "id": "grok-voice-transcribe-2.0",
+      "name": "Grok Voice Transcribe 2.0",
+      "kind": "stt"
     }
   ],
   "xiaomi-mimo": [

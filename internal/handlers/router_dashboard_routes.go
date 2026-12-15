@@ -8,6 +8,7 @@ import (
 	"9router/proxy/internal/handlers/media"
 	"9router/proxy/internal/handlers/oauth"
 	"9router/proxy/internal/handlers/sso"
+	"9router/proxy/internal/healthz"
 	"9router/proxy/internal/observ"
 
 	"github.com/go-chi/chi/v5"
@@ -82,6 +83,11 @@ func SetupDashboardRoutes(r chi.Router, repo *db.Repo, chatH *chat.ChatHandler) 
 	// a route added to that table alone 404s on a production boot.
 	r.Get("/api/minimax/checkins", dashH.HandleGetMiniMaxCheckins)
 	r.Post("/api/minimax/checkins/{connectionId}", dashH.HandleMiniMaxCheckinNow)
+	// AutoClaw daily sign-in claim, the MiniMax shape above: the Quota
+	// Tracker's Claim button is a dashboard action, so it must answer the
+	// dashboard session gate, not RequireApiKey.
+	r.Get("/api/autoclaw/checkins", dashH.HandleGetAutoClawCheckins)
+	r.Post("/api/autoclaw/checkins/{connectionId}", dashH.HandleAutoClawCheckinNow)
 	r.Get("/api/usage/providers", dashH.HandleGetUsageProviders)
 	// Usage per client API key. Registered before the {connectionId} route:
 	// chi matches in order, so a route added after it would be read as a
@@ -184,6 +190,9 @@ func SetupDashboardRoutes(r chi.Router, repo *db.Repo, chatH *chat.ChatHandler) 
 	r.Put("/api/jailbreak/github/token", dashH.HandleSaveJailbreakGithubToken)
 
 	r.Get("/api/provider-nodes", dashH.HandleGetProviderNodes)
+	// Local node health, from the background sweep: the monitoring seam the
+	// sweep's cache exists for (the SPA consuming it is a later UI task).
+	r.Get("/api/health/nodes", healthz.HandleNodeHealth)
 	// Provider Nodes (Custom Endpoints) — see dashboard/routes.go for the twin registration.
 	r.Post("/api"+dashboard.AvailabilityRoutePath, dashH.HandleCheckProviderNodeAvailability)
 	r.Post("/api/provider-nodes", dashH.HandleCreateProviderNode)
@@ -214,6 +223,13 @@ func SetupDashboardRoutes(r chi.Router, repo *db.Repo, chatH *chat.ChatHandler) 
 
 	r.Get("/api/combos", dashH.HandleGetCombos)
 	r.Post("/api/combos", dashH.HandleCreateCombo)
+	// Variants: variant-based prompt injection. Each variant resolves through
+	// a generated single-member combo of the same name (POST /api/variants),
+	// and the combo is kept in sync by every write here and by the generic
+	// combo writers, which refuse a kind="variant" row of their own.
+	r.Post("/api/variants", dashH.HandleCreateVariant)
+	r.Put("/api/variants/{name}", dashH.HandleUpdateVariant)
+	r.Delete("/api/variants/{name}", dashH.HandleDeleteVariant)
 	r.Post("/api/combos/auto-free", dashH.HandleAutoFreeCombo)
 	r.Post("/api/combos/auto-family", dashH.HandleAutoFamilyCombos)
 	r.Get("/api/combos/presets", dashH.HandleGetComboPresets)
@@ -294,6 +310,7 @@ func SetupDashboardRoutes(r chi.Router, repo *db.Repo, chatH *chat.ChatHandler) 
 	r.Get("/api/media-providers/tts/minimax/voices", mediaH.HandleAudioVoices)
 	r.Get("/api/media-providers/tts/deepgram/voices", mediaH.HandleAudioVoices)
 	r.Get("/api/media-providers/tts/elevenlabs/voices", mediaH.HandleAudioVoices)
+	r.Get("/api/media-providers/tts/elevenlabs/models", mediaH.HandleElevenLabsTTSModels)
 	r.Put("/api/models/disabled/{provider}", dashH.HandleSaveDisabledModels)
 	r.Post("/api/models/auto-disable", dashH.HandleAutoDisableModels)
 	r.Get("/api/models/health", dashH.HandleGetModelHealth)
