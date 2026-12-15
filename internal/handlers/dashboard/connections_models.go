@@ -8,10 +8,12 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"9router/proxy/internal/handlers/chat"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/providers"
+	"9router/proxy/internal/proxy/executor"
 	"9router/proxy/internal/updater"
 )
 
@@ -496,6 +498,15 @@ func (h *DashboardHandler) writeConnectionModels(w http.ResponseWriter, r *http.
 				"provider":     conn.Provider,
 				"connectionId": conn.ID,
 				"models":       providers.NormalizeRoutedNousModels(items),
+			})
+			return
+		}
+		if conn.Provider == "requesty" && r.URL.Query().Get("raw") != "1" {
+			executor.SeedRequestyCatalog(providers.ParseRequestyCatalogItems(items))
+			handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
+				"provider":     conn.Provider,
+				"connectionId": conn.ID,
+				"models":       providers.GroupRequestyCanonicalModels(items, time.Now()),
 			})
 			return
 		}

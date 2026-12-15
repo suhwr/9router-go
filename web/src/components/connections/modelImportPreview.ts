@@ -12,6 +12,7 @@ export interface ImportPreviewModel {
   contextWindow?: number
   maxOutput?: number
   caps?: { vision?: boolean; reasoning?: boolean; free?: boolean }
+  smartRoute?: string
 }
 
 /** Case-insensitive filter over the fetched catalog; an empty query lists everything. */
@@ -21,7 +22,7 @@ export function filterImportPreviewModels(
 ): ImportPreviewModel[] {
   const q = query.trim()
   if (!q) return models
-  return models.filter((m) => matchesSearch(m.id, q))
+  return models.filter((m) => matchesSearch(m.id, q) || (m.smartRoute ? matchesSearch(m.smartRoute, q) : false))
 }
 
 /**

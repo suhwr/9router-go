@@ -438,11 +438,16 @@
           typeof obj.max_completion_tokens === 'number' ? obj.max_completion_tokens
           : typeof obj.maxOutputTokens === 'number' ? obj.maxOutputTokens
           : undefined
+        const smartRoute =
+          typeof obj.smart_route === 'string' && obj.smart_route.trim()
+            ? obj.smart_route.trim()
+            : undefined
         list.push({
           id: modelId,
           contextWindow: ctxLen || undefined,
           maxOutput: maxOut || undefined,
           ...(caps ? { caps } : {}),
+          ...(smartRoute ? { smartRoute } : {}),
         })
       }
       list.sort((a, b) => a.id.localeCompare(b.id, undefined, { sensitivity: 'base' }))

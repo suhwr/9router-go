@@ -438,6 +438,12 @@
               <span class="hidden sm:inline-flex shrink-0 items-center">
                 <ModelModalityIcons modelId={m.id} caps={m.caps ?? null} size="xs" showExtras={false} />
               </span>
+              {#if m.smartRoute}
+                <span
+                  class="hidden md:inline-block shrink-0 rounded bg-primary/10 px-1.5 py-px font-sans text-[10px] font-medium text-primary/90"
+                  title="Smart route auto-pick: {m.smartRoute}"
+                >{m.smartRoute}</span>
+              {/if}
               <!-- Latency is kept beside the id, the same number the latency
                    sort orders by: a chip that reads "fast" only in a tooltip
                    hides the one number the operator is choosing on. -->
