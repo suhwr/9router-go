@@ -312,6 +312,9 @@ var ProviderModels = map[string][]string{
 	// hint: the live catalogue is authoritative and passthroughModels accepts
 	// any prefixed id the account holds.
 	"orcarouter": {"openai/gpt-5", "openai/gpt-4o-mini", "anthropic/claude-fable-5", "anthropic/claude-opus-4.8", "google/gemini-3.6-flash", "deepseek/deepseek-chat"},
+	// Requesty serves 300+ models under provider/model ids; /v1/models is
+	// authoritative and passthroughModels accepts any model id on the account.
+	"requesty": {"anthropic/claude-sonnet-4-5", "anthropic/claude-haiku-4-5", "openai/gpt-4o", "openai/gpt-4o-mini", "google/gemini-2.5-flash", "deepseek/deepseek-chat"},
 }
 
 // ProviderModelKinds maps provider alias/ID → model id → service kind for the

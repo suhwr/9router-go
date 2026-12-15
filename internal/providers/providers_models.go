@@ -31,6 +31,8 @@ var modelsListURL = map[string]string{
 	// OrcaRouter serves the whole upstream catalog under provider-prefixed
 	// ids, and its /v1/models requires the key (same contract as sumopod).
 	"orcarouter": "https://api.orcarouter.ai/v1/models",
+	// Requesty publishes its unified multi-provider catalog on /v1/models.
+	"requesty":   "https://router.requesty.ai/v1/models",
 	"nous":       "https://inference-api.nousresearch.com/v1/models",
 	// Command Code publishes its whole Provider API catalogue on the standard
 	// OpenAI /v1/models shape, keyless: every id it sells, the free tiers

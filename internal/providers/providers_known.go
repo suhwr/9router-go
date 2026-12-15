@@ -1353,6 +1353,13 @@ var KnownProviders = map[string]ProviderConfig{
 		AuthHeader: "Authorization",
 		AuthScheme: "bearer",
 	},
+	// Requesty (router.requesty.ai) is an OpenAI-compatible multi-provider LLM
+	// gateway with unified routing, prompt caching, and a live /v1/models feed.
+	"requesty": {
+		BaseURL:    "https://router.requesty.ai/v1/chat/completions",
+		AuthHeader: "Authorization",
+		AuthScheme: "bearer",
+	},
 	"runcrate": {
 		BaseURL:    "https://api.runcrate.ai/v1/chat/completions",
 		AuthHeader: "Authorization",

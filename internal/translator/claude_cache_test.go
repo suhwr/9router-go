@@ -195,6 +195,15 @@ func TestAnchorOpenAIClaudeCacheWithTTL(t *testing.T) {
 	if !ShouldInjectOpenAIClaudeCache("openai-compatible-responses-f63021ae", "claude-haiku-5-5") {
 		t.Fatal("expected openai-compatible + claude model to inject cache_control")
 	}
+	if !ShouldInjectOpenAIClaudeCache("requesty", "anthropic/claude-sonnet-4-5") {
+		t.Fatal("expected requesty + claude model to inject cache_control")
+	}
+	if ShouldInjectOpenAIClaudeCache("requesty", "openai/gpt-4o") {
+		t.Fatal("expected non-claude model on requesty not to inject cache_control")
+	}
+	if !PreservesClaudeCacheControl("requesty", "anthropic/claude-sonnet-4-5") {
+		t.Fatal("expected PreservesClaudeCacheControl=true for requesty claude model")
+	}
 	if ShouldInjectOpenAIClaudeCache("openai-compatible-chat-123", "deepseek-v4") {
 		t.Fatal("expected non-claude model on openai-compatible not to inject cache_control")
 	}

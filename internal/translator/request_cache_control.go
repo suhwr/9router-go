@@ -33,6 +33,9 @@ func PreservesClaudeCacheControl(provider, wireModel string) bool {
 	if provider == "openrouter" && strings.HasPrefix(strings.ToLower(wireModel), "anthropic/") {
 		return true
 	}
+	if provider == "requesty" && IsClaudeWireModel(wireModel) {
+		return true
+	}
 	return strings.HasPrefix(provider, "openai-compatible-") && IsClaudeWireModel(wireModel)
 }
 
@@ -315,7 +318,7 @@ func ShouldInjectOpenAIClaudeCache(provider, wireModel string) bool {
 	if !IsClaudeWireModel(wireModel) {
 		return false
 	}
-	return provider == "openrouter" || strings.HasPrefix(provider, "openai-compatible-")
+	return provider == "openrouter" || provider == "requesty" || strings.HasPrefix(provider, "openai-compatible-")
 }
 
 // AnchorOpenAIClaudeCacheWithTTL injects Anthropic ephemeral cache_control

@@ -22,6 +22,7 @@ export const PROVIDER_ID_TO_ALIAS: Record<string, string> = {
   "daoxe": "dx",
   "sumopod": "sp",
   "orcarouter": "orcarouter",
+  "requesty": "requesty",
   "tokenharbor": "tokenharbor",
   "alicode": "alicode",
   "alicode-intl": "alicode-intl",
@@ -1737,6 +1738,32 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
     {
       "id": "google/gemini-3.6-flash",
       "name": "Gemini 3.6 Flash"
+    },
+    {
+      "id": "deepseek/deepseek-chat",
+      "name": "DeepSeek Chat"
+    },
+  ],
+  "requesty": [
+    {
+      "id": "anthropic/claude-sonnet-4-5",
+      "name": "Claude Sonnet 4.5"
+    },
+    {
+      "id": "anthropic/claude-haiku-4-5",
+      "name": "Claude Haiku 4.5"
+    },
+    {
+      "id": "openai/gpt-4o",
+      "name": "GPT-4o"
+    },
+    {
+      "id": "openai/gpt-4o-mini",
+      "name": "GPT-4o Mini"
+    },
+    {
+      "id": "google/gemini-2.5-flash",
+      "name": "Gemini 2.5 Flash"
     },
     {
       "id": "deepseek/deepseek-chat",
