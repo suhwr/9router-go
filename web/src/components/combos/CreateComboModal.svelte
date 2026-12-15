@@ -288,6 +288,8 @@
     }
   }
 
+  let modelListEl = $state<HTMLDivElement | null>(null)
+
   function handleDragStart(e: DragEvent, idx: number) {
     draggedIdx = idx
     if (e.dataTransfer) {
@@ -326,6 +328,68 @@
   }
 
   function handleDragEnd() {
+    draggedIdx = null
+    dragOverIdx = null
+  }
+
+  // Pointer-based drag reorder on the grip handle: works on BOTH touch
+  // screens (Android/iOS, where HTML5 draggable is ignored) and desktop mouse.
+  function handleGripPointerDown(e: PointerEvent, idx: number) {
+    if (e.button !== 0 && e.pointerType === 'mouse') return
+    e.preventDefault()
+    e.stopPropagation()
+    draggedIdx = idx
+    dragOverIdx = idx
+    const target = e.currentTarget as HTMLElement | null
+    try {
+      target?.setPointerCapture(e.pointerId)
+    } catch {
+      // Ignore if pointer capture is unsupported
+    }
+  }
+
+  function handleGripPointerMove(e: PointerEvent) {
+    if (draggedIdx === null) return
+    e.preventDefault()
+    // Auto-scroll the model list container when dragging near its top/bottom edge.
+    if (modelListEl) {
+      const rect = modelListEl.getBoundingClientRect()
+      const edge = 36
+      if (e.clientY < rect.top + edge) {
+        modelListEl.scrollTop -= 10
+      } else if (e.clientY > rect.bottom - edge) {
+        modelListEl.scrollTop += 10
+      }
+    }
+    const el = document.elementFromPoint(e.clientX, e.clientY)
+    const row = el?.closest<HTMLElement>('[data-model-row-idx]')
+    if (row) {
+      const nextIdx = Number(row.dataset.modelRowIdx)
+      if (Number.isInteger(nextIdx) && nextIdx >= 0 && nextIdx < models.length) {
+        dragOverIdx = nextIdx
+      }
+    }
+  }
+
+  function handleGripPointerUp(e: PointerEvent) {
+    if (draggedIdx === null) return
+    e.preventDefault()
+    const fromIdx = draggedIdx
+    const toIdx = dragOverIdx
+    const target = e.currentTarget as HTMLElement | null
+    try {
+      if (target?.hasPointerCapture(e.pointerId)) {
+        target.releasePointerCapture(e.pointerId)
+      }
+    } catch {
+      // Ignore
+    }
+    if (toIdx !== null && toIdx !== fromIdx && fromIdx >= 0 && fromIdx < models.length && toIdx >= 0 && toIdx < models.length) {
+      const arr = [...models]
+      const [moved] = arr.splice(fromIdx, 1)
+      arr.splice(toIdx, 0, moved)
+      onUpdateModels(arr)
+    }
     draggedIdx = null
     dragOverIdx = null
   }
@@ -524,11 +588,12 @@
             </Button>
           </div>
         {:else}
-          <div class="flex flex-col gap-1.5 max-h-[380px] overflow-y-auto custom-scrollbar pr-1">
+          <div bind:this={modelListEl} class="flex flex-col gap-1.5 max-h-[380px] overflow-y-auto custom-scrollbar pr-1">
             {#each models as model, idx}
               {@const res = draftTestResults[model]}
               {@const isModelActive = isTestingDraft && draftActiveModel === model}
               <div
+                data-model-row-idx={idx}
                 class="group flex min-w-0 items-center gap-2 rounded-xl border border-border/60 bg-surface px-2.5 py-1.5 shadow-[var(--shadow-soft)] transition-all hover:border-brand-500/40 {draggedIdx === idx ? 'opacity-40 bg-brand-500/10' : dragOverIdx === idx ? 'border-2 border-brand-500 bg-brand-500/5' : ''}"
                 draggable="true"
                 ondragstart={(e) => handleDragStart(e, idx)}
@@ -537,7 +602,18 @@
                 ondrop={(e) => handleDrop(e, idx)}
                 ondragend={handleDragEnd}
               >
-                <GripVertical class="w-3.5 h-3.5 text-text-muted/60 cursor-grab active:cursor-grabbing shrink-0 hover:text-text-main" />
+                <button
+                  type="button"
+                  onpointerdown={(e) => handleGripPointerDown(e, idx)}
+                  onpointermove={handleGripPointerMove}
+                  onpointerup={handleGripPointerUp}
+                  onpointercancel={handleGripPointerUp}
+                  class="flex size-7 items-center justify-center rounded text-text-muted/70 hover:text-text-main hover:bg-surface-2 cursor-grab active:cursor-grabbing shrink-0 touch-none select-none"
+                  title="Drag up/down to reorder"
+                  aria-label="Drag to reorder {model}"
+                >
+                  <GripVertical class="w-4 h-4" />
+                </button>
                 <span class="inline-flex items-center justify-center size-5 rounded-full bg-surface-2 text-[10px] font-bold text-text-muted shrink-0 border border-border/50">
                   {idx + 1}
                 </span>
@@ -589,19 +665,21 @@
                     type="button"
                     onclick={() => moveModel(idx, -1)}
                     disabled={idx === 0}
-                    class="size-6 flex items-center justify-center rounded border border-border/50 bg-surface-2 transition-colors {idx === 0 ? 'opacity-20 cursor-not-allowed' : 'text-text-muted hover:text-brand-500 hover:bg-surface-3 cursor-pointer'}"
+                    class="size-7 flex items-center justify-center rounded border border-border/50 bg-surface-2 transition-colors {idx === 0 ? 'opacity-20 cursor-not-allowed' : 'text-text-muted hover:text-brand-500 hover:bg-surface-3 cursor-pointer'}"
                     title="Move up"
+                    aria-label="Move {model} up"
                   >
-                    <ArrowUp class="w-3 h-3" />
+                    <ArrowUp class="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"
                     onclick={() => moveModel(idx, 1)}
                     disabled={idx === models.length - 1}
-                    class="size-6 flex items-center justify-center rounded border border-border/50 bg-surface-2 transition-colors {idx === models.length - 1 ? 'opacity-20 cursor-not-allowed' : 'text-text-muted hover:text-brand-500 hover:bg-surface-3 cursor-pointer'}"
+                    class="size-7 flex items-center justify-center rounded border border-border/50 bg-surface-2 transition-colors {idx === models.length - 1 ? 'opacity-20 cursor-not-allowed' : 'text-text-muted hover:text-brand-500 hover:bg-surface-3 cursor-pointer'}"
                     title="Move down"
+                    aria-label="Move {model} down"
                   >
-                    <ArrowDown class="w-3 h-3" />
+                    <ArrowDown class="w-3.5 h-3.5" />
                   </button>
                 </div>
 

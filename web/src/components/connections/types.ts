@@ -95,6 +95,10 @@ const ICON_ALIASES: Record<string, string> = {
   // no separate artwork: it wears the Qoder mark so the tile does not 404.
   'qoder-team': 'qoder-cn',
   'qdteam': 'qoder-cn',
+  // Requesty & its short alias "rq": ensure immediate resolution to the
+  // bundled official Requesty icon even before /api/providers/catalog loads.
+  'requesty': 'requesty',
+  'rq': 'requesty',
 }
 
 const PROVIDER_NODE_ICON_MAP = new Map<string, string>()
