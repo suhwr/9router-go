@@ -142,8 +142,10 @@ func TranslateOpenAIToClaudeStreamSession(sessionKey string, openaiChunk []byte)
 		if cached := chunk.Usage.GetCachedTokens(); cached > 0 {
 			state.Usage.CachedTokens = cached
 		}
-		if chunk.Usage.CacheCreationInputTokens > 0 {
-			state.Usage.CacheCreationInputTokens = chunk.Usage.CacheCreationInputTokens
+		if cacheCreate := chunk.Usage.CacheCreationInputTokens; cacheCreate > 0 {
+			state.Usage.CacheCreationInputTokens = cacheCreate
+		} else if n := cacheCreationTokens(chunk.Usage); n != nil && *n > 0 {
+			state.Usage.CacheCreationInputTokens = *n
 		}
 		if chunk.Usage.CompletionTokensDetails != nil {
 			state.Usage.CompletionTokensDetails = chunk.Usage.CompletionTokensDetails

@@ -113,6 +113,9 @@ type InputTokensDetails struct {
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
 	// CacheWriteTokens is the nested `cache_write_tokens` alias.
 	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
+	// CachingTokens is Requesty's nested `caching_tokens` spelling of the cache
+	// write count. It sits alongside cached_tokens in prompt_tokens_details.
+	CachingTokens int `json:"caching_tokens,omitempty"`
 	// CacheCreationInPrompt records whether the write is already inside the
 	// prompt total. Nil means the provider stated no inclusion contract.
 	CacheCreationInPrompt *bool `json:"cache_creation_in_prompt,omitempty"`
@@ -132,6 +135,8 @@ type PromptTokensDetails struct {
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
 	// CacheWriteTokens is the nested `cache_write_tokens` alias.
 	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
+	// CachingTokens is Requesty's `caching_tokens` alias.
+	CachingTokens int `json:"caching_tokens,omitempty"`
 	// CacheCreationInPrompt records whether the write is already inside the
 	// prompt total. Nil means the provider stated no inclusion contract.
 	CacheCreationInPrompt *bool `json:"cache_creation_in_prompt,omitempty"`

@@ -47,6 +47,10 @@ func cacheWriteSource(usage *OpenAIUsage) cacheWriteSources {
 			src.aliasWrite = new(d.CacheWriteTokens)
 			src.nestedAlias = true
 		}
+		if src.aliasWrite == nil && d.CachingTokens != 0 {
+			src.aliasWrite = new(d.CachingTokens)
+			src.nestedAlias = true
+		}
 		if d.CacheCreationInPrompt != nil {
 			src.inPrompt = d.CacheCreationInPrompt
 		}
@@ -63,6 +67,10 @@ func cacheWriteSource(usage *OpenAIUsage) cacheWriteSources {
 		}
 		if src.aliasWrite == nil && d.CacheWriteTokens != 0 {
 			src.aliasWrite = new(d.CacheWriteTokens)
+			src.nestedAlias = true
+		}
+		if src.aliasWrite == nil && d.CachingTokens != 0 {
+			src.aliasWrite = new(d.CachingTokens)
 			src.nestedAlias = true
 		}
 	}
@@ -159,6 +167,7 @@ type cacheWriteSourceJSON struct {
 		CacheCreationTokens      *int  `json:"cache_creation_tokens"`
 		CacheCreationInputTokens *int  `json:"cache_creation_input_tokens"`
 		CacheWriteTokens         *int  `json:"cache_write_tokens"`
+		CachingTokens            *int  `json:"caching_tokens"`
 		CacheCreationInPrompt    *bool `json:"cache_creation_in_prompt"`
 	} `json:"prompt_tokens_details"`
 	InputTokensDetails *struct {
@@ -166,6 +175,7 @@ type cacheWriteSourceJSON struct {
 		CacheCreationTokens      *int  `json:"cache_creation_tokens"`
 		CacheCreationInputTokens *int  `json:"cache_creation_input_tokens"`
 		CacheWriteTokens         *int  `json:"cache_write_tokens"`
+		CachingTokens            *int  `json:"caching_tokens"`
 		CacheCreationInPrompt    *bool `json:"cache_creation_in_prompt"`
 	} `json:"input_tokens_details"`
 }
@@ -190,7 +200,7 @@ func cacheCreationTokensFromUsage(raw jsontext.Value) (int, bool) {
 		usage.CacheWriteTokens = *u.CacheWriteTokens
 	}
 	if d := u.PromptTokensDetails; d != nil {
-		reported = reported || d.CacheCreationTokens != nil || d.CacheCreationInputTokens != nil || d.CacheWriteTokens != nil
+		reported = reported || d.CacheCreationTokens != nil || d.CacheCreationInputTokens != nil || d.CacheWriteTokens != nil || d.CachingTokens != nil
 		usage.PromptTokensDetails = &PromptTokensDetails{
 			CachedTokens:          d.CachedTokens,
 			CacheCreationInPrompt: d.CacheCreationInPrompt,
@@ -204,9 +214,12 @@ func cacheCreationTokensFromUsage(raw jsontext.Value) (int, bool) {
 		if d.CacheWriteTokens != nil {
 			usage.PromptTokensDetails.CacheWriteTokens = *d.CacheWriteTokens
 		}
+		if d.CachingTokens != nil {
+			usage.PromptTokensDetails.CachingTokens = *d.CachingTokens
+		}
 	}
 	if d := u.InputTokensDetails; d != nil {
-		reported = reported || d.CacheCreationTokens != nil || d.CacheCreationInputTokens != nil || d.CacheWriteTokens != nil
+		reported = reported || d.CacheCreationTokens != nil || d.CacheCreationInputTokens != nil || d.CacheWriteTokens != nil || d.CachingTokens != nil
 		usage.InputTokensDetails = &InputTokensDetails{
 			CachedTokens:          d.CachedTokens,
 			CacheCreationInPrompt: d.CacheCreationInPrompt,
@@ -219,6 +232,9 @@ func cacheCreationTokensFromUsage(raw jsontext.Value) (int, bool) {
 		}
 		if d.CacheWriteTokens != nil {
 			usage.InputTokensDetails.CacheWriteTokens = *d.CacheWriteTokens
+		}
+		if d.CachingTokens != nil {
+			usage.InputTokensDetails.CachingTokens = *d.CachingTokens
 		}
 	}
 	if n := cacheCreationTokens(usage); n != nil {

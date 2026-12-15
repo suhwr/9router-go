@@ -54,6 +54,18 @@ func TestCacheCreationTokensFromUsage(t *testing.T) {
 			wantSet: true,
 		},
 		{
+			name:    "requesty nested caching_tokens",
+			raw:     `{"prompt_tokens":3989,"prompt_tokens_details":{"cached_tokens":0,"caching_tokens":3986}}`,
+			want:    3986,
+			wantSet: true,
+		},
+		{
+			name:    "input details caching_tokens alias",
+			raw:     `{"input_tokens_details":{"caching_tokens":1234}}`,
+			want:    1234,
+			wantSet: true,
+		},
+		{
 			name:    "top level alias cache_write_tokens",
 			raw:     `{"cache_write_tokens":1911}`,
 			want:    1911,

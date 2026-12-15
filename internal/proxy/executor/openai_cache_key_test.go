@@ -55,4 +55,24 @@ func TestWithOpenAIPromptCacheKey(t *testing.T) {
 			t.Fatalf("body changed without an identity: %s", got)
 		}
 	})
+
+	t.Run("GPT-5.6+ keeps automatic cache routing without key partitioning", func(t *testing.T) {
+		ctx := handlerutil.WithSessionID(context.Background(), "sess-shared-prefix")
+		for _, model := range []string{"gpt-5.6-sol", "gpt-6", "gpt-6-luna", "openai/gpt-6-luna:flex", "gpt-5.10"} {
+			b := []byte(`{"model":"` + model + `","messages":[{"role":"user","content":"hi"}]}`)
+			if got := withOpenAIPromptCacheKey(ctx, b); string(got) != string(b) {
+				t.Errorf("%s: body changed, want automatic routing left untouched: %s", model, got)
+			}
+		}
+	})
+
+	t.Run("pre-5.6 GPT models still receive derived key", func(t *testing.T) {
+		ctx := handlerutil.WithSessionID(context.Background(), "sess-old")
+		for _, model := range []string{"gpt-5", "gpt-5.5-mini", "gpt-4o", "gpt-4.1"} {
+			b := []byte(`{"model":"` + model + `","messages":[{"role":"user","content":"hi"}]}`)
+			if got := keyOf(t, withOpenAIPromptCacheKey(ctx, b)); got == "" {
+				t.Errorf("%s: expected derived prompt_cache_key", model)
+			}
+		}
+	})
 }
