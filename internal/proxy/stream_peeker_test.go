@@ -210,3 +210,54 @@ func TestStreamContentPeeker_ReasoningContentCommits(t *testing.T) {
 		})
 	}
 }
+
+func TestStreamContentPeeker_SpacedJSONContentAndToolCallsCommit(t *testing.T) {
+	t.Run("spaced JSON text deltas preserve every leading chunk", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		peeker := NewStreamContentPeeker(rec)
+		peeker.Header().Set("Content-Type", "text/event-stream")
+
+		// Role preamble with empty content should not commit yet
+		_, _ = peeker.Write([]byte(`data: {"id": "chatcmpl-1", "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": null}]}` + "\n\n"))
+		if rec.Body.Len() != 0 {
+			t.Fatalf("expected empty preamble not to commit, got %q", rec.Body.String())
+		}
+
+		// First real content chunk with spaced JSON (`"content": "Tombol pinta"`) MUST commit immediately
+		firstChunk := `data: {"id": "chatcmpl-1", "choices": [{"index": 0, "delta": {"content": "Tombol pinta"}, "finish_reason": null}]}` + "\n\n"
+		_, _ = peeker.Write([]byte(firstChunk))
+		if rec.Body.String() != firstChunk {
+			t.Fatalf("expected first spaced-JSON content chunk to commit intact, got %q", rec.Body.String())
+		}
+
+		if err := peeker.Finish(); err != nil {
+			t.Fatalf("unexpected Finish error: %v", err)
+		}
+	})
+
+	t.Run("spaced JSON tool_calls chunk commits without dropping function name", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		peeker := NewStreamContentPeeker(rec)
+		peeker.Header().Set("Content-Type", "text/event-stream")
+
+		toolChunk := `data: {"id": "chatcmpl-2", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "toolu_1", "type": "function", "function": {"name": "lookup_shiroine_knowledge", "arguments": ""}}]}, "finish_reason": null}]}` + "\n\n"
+		_, _ = peeker.Write([]byte(toolChunk))
+		if rec.Body.String() != toolChunk {
+			t.Fatalf("expected spaced-JSON tool_calls chunk to commit intact, got %q", rec.Body.String())
+		}
+		if err := peeker.Finish(); err != nil {
+			t.Fatalf("unexpected Finish error: %v", err)
+		}
+	})
+
+	t.Run("spaced JSON empty content and empty tool_calls still report zero content", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		peeker := NewStreamContentPeeker(rec)
+		_, _ = peeker.Write([]byte(`data: {"choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": null}]}` + "\n\n"))
+		_, _ = peeker.Write([]byte(`data: {"choices": [{"index": 0, "delta": {"tool_calls": []}, "finish_reason": "stop"}]}` + "\n\n"))
+		_, _ = peeker.Write([]byte("data: [DONE]\n\n"))
+		if err := peeker.Finish(); !errors.Is(err, ErrStreamingZeroContent) {
+			t.Fatalf("expected ErrStreamingZeroContent, got %v", err)
+		}
+	})
+}

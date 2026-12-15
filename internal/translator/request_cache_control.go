@@ -8,17 +8,32 @@ import (
 	"9router/proxy/internal/providers"
 )
 
+// IsClaudeWireModel reports whether wireModel names an Anthropic Claude model
+// (either bare like "claude-haiku-5-5" or provider-prefixed like "anthropic/claude-3.5-sonnet").
+func IsClaudeWireModel(wireModel string) bool {
+	m := strings.ToLower(strings.TrimSpace(wireModel))
+	if idx := strings.LastIndex(m, "/"); idx >= 0 {
+		m = m[idx+1:]
+	}
+	return strings.HasPrefix(m, "claude-")
+}
+
 // PreservesClaudeCacheControl reports whether a Claude→OpenAI conversion must
 // carry the Claude cache_control breakpoints through to the request body. This
 // covers OpenRouter models served by Anthropic (provider "openrouter" with a
-// wire model under the "anthropic/" prefix) and the DashScope providers that
-// declare PreserveCacheControl (alicode, alicode-intl, alitp-intl, qwencloud,
-// alims-intl). Stripping the markers on those lanes costs the prompt cache.
+// wire model under the "anthropic/" prefix), custom openai-compatible-* nodes
+// fronting Claude models (e.g. LiteLLM/OneAPI gateways), and the DashScope
+// providers that declare PreserveCacheControl (alicode, alicode-intl,
+// alitp-intl, qwencloud, alims-intl). Stripping the markers on those lanes
+// costs the prompt cache.
 func PreservesClaudeCacheControl(provider, wireModel string) bool {
 	if providers.PreservesCacheControl(provider) {
 		return true
 	}
-	return provider == "openrouter" && strings.HasPrefix(strings.ToLower(wireModel), "anthropic/")
+	if provider == "openrouter" && strings.HasPrefix(strings.ToLower(wireModel), "anthropic/") {
+		return true
+	}
+	return strings.HasPrefix(provider, "openai-compatible-") && IsClaudeWireModel(wireModel)
 }
 
 // PreservesOpenRouterAnthropicCacheControl reports whether a Claude→OpenAI
@@ -290,4 +305,171 @@ func AnchorClaudeCacheWithTTL(body []byte, ttl string) []byte {
 		return body
 	}
 	return out
+}
+
+// ShouldInjectOpenAIClaudeCache reports whether an OpenAI-format Chat Completions
+// request targeting provider/wireModel should receive Anthropic cache_control
+// breakpoints (e.g. Claude models served via OpenRouter or custom
+// openai-compatible-* gateways such as LiteLLM/OneAPI/KovAPI).
+func ShouldInjectOpenAIClaudeCache(provider, wireModel string) bool {
+	if !IsClaudeWireModel(wireModel) {
+		return false
+	}
+	return provider == "openrouter" || strings.HasPrefix(provider, "openai-compatible-")
+}
+
+// AnchorOpenAIClaudeCacheWithTTL injects Anthropic ephemeral cache_control
+// breakpoints into an OpenAI Chat Completions JSON body (system prompt head,
+// last tool definition, and previous conversation turn) so Claude models behind
+// OpenAI-compatible gateways actually create and read prompt caches.
+//
+// Safe & idempotent: respects existing client markers, stays within Anthropic's
+// 4-breakpoint limit, never mutates role="tool" string content into an array,
+// and re-marshals deterministically.
+func AnchorOpenAIClaudeCacheWithTTL(body []byte, ttl string) []byte {
+	var req map[string]any
+	if err := json.Unmarshal(body, &req); err != nil || req == nil {
+		return body
+	}
+
+	// Count existing cache_control markers across tools and messages.
+	existing := countOpenAICacheControl(req)
+	if existing >= cacheControlMarkerBudget {
+		return body
+	}
+
+	anchor := claudeCacheAnchor(ttl)
+	changed := false
+
+	// 1. Anchor last system/developer message (static prompt prefix).
+	if msgs, ok := req["messages"].([]any); ok && len(msgs) > 0 {
+		lastSysIdx := -1
+		for i, mRaw := range msgs {
+			if m, ok := mRaw.(map[string]any); ok {
+				role, _ := m["role"].(string)
+				if role == "system" || role == "developer" {
+					lastSysIdx = i
+				}
+			}
+		}
+		if lastSysIdx >= 0 && existing < cacheControlMarkerBudget {
+			if m, ok := msgs[lastSysIdx].(map[string]any); ok {
+				if markOpenAIMessageCacheControl(m, anchor) {
+					existing++
+					changed = true
+				}
+			}
+		}
+
+		// 2. Anchor last tool definition (tools sit right after system in Claude's prefix).
+		if tools, ok := req["tools"].([]any); ok && len(tools) > 0 && existing < cacheControlMarkerBudget {
+			hasToolMarker := false
+			for _, tRaw := range tools {
+				if tm, ok := tRaw.(map[string]any); ok && tm["cache_control"] != nil {
+					hasToolMarker = true
+					break
+				}
+			}
+			if !hasToolMarker {
+				if lastTool, ok := tools[len(tools)-1].(map[string]any); ok {
+					lastTool["cache_control"] = anchor
+					existing++
+					changed = true
+				}
+			}
+		}
+
+		// 3. Anchor the latest prior user/assistant turn (before the final message)
+		// so multi-turn conversation history is cached too, without touching role="tool".
+		if existing < cacheControlMarkerBudget && len(msgs) >= 3 {
+			for i := len(msgs) - 2; i > lastSysIdx; i-- {
+				m, ok := msgs[i].(map[string]any)
+				if !ok {
+					continue
+				}
+				role, _ := m["role"].(string)
+				if role != "user" && role != "assistant" {
+					continue
+				}
+				if role == "assistant" && m["tool_calls"] != nil {
+					continue
+				}
+				if markOpenAIMessageCacheControl(m, map[string]any{"type": "ephemeral"}) {
+					existing++
+					changed = true
+				}
+				break
+			}
+		}
+	}
+
+	if !changed {
+		return body
+	}
+	out, err := json.Marshal(req, json.Deterministic(true))
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+func countOpenAICacheControl(req map[string]any) int {
+	n := 0
+	if tools, ok := req["tools"].([]any); ok {
+		for _, t := range tools {
+			if tm, ok := t.(map[string]any); ok && tm["cache_control"] != nil {
+				n++
+			}
+		}
+	}
+	if msgs, ok := req["messages"].([]any); ok {
+		for _, mRaw := range msgs {
+			m, ok := mRaw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if content, ok := m["content"].([]any); ok {
+				for _, bRaw := range content {
+					if bm, ok := bRaw.(map[string]any); ok && bm["cache_control"] != nil {
+						n++
+					}
+				}
+			}
+		}
+	}
+	return n
+}
+
+func markOpenAIMessageCacheControl(m map[string]any, anchor map[string]any) bool {
+	switch c := m["content"].(type) {
+	case string:
+		if strings.TrimSpace(c) == "" {
+			return false
+		}
+		m["content"] = []any{
+			map[string]any{
+				"type":          "text",
+				"text":          c,
+				"cache_control": anchor,
+			},
+		}
+		return true
+	case []any:
+		for _, bRaw := range c {
+			if bm, ok := bRaw.(map[string]any); ok && bm["cache_control"] != nil {
+				return false
+			}
+		}
+		for i := len(c) - 1; i >= 0; i-- {
+			if bm, ok := c[i].(map[string]any); ok {
+				if t, _ := bm["type"].(string); t == "text" {
+					if txt, _ := bm["text"].(string); strings.TrimSpace(txt) != "" {
+						bm["cache_control"] = anchor
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }

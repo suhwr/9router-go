@@ -155,6 +155,15 @@ func fastBannerText(chunk []byte) ([]byte, bool) {
 			continue
 		}
 		rest := chunk[j+len(key):]
+		// Skip optional JSON whitespace after ':' (e.g. `"content": "hello"`).
+		i := 0
+		for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t') {
+			i++
+		}
+		if i >= len(rest) || rest[i] != '"' {
+			continue
+		}
+		rest = rest[i+1:]
 		end := bytes.IndexByte(rest, '"')
 		if end < 0 {
 			return nil, false
@@ -172,12 +181,12 @@ func fastBannerText(chunk []byte) ([]byte, bool) {
 // banner shapes use: OpenAI content/reasoning, Anthropic text, the Responses
 // bare delta, and bare text.
 var bannerTextKeys = [][]byte{
-	[]byte(`"content":"`),
-	[]byte(`"text":"`),
-	[]byte(`"delta":"`),
-	[]byte(`"reasoning":"`),
-	[]byte(`"reasoning_content":"`),
-	[]byte(`"thinking":"`),
+	[]byte(`"content":`),
+	[]byte(`"text":`),
+	[]byte(`"delta":`),
+	[]byte(`"reasoning":`),
+	[]byte(`"reasoning_content":`),
+	[]byte(`"thinking":`),
 }
 
 // chunkNeedsBannerCheck reports whether a complete SSE frame might carry a

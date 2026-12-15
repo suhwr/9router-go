@@ -61,41 +61,128 @@ func HasSSEContent(chunk []byte) bool {
 	}
 }
 
-func hasSSEContentLine(s string) bool {
-	// OpenAI chat completions
-	if strings.Contains(s, `"content":"`) {
-		// Ensure it's not empty content: ""
-		if !strings.Contains(s, `"content":""`) && !strings.Contains(s, `"content":null`) {
-			return true
+// hasNonEmptyJSONStringField reports whether s contains `"key": "..."` with
+// optional JSON whitespace around `:` and a non-empty string value (not `""` or `null`).
+func hasNonEmptyJSONStringField(s, quotedKey string) bool {
+	offset := 0
+	for {
+		idx := strings.Index(s[offset:], quotedKey)
+		if idx < 0 {
+			return false
 		}
+		pos := offset + idx + len(quotedKey)
+		for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t') {
+			pos++
+		}
+		if pos >= len(s) || s[pos] != ':' {
+			offset += idx + len(quotedKey)
+			continue
+		}
+		pos++
+		for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t') {
+			pos++
+		}
+		if pos < len(s) && s[pos] == '"' {
+			if pos+1 < len(s) && s[pos+1] != '"' {
+				return true
+			}
+		}
+		offset = pos
 	}
-	if strings.Contains(s, `"reasoning_content":"`) && !strings.Contains(s, `"reasoning_content":""`) && !strings.Contains(s, `"reasoning_content":null`) {
+}
+
+// hasNonEmptyJSONArrayField reports whether s contains `"key": [...]` with
+// optional JSON whitespace around `:` and at least one element (not `[]`).
+func hasNonEmptyJSONArrayField(s, quotedKey string) bool {
+	offset := 0
+	for {
+		idx := strings.Index(s[offset:], quotedKey)
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx + len(quotedKey)
+		for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t') {
+			pos++
+		}
+		if pos >= len(s) || s[pos] != ':' {
+			offset += idx + len(quotedKey)
+			continue
+		}
+		pos++
+		for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t') {
+			pos++
+		}
+		if pos < len(s) && s[pos] == '[' {
+			pos++
+			for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t') {
+				pos++
+			}
+			if pos < len(s) && s[pos] != ']' {
+				return true
+			}
+		}
+		offset = pos
+	}
+}
+
+// hasJSONStringValue reports whether s contains `"key": "wantVal"` with
+// optional JSON whitespace around `:`.
+func hasJSONStringValue(s, quotedKey, wantVal string) bool {
+	offset := 0
+	for {
+		idx := strings.Index(s[offset:], quotedKey)
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx + len(quotedKey)
+		for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t') {
+			pos++
+		}
+		if pos >= len(s) || s[pos] != ':' {
+			offset += idx + len(quotedKey)
+			continue
+		}
+		pos++
+		for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t') {
+			pos++
+		}
+		if pos < len(s) && s[pos] == '"' {
+			start := pos + 1
+			end := start + len(wantVal)
+			if end < len(s) && s[start:end] == wantVal && s[end] == '"' {
+				return true
+			}
+		}
+		offset = pos
+	}
+}
+
+func hasSSEContentLine(s string) bool {
+	// OpenAI chat completions (supports both compact `":"` and spaced `": "` JSON)
+	if hasNonEmptyJSONStringField(s, `"content"`) {
 		return true
 	}
-	if strings.Contains(s, `"reasoning":"`) && !strings.Contains(s, `"reasoning":""`) && !strings.Contains(s, `"reasoning":null`) {
+	if hasNonEmptyJSONStringField(s, `"reasoning_content"`) {
 		return true
 	}
-	if strings.Contains(s, `"tool_calls":[`) && !strings.Contains(s, `"tool_calls":[]`) {
+	if hasNonEmptyJSONStringField(s, `"reasoning"`) {
+		return true
+	}
+	if hasNonEmptyJSONArrayField(s, `"tool_calls"`) {
 		return true
 	}
 	// Anthropic Messages
-	if strings.Contains(s, `"type":"content_block_delta"`) && strings.Contains(s, `"text":"`) {
-		if !strings.Contains(s, `"text":""`) {
+	if hasJSONStringValue(s, `"type"`, "content_block_delta") {
+		if hasNonEmptyJSONStringField(s, `"text"`) ||
+			hasNonEmptyJSONStringField(s, `"thinking"`) ||
+			strings.Contains(s, `"signature_delta"`) {
 			return true
 		}
 	}
-	if strings.Contains(s, `"type":"content_block_delta"`) && strings.Contains(s, `"thinking":"`) {
-		if !strings.Contains(s, `"thinking":""`) && !strings.Contains(s, `"thinking":null`) {
-			return true
-		}
-	}
-	if strings.Contains(s, `"type":"content_block_delta"`) && strings.Contains(s, `"signature_delta"`) {
-		return true
-	}
-	if strings.Contains(s, `"type":"content_block_start"`) {
-		if strings.Contains(s, `"type":"tool_use"`) ||
-			strings.Contains(s, `"type":"thinking"`) ||
-			strings.Contains(s, `"type":"redacted_thinking"`) {
+	if hasJSONStringValue(s, `"type"`, "content_block_start") {
+		if hasJSONStringValue(s, `"type"`, "tool_use") ||
+			hasJSONStringValue(s, `"type"`, "thinking") ||
+			hasJSONStringValue(s, `"type"`, "redacted_thinking") {
 			return true
 		}
 	}
@@ -109,7 +196,7 @@ func hasSSEContentLine(s string) bool {
 	if strings.Contains(s, `"response.reasoning_text.delta"`) ||
 		strings.Contains(s, `"response.reasoning_summary_text.delta"`) ||
 		strings.Contains(s, `"response.reasoning_summary_text.done"`) {
-		if !strings.Contains(s, `"delta":""`) && !strings.Contains(s, `"text":""`) {
+		if hasNonEmptyJSONStringField(s, `"delta"`) || hasNonEmptyJSONStringField(s, `"text"`) {
 			return true
 		}
 	}

@@ -190,3 +190,70 @@ func TestAnchorClaudeCache_SingleObjectContent(t *testing.T) {
 	}
 	// Client cache_control on single object was stripped before re-anchoring
 }
+
+func TestAnchorOpenAIClaudeCacheWithTTL(t *testing.T) {
+	if !ShouldInjectOpenAIClaudeCache("openai-compatible-responses-f63021ae", "claude-haiku-5-5") {
+		t.Fatal("expected openai-compatible + claude model to inject cache_control")
+	}
+	if ShouldInjectOpenAIClaudeCache("openai-compatible-chat-123", "deepseek-v4") {
+		t.Fatal("expected non-claude model on openai-compatible not to inject cache_control")
+	}
+	if !PreservesClaudeCacheControl("openai-compatible-responses-f63021ae", "claude-haiku-5-5") {
+		t.Fatal("expected PreservesClaudeCacheControl=true for openai-compatible claude model")
+	}
+
+	body := []byte(`{
+		"model": "claude-haiku-5-5",
+		"tools": [
+			{"type": "function", "function": {"name": "a"}},
+			{"type": "function", "function": {"name": "b"}}
+		],
+		"messages": [
+			{"role": "system", "content": "Static system prompt."},
+			{"role": "user", "content": "Turn 1"},
+			{"role": "assistant", "content": "Reply 1"},
+			{"role": "user", "content": "Turn 2"}
+		]
+	}`)
+
+	out := AnchorOpenAIClaudeCacheWithTTL(body, ClaudeCacheTTL5m)
+	var req map[string]any
+	if err := json.Unmarshal(out, &req); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	msgs := req["messages"].([]any)
+	sysContent, ok := msgs[0].(map[string]any)["content"].([]any)
+	if !ok || len(sysContent) != 1 {
+		t.Fatalf("expected system content converted to 1 text block, got %T", msgs[0].(map[string]any)["content"])
+	}
+	if cc, ok := sysContent[0].(map[string]any)["cache_control"].(map[string]any); !ok || cc["type"] != "ephemeral" {
+		t.Fatalf("expected system cache_control ephemeral, got %v", sysContent[0])
+	}
+
+	tools := req["tools"].([]any)
+	if _, has := tools[0].(map[string]any)["cache_control"]; has {
+		t.Error("first tool should not carry cache_control")
+	}
+	if cc, ok := tools[1].(map[string]any)["cache_control"].(map[string]any); !ok || cc["type"] != "ephemeral" {
+		t.Fatalf("expected last tool cache_control ephemeral, got %v", tools[1])
+	}
+
+	// Prior assistant message (msgs[2]) should be anchored; latest user message (msgs[3]) stays plain
+	prevContent, ok := msgs[2].(map[string]any)["content"].([]any)
+	if !ok || len(prevContent) != 1 {
+		t.Fatalf("expected prior assistant turn converted to cached text block, got %T", msgs[2].(map[string]any)["content"])
+	}
+	if cc, ok := prevContent[0].(map[string]any)["cache_control"].(map[string]any); !ok || cc["type"] != "ephemeral" {
+		t.Fatalf("expected prior turn cache_control ephemeral, got %v", prevContent[0])
+	}
+	if _, isStr := msgs[3].(map[string]any)["content"].(string); !isStr {
+		t.Fatalf("latest user turn should remain plain string, got %T", msgs[3].(map[string]any)["content"])
+	}
+
+	// Idempotent on second pass
+	out2 := AnchorOpenAIClaudeCacheWithTTL(out, ClaudeCacheTTL5m)
+	if string(out2) != string(out) {
+		t.Fatalf("expected idempotent output:\n1: %s\n2: %s", out, out2)
+	}
+}
