@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"9router/proxy/internal/constants"
 	"9router/proxy/internal/proxy"
@@ -126,6 +127,16 @@ func ForwardOpenAI(w http.ResponseWriter, req *Request) error {
 		req.Body = clampVolcengineArkOutputTokens(req.Provider, req.Body)
 	}
 	body := req.Body
+	// Capture declared tool names before any fallback strips `tools[]` so the
+	// response-side Universal Tool-Call Auto-Lifter knows the exact allowlist.
+	allowedTools := extractAllowedToolNames(body)
+	if len(allowedTools) > 0 && !req.UpstreamClaude && !proxy.IsAnthropicEndpoint(req.Config) {
+		if defaultPromptToolFallback.has(req.Provider, req.ModelName, time.Now()) {
+			if rewritten, ok := rewriteRequestWithPromptTools(body); ok {
+				body = rewritten
+			}
+		}
+	}
 	if isMistralVibeRequest(req) {
 		// ForwardMistral normally does this before calling us; the guard keeps
 		// direct callers (tests and internal relays) on the same wire contract.
@@ -213,9 +224,16 @@ func ForwardOpenAI(w http.ResponseWriter, req *Request) error {
 				if isMistralVibeRequest(req) {
 					full := append(head, rest...)
 					full = normalizeMistralVibeCompletion(full)
+					if len(allowedTools) > 0 {
+						full = LiftOpenAIResponseToolCalls(full, allowedTools)
+					}
 					return jsonResponse(req.Ctx, w, bytes.NewReader(full), req.TranslateResp, req.ResponseBuf)
 				}
-				return jsonResponse(req.Ctx, w, bytes.NewReader(append(head, rest...)), req.TranslateResp, req.ResponseBuf)
+				full := append(head, rest...)
+				if len(allowedTools) > 0 && !req.UpstreamClaude {
+					full = LiftOpenAIResponseToolCalls(full, allowedTools)
+				}
+				return jsonResponse(req.Ctx, w, bytes.NewReader(full), req.TranslateResp, req.ResponseBuf)
 			}
 		}
 		stallReader := proxy.NewStallReaderWithContext(req.Ctx, streamBody, req.Config.ResolveStallTimeout(proxy.ResolveDefaultStallTimeout()), "openai")
@@ -225,20 +243,31 @@ func ForwardOpenAI(w http.ResponseWriter, req *Request) error {
 			// translate the response instead of passing Claude SSE through.
 			return handleClaudeMessagesStream(w, req, stallReader)
 		}
+		if len(allowedTools) > 0 {
+			return execSSEStream(w, stallReader, req, newTextToolCallStreamPatcher(allowedTools).Process)
+		}
 		return execSSEStream(w, stallReader, req)
 	}
 	if req.UpstreamClaude {
 		return handleClaudeMessagesNonStream(w, req, resp.Body)
 	}
-	if req.ToolNameMap != nil {
-		// Claude OAuth tool cloaking: restore original tool names before
-		// the response reaches the client.
+	if req.ToolNameMap != nil || len(allowedTools) > 0 {
+		// Buffer JSON body when we need to restore cloaked tool names or lift
+		// raw text-mode tool calls into standard OpenAI `tool_calls[]`.
 		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, constants.MaxUpstreamBodyBytes))
 		if rerr != nil {
 			return fmt.Errorf("read upstream body: %w", rerr)
 		}
-		decloaked := DecloakClaudeResponseBody(raw, req.ToolNameMap)
-		return jsonResponse(req.Ctx, w, bytes.NewReader(decloaked), req.TranslateResp, req.ResponseBuf)
+		if req.ToolNameMap != nil {
+			raw = DecloakClaudeResponseBody(raw, req.ToolNameMap)
+		}
+		if isMistralVibeRequest(req) {
+			raw = normalizeMistralVibeCompletion(raw)
+		}
+		if len(allowedTools) > 0 {
+			raw = LiftOpenAIResponseToolCalls(raw, allowedTools)
+		}
+		return jsonResponse(req.Ctx, w, bytes.NewReader(raw), req.TranslateResp, req.ResponseBuf)
 	}
 	if isMistralVibeRequest(req) {
 		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, constants.MaxUpstreamBodyBytes))
@@ -277,5 +306,12 @@ func repairOpenAIUpstreamError(req *Request, body []byte, err *proxy.UpstreamErr
 	if req.UpstreamClaude || proxy.IsAnthropicEndpoint(req.Config) {
 		return nil, false
 	}
-	return DowngradeRejectedToolChoice(body, err.StatusCode, err.Body)
+	if rewritten, ok := DowngradeRejectedToolChoice(body, err.StatusCode, err.Body); ok {
+		return rewritten, true
+	}
+	if rewritten, ok := InjectPromptToolsOnUnsupportedError(body, err.StatusCode, err.Body); ok {
+		defaultPromptToolFallback.mark(req.Provider, req.ModelName, time.Now())
+		return rewritten, true
+	}
+	return nil, false
 }
