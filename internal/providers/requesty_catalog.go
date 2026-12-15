@@ -37,28 +37,28 @@ type RequestyPriceTier struct {
 // RequestyModelEntry is one upstream hosting variant from
 // https://router.requesty.ai/v1/models (e.g. "deepinfra/deepseek-v4.1-flash-1017").
 type RequestyModelEntry struct {
-	ID                    string              `json:"id"`
-	Provider              string              `json:"-"` // derived prefix before "/"
-	CanonicalName         string              `json:"model_canonical_name"`
-	ModelLab              string              `json:"model_lab"`
-	API                   string              `json:"api"`
-	HasRegionSuffix       bool                `json:"-"`
-	InputPrice            float64             `json:"input_price"`
-	OutputPrice           float64             `json:"output_price"`
-	CachedPrice           *float64            `json:"cached_price,omitempty"`
-	CachingPrice          *float64            `json:"caching_price,omitempty"`
-	Pricing               []RequestyPriceTier `json:"pricing,omitempty"`
-	ContextWindow         int                 `json:"context_window"`
-	MaxOutputTokens       int                 `json:"max_output_tokens"`
-	SupportsCaching       bool                `json:"supports_caching"`
-	SupportsToolCalling   bool                `json:"supports_tool_calling"`
-	SupportsVision        bool                `json:"supports_vision"`
-	SupportsReasoning     bool                `json:"supports_reasoning"`
-	SupportsJSONObject    bool                `json:"supports_output_json_object"`
-	SupportsJSONSchema    bool                `json:"supports_output_json_schema"`
-	Retires               string              `json:"retires,omitempty"`
-	Quantization          string              `json:"quantization,omitempty"`
-	Geolocation           string              `json:"geolocation,omitempty"`
+	ID                  string              `json:"id"`
+	Provider            string              `json:"-"` // derived prefix before "/"
+	CanonicalName       string              `json:"model_canonical_name"`
+	ModelLab            string              `json:"model_lab"`
+	API                 string              `json:"api"`
+	HasRegionSuffix     bool                `json:"-"`
+	InputPrice          float64             `json:"input_price"`
+	OutputPrice         float64             `json:"output_price"`
+	CachedPrice         *float64            `json:"cached_price,omitempty"`
+	CachingPrice        *float64            `json:"caching_price,omitempty"`
+	Pricing             []RequestyPriceTier `json:"pricing,omitempty"`
+	ContextWindow       int                 `json:"context_window"`
+	MaxOutputTokens     int                 `json:"max_output_tokens"`
+	SupportsCaching     bool                `json:"supports_caching"`
+	SupportsToolCalling bool                `json:"supports_tool_calling"`
+	SupportsVision      bool                `json:"supports_vision"`
+	SupportsReasoning   bool                `json:"supports_reasoning"`
+	SupportsJSONObject  bool                `json:"supports_output_json_object"`
+	SupportsJSONSchema  bool                `json:"supports_output_json_schema"`
+	Retires             string              `json:"retires,omitempty"`
+	Quantization        string              `json:"quantization,omitempty"`
+	Geolocation         string              `json:"geolocation,omitempty"`
 }
 
 // Normalize derives Provider, CanonicalName fallback, and HasRegionSuffix.
@@ -118,6 +118,7 @@ type RequestyRuntimeStats struct {
 	Samples             int
 	ConsecutiveFailures int
 	CooldownUntil       time.Time
+	LastSeen            time.Time
 	CacheObserved       bool
 	CacheHitRate        float64 // 0..1 EWMA of cached_tokens / prompt_tokens
 }
@@ -130,15 +131,15 @@ func (s RequestyRuntimeStats) IsSeverelyDegraded() bool {
 
 // RankedRequestyCandidate is one scored hosting variant for a canonical model.
 type RankedRequestyCandidate struct {
-	Entry               RequestyModelEntry
-	EffectiveCostPer1M  float64 // cache-aware simulated session cost (USD / 1M tokens)
-	InputPer1M          float64
-	OutputPer1M         float64
-	CachedPer1M         float64 // effective cached read cost (USD / 1M tokens)
-	Score               float64 // composite score (lower is better)
-	InCooldown          bool
-	WithinPriceBudget   bool
-	FirstParty          bool
+	Entry              RequestyModelEntry
+	EffectiveCostPer1M float64 // cache-aware simulated session cost (USD / 1M tokens)
+	InputPer1M         float64
+	OutputPer1M        float64
+	CachedPer1M        float64 // effective cached read cost (USD / 1M tokens)
+	Score              float64 // composite score (lower is better)
+	InCooldown         bool
+	WithinPriceBudget  bool
+	FirstParty         bool
 }
 
 // RequestyCatalog indexes Requesty's /v1/models by canonical model name
@@ -527,10 +528,10 @@ func GroupRequestyCanonicalModels(rawItems []any, now time.Time) []map[string]an
 		}
 
 		item := map[string]any{
-			"id":            win.Entry.CanonicalName,
-			"object":        "model",
-			"owned_by":      win.Entry.ModelLab,
-			"smart_route":   badge,
+			"id":          win.Entry.CanonicalName,
+			"object":      "model",
+			"owned_by":    win.Entry.ModelLab,
+			"smart_route": badge,
 			"smart_meta": map[string]any{
 				"winner":          win.Entry.ID,
 				"provider":        win.Entry.Provider,

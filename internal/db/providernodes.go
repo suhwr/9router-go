@@ -34,6 +34,10 @@ type ProviderNodeData struct {
 	MediaEnabled          *bool          `json:"mediaEnabled,omitempty"`
 	IsMediaActiveField    *bool          `json:"isMediaActive,omitempty"`
 	DisabledKinds         []string       `json:"disabledKinds,omitempty"`
+	// RateLimitMode/RateLimitMaxCooldownSec are the node-level default
+	// rate-limit policy copied onto every attached connection.
+	RateLimitMode           string `json:"rateLimitMode,omitempty"`
+	RateLimitMaxCooldownSec int    `json:"rateLimitMaxCooldownSec,omitempty"`
 }
 
 // IsMediaActive reports whether the provider node data permits media routing for the service kind.

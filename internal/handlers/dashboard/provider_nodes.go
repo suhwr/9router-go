@@ -50,6 +50,10 @@ type ProviderNodeResponse struct {
 	// (PR4). The list fills it for every node so the editor never has to make a
 	// second call to discover what a node is currently allowed.
 	Limits *ProviderNodeLimitsResponse `json:"limits,omitempty"`
+	// RateLimitMode/RateLimitMaxCooldownSec are the node-level rate-limit
+	// cooldown policy propagated to connected accounts.
+	RateLimitMode           string `json:"rateLimitMode,omitempty"`
+	RateLimitMaxCooldownSec int    `json:"rateLimitMaxCooldownSec,omitempty"`
 }
 
 func providerNodeResponseFrom(node *models.ProviderNode, nodeType, nodeName string, data *db.ProviderNodeData, suffix string, suffixGenerated bool, limits *ProviderNodeLimitsResponse) ProviderNodeResponse {
@@ -70,6 +74,8 @@ func providerNodeResponseFrom(node *models.ProviderNode, nodeType, nodeName stri
 		res.CustomJSON = data.CustomJSON
 		res.CustomIconURL = strings.TrimSpace(data.IconURL)
 		res.IconURL = resolvedNodeIconURL(node.ID, data)
+		res.RateLimitMode = data.RateLimitMode
+		res.RateLimitMaxCooldownSec = data.RateLimitMaxCooldownSec
 		if data.DetectedIconCheckedAt != "" && data.DetectedIconBaseURL == data.BaseURL {
 			res.IconCheckedAt = data.DetectedIconCheckedAt
 		} else if matchCatalogProviderIcon(data.BaseURL) != "" {

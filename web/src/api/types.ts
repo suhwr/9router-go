@@ -41,6 +41,10 @@ export interface ProviderConnection {
   disabledKinds?: string[]
   /** Operator flag: keep serving while the account-scoped rate-limit cooldown is active. */
   ignoreRateLimit?: boolean
+  /** Rate-limit cooldown scope: account, model, off, or empty for provider default. */
+  rateLimitMode?: 'account' | 'model' | 'off' | ''
+  /** Optional ceiling in seconds for rate-limit cooldowns (0 = default). */
+  rateLimitMaxCooldownSec?: number
   providerSpecificData?: {
     assignedModel?: string | null
     disabledKinds?: string[]

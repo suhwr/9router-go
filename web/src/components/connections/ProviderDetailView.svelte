@@ -3065,6 +3065,8 @@
     baseUrl: string
     urlSuffix: string
     customIconUrl: string
+    rateLimitMode: string
+    rateLimitMaxCooldownSec: number
     limits: ProviderNodeLimitsPatch
   }) {
     if (!selectedNode) return
@@ -3078,6 +3080,8 @@
         baseUrl: data.baseUrl,
         urlSuffix: data.urlSuffix || undefined,
         customIconUrl: data.customIconUrl,
+        rateLimitMode: data.rateLimitMode,
+        rateLimitMaxCooldownSec: data.rateLimitMaxCooldownSec,
       })
       // The id the server answered with, which differs from the one we sent when the
       // URL suffix changed. The policy is written against that id: the limits columns

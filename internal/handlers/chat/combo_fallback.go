@@ -439,31 +439,50 @@ func (h *ChatHandler) comboLockRetryableScoped(ctx context.Context, passExcludeI
 			}
 		}
 	}
-	currentLevel := h.Repo.GetConnectionBackoffLevel(ctx, connID)
-	cls := providers.ClassifyErrorForProvider(ue.StatusCode, extractErrorText(ue.Body), currentLevel, provider, ue.Body)
+	errorText := extractErrorText(ue.Body)
+	policy := h.connectionRateLimitPolicyByID(ctx, provider, connID)
+	modelScopedByError := isModelScopedError(ue.StatusCode, errorText, model, ue.Body)
+	accountAuthHint := isAccountWideUpstreamError(ue.StatusCode, errorText, modelScopedByError)
+	lockKey := canonicalLockModel(provider, model)
+	var currentLevel int
+	if policy.Mode == providers.RateLimitModeModel && !accountAuthHint {
+		currentLevel = h.Repo.GetConnectionModelBackoffLevel(ctx, connID, lockKey)
+	} else {
+		currentLevel = h.Repo.GetConnectionBackoffLevel(ctx, connID)
+	}
+	cls := providers.ClassifyErrorForProvider(ue.StatusCode, errorText, currentLevel, provider, ue.Body)
 	// Upstream parity (checkFallbackError): request-scoped 4xx (400/404/405/
 	// 409/422/...) must not lock the account — the bug is in the request,
 	// not the credential. Only lock when ShouldFallback is set.
 	if !cls.ShouldFallback || cls.CooldownMs <= 0 {
 		return
 	}
+	modelScopedByError = modelScopedByError || cls.ModelScoped
+	accountAuth := isAccountWideUpstreamError(ue.StatusCode, errorText, modelScopedByError)
 	cooldownSec := retryableCooldownSec(ue.StatusCode, time.Duration(cls.CooldownMs)*time.Millisecond, ue, provider)
 	if claudeResetMs > 0 {
 		cooldownSec = ceilSeconds(time.Duration(claudeResetMs) * time.Millisecond)
 	}
-	lockKey := canonicalLockModel(provider, model)
-	// ignoreRateLimit skips the per-model locks too: on a custom endpoint a
-	// model-scoped 429 is the same upstream window as an account one, and a
-	// lock written here would block the next request the toggle promised to
-	// keep serving. Within this request the connection is still excluded
-	// below, so the turn does not re-dial the same exhausted account.
-	skipParks := h.connectionIgnoresRateLimitByID(connID)
-	if !skipParks {
-		if err := h.Repo.LockConnectionModel(ctx, connID, lockKey, cooldownSec, cls.NewBackoffLevel); err != nil {
-			log.Warn("combo", "lock failed", "conn", connID, "provider", provider, "model", lockKey, "error", err)
-		}
-		if lockKey != model {
-			_ = h.Repo.LockConnectionModel(ctx, connID, model, cooldownSec, cls.NewBackoffLevel)
+	if !accountAuth {
+		cooldownSec = policy.CapRateLimitCooldown(cooldownSec)
+	}
+	modelScoped := modelScopedByError || (policy.Mode == providers.RateLimitModeModel && !accountAuth)
+	skipParks := policy.Mode == providers.RateLimitModeOff && !accountAuth
+	if policy.Mode != providers.RateLimitModeOff && cooldownSec > 0 {
+		if policy.Mode == providers.RateLimitModeModel && !accountAuth {
+			if err := h.Repo.LockConnectionModelScoped(ctx, connID, lockKey, cooldownSec, cls.NewBackoffLevel); err != nil {
+				log.Warn("combo", "lock failed", "conn", connID, "provider", provider, "model", lockKey, "error", err)
+			}
+			if lockKey != model {
+				_ = h.Repo.LockConnectionModelScoped(ctx, connID, model, cooldownSec, cls.NewBackoffLevel)
+			}
+		} else {
+			if err := h.Repo.LockConnectionModel(ctx, connID, lockKey, cooldownSec, cls.NewBackoffLevel); err != nil {
+				log.Warn("combo", "lock failed", "conn", connID, "provider", provider, "model", lockKey, "error", err)
+			}
+			if lockKey != model {
+				_ = h.Repo.LockConnectionModel(ctx, connID, model, cooldownSec, cls.NewBackoffLevel)
+			}
 		}
 	}
 	// Account-scoped cooldown alongside the per-model locks, so the selector
@@ -472,21 +491,20 @@ func (h *ChatHandler) comboLockRetryableScoped(ctx context.Context, passExcludeI
 	// (e.g. 401 model-unsupported, NVIDIA NIM degraded cluster, or upstream
 	// model overload), so unrelated healthy models on the same account stay
 	// available in both this combo pass and subsequent turns.
-	//
-	// ignoreRateLimit keeps the park off entirely: the operator flagged this
-	// connection to keep serving while rate limited, so a 429 here only
-	// excludes it for the rest of this pass and the next request tries it
-	// again.
-	isModelOrTransient := cls.ModelScoped ||
-		isModelScopedError(ue.StatusCode, extractErrorText(ue.Body), model, ue.Body) ||
-		providers.IsTransientBusyError(ue.StatusCode, ue.Body)
+	isModelOrTransient := modelScoped || providers.IsTransientBusyError(ue.StatusCode, ue.Body)
 	if isModelOrTransient {
-		if recErr := h.Repo.RecordConnectionScopedError(ctx, connID, model, "chat", ue.StatusCode, extractErrorText(ue.Body), cls.NewBackoffLevel); recErr != nil {
+		var recErr error
+		if policy.Mode == providers.RateLimitModeModel && !accountAuth {
+			recErr = h.Repo.RecordConnectionScopedErrorNoSharedBackoff(ctx, connID, model, "chat", ue.StatusCode, errorText)
+		} else {
+			recErr = h.Repo.RecordConnectionScopedError(ctx, connID, model, "chat", ue.StatusCode, errorText, cls.NewBackoffLevel)
+		}
+		if recErr != nil {
 			log.Warn("combo", "record connection error failed", "conn", connID, "error", recErr)
 		}
 		appendUniqueID(entryExcludeIDs, connID)
 	} else if skipParks {
-		if recErr := h.Repo.RecordConnectionScopedError(ctx, connID, model, "chat", ue.StatusCode, extractErrorText(ue.Body), cls.NewBackoffLevel); recErr != nil {
+		if recErr := h.Repo.RecordConnectionScopedError(ctx, connID, model, "chat", ue.StatusCode, errorText, cls.NewBackoffLevel); recErr != nil {
 			log.Warn("combo", "record connection error failed", "conn", connID, "error", recErr)
 		}
 		appendUniqueID(passExcludeIDs, connID)
@@ -494,7 +512,7 @@ func (h *ChatHandler) comboLockRetryableScoped(ctx context.Context, passExcludeI
 			"provider", provider, "model", model, "conn", connID, "status", ue.StatusCode)
 	} else {
 		until := time.Now().UTC().Add(time.Duration(cooldownSec) * time.Second)
-		if err := h.Repo.LockConnectionRateLimit(ctx, connID, until, cls.NewBackoffLevel, ue.StatusCode, extractErrorText(ue.Body)); err != nil {
+		if err := h.Repo.LockConnectionRateLimit(ctx, connID, until, cls.NewBackoffLevel, ue.StatusCode, errorText); err != nil {
 			log.Warn("combo", "rate limit lock failed", "conn", connID, "error", err)
 		}
 		appendUniqueID(passExcludeIDs, connID)

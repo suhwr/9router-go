@@ -89,6 +89,10 @@ export interface CreateConnectionPayload {
   defaultModel?: string
   /** Operator flag: keep serving while the rate-limit cooldown is active. */
   ignoreRateLimit?: boolean
+  /** Rate-limit cooldown scope: account, model, off, or empty for provider default. */
+  rateLimitMode?: 'account' | 'model' | 'off' | ''
+  /** Optional ceiling in seconds for rate-limit cooldowns (0 = default). */
+  rateLimitMaxCooldownSec?: number
   providerSpecificData?: Record<string, unknown>
 }
 
@@ -125,6 +129,10 @@ export interface ProviderNode {
    * what a node is currently allowed.
    */
   limits?: ProviderNodeLimits
+  /** Node-level rate-limit cooldown scope propagated to attached connections. */
+  rateLimitMode?: 'account' | 'model' | 'off' | ''
+  /** Optional node-level ceiling in seconds (0 = default). */
+  rateLimitMaxCooldownSec?: number
 }
 
 /** Availability of a live candidate provider namespace or composed id. */

@@ -224,6 +224,9 @@ export function normalizeConnection(c: ProviderConnection): ProviderConnection {
     lastError: normalizeLastError(c.lastError) || normalizeLastError(parsed.lastError) || null,
     errorCode: numberField(parsed, 'errorCode') ?? numberField(wire, 'errorCode'),
     rateLimitedUntil: stringField(parsed, 'rateLimitedUntil') ?? stringField(wire, 'rateLimitedUntil'),
+    rateLimitMode: stringField(parsed, 'rateLimitMode') ?? stringField(wire, 'rateLimitMode') ?? undefined,
+    rateLimitMaxCooldownSec:
+      numberField(parsed, 'rateLimitMaxCooldownSec') ?? numberField(wire, 'rateLimitMaxCooldownSec'),
     testStatus: stringField(wire, 'testStatus') || stringField(parsed, 'testStatus'),
     expiresAt: stringField(parsed, 'expiresAt'),
     lastErrorModel: stringField(parsed, 'lastErrorModel') ?? stringField(wire, 'lastErrorModel'),

@@ -120,7 +120,8 @@
   let formDefaultModel = $state('')
   let formPriority = $state(1)
   let formProxyPoolId = $state(NONE_PROXY_POOL_VALUE)
-  let formIgnoreRateLimit = $state(false)
+  let formRateLimitMode = $state<'' | 'account' | 'model' | 'off'>('')
+  let formRateLimitMaxCooldownSec = $state<number>(0)
   let formOllamaHostUrl = $state('')
   let azureData = $state({
     azureEndpoint: '',
@@ -192,7 +193,8 @@
     formDefaultModel = ''
     formPriority = 1
     formProxyPoolId = NONE_PROXY_POOL_VALUE
-    formIgnoreRateLimit = false
+    formRateLimitMode = ''
+    formRateLimitMaxCooldownSec = 0
     formOllamaHostUrl = ''
     azureData = { azureEndpoint: '', apiVersion: '2024-10-01-preview', deployment: '', deploymentMode: 'fixed', deploymentNames: '', organization: '' }
     cloudflareAccountId = ''
@@ -470,7 +472,10 @@
         apiKey: formApiKey,
         priority: formPriority,
         proxyPoolId: formProxyPoolId === NONE_PROXY_POOL_VALUE ? null : formProxyPoolId,
-        ignoreRateLimit: formIgnoreRateLimit,
+        ...(formRateLimitMode ? { rateLimitMode: formRateLimitMode } : {}),
+        ...(formRateLimitMaxCooldownSec > 0
+          ? { rateLimitMaxCooldownSec: formRateLimitMaxCooldownSec }
+          : {}),
         testStatus: isValid ? 'active' : 'unknown',
         providerSpecificData: providerSpecificDataForSave(),
         ...(isCompatible ? { defaultModel: formDefaultModel.trim() || 'auto' } : {}),
@@ -501,7 +506,10 @@
           name: entry.name,
           apiKey: entry.apiKey,
           priority: 1,
-          ignoreRateLimit: formIgnoreRateLimit,
+          ...(formRateLimitMode ? { rateLimitMode: formRateLimitMode } : {}),
+          ...(formRateLimitMaxCooldownSec > 0
+            ? { rateLimitMaxCooldownSec: formRateLimitMaxCooldownSec }
+            : {}),
           testStatus: res.supported && res.valid ? 'active' : 'unknown',
           ...(entry.providerSpecificData ? { providerSpecificData: entry.providerSpecificData } : {}),
         })
@@ -1179,20 +1187,36 @@
               </p>
             {/if}
 
-            <div>
-              <label class="flex items-center gap-2 text-xs text-text-main">
+            <div class="space-y-2">
+              <div>
+                <label class="block text-xs font-medium text-text-muted mb-1" for="connRateLimitMode">
+                  Rate limit cooldown
+                </label>
+                <select id="connRateLimitMode" bind:value={formRateLimitMode} class={selectCls}>
+                  <option value="">Default (provider)</option>
+                  <option value="account">Account-wide</option>
+                  <option value="model">Per model</option>
+                  <option value="off">Off (no cooldown)</option>
+                </select>
+                <p class="mt-1 text-[11px] text-text-subtle">
+                  Per model cools only the failing model (default cap 60s) so sibling models keep
+                  serving. Account-wide keeps the legacy whole-key park. Off writes no rate-limit
+                  cooldown. OAuth re-login and account bans still apply.
+                </p>
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-text-muted mb-1" for="connRateLimitMax">
+                  Max cooldown (seconds, 0 = default)
+                </label>
                 <input
-                  type="checkbox"
-                  checked={formIgnoreRateLimit}
-                  onchange={() => (formIgnoreRateLimit = !formIgnoreRateLimit)}
-                  class="accent-primary"
+                  id="connRateLimitMax"
+                  type="number"
+                  min="0"
+                  max="3600"
+                  bind:value={formRateLimitMaxCooldownSec}
+                  class={inputCls}
                 />
-                <span class="font-medium">Ignore rate limit</span>
-              </label>
-              <p class="mt-1 text-[11px] text-text-subtle">
-                Keep serving this connection while its rate-limit cooldown is active, instead of
-                waiting the window out. Model locks and OAuth re-login parks still apply.
-              </p>
+              </div>
             </div>
 
             <div class="flex gap-2">

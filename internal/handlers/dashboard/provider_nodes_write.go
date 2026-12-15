@@ -13,6 +13,7 @@ import (
 	"9router/proxy/internal/customjson"
 	"9router/proxy/internal/db"
 	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/providers"
 	"9router/proxy/internal/proxy"
 )
 
@@ -40,9 +41,26 @@ func (h *DashboardHandler) HandleCreateProviderNode(w http.ResponseWriter, r *ht
 		CustomJSON    jsontext.Value `json:"customJson"`
 		CustomIconURL string         `json:"customIconUrl"`
 		IconURL       string         `json:"iconUrl"`
+		// Node-level default rate-limit policy propagated to attached keys.
+		RateLimitMode           string `json:"rateLimitMode"`
+		RateLimitMaxCooldownSec int    `json:"rateLimitMaxCooldownSec"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	rateLimitMode := ""
+	if strings.TrimSpace(req.RateLimitMode) != "" {
+		mode, ok := providers.ParseRateLimitMode(req.RateLimitMode)
+		if !ok {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "rateLimitMode must be account, model, or off")
+			return
+		}
+		rateLimitMode = string(mode)
+	}
+	if req.RateLimitMaxCooldownSec != 0 &&
+		(req.RateLimitMaxCooldownSec < providers.MinRateLimitCooldownSec || req.RateLimitMaxCooldownSec > providers.MaxRateLimitCooldownSec) {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "rateLimitMaxCooldownSec must be between 5 and 3600")
 		return
 	}
 
@@ -150,11 +168,13 @@ func (h *DashboardHandler) HandleCreateProviderNode(w http.ResponseWriter, r *ht
 	}
 
 	newData := db.ProviderNodeData{
-		Prefix:     req.Prefix,
-		APIType:    apiType,
-		BaseURL:    req.BaseURL,
-		CustomJSON: customJSON,
-		IconURL:    customIconURL,
+		Prefix:                  req.Prefix,
+		APIType:                 apiType,
+		BaseURL:                 req.BaseURL,
+		CustomJSON:              customJSON,
+		IconURL:                 customIconURL,
+		RateLimitMode:           rateLimitMode,
+		RateLimitMaxCooldownSec: req.RateLimitMaxCooldownSec,
 	}
 	dataBytes, _ := json.Marshal(newData)
 
@@ -193,19 +213,39 @@ func (h *DashboardHandler) HandleUpdateProviderNode(w http.ResponseWriter, r *ht
 	}
 	defer func() { _ = r.Body.Close() }()
 	var req struct {
-		Name          string         `json:"name"`
-		Prefix        string         `json:"prefix"`
-		APIType       string         `json:"apiType"`
-		BaseURL       string         `json:"baseUrl"`
-		URLSuffix     string         `json:"urlSuffix"`
-		CustomJSON    jsontext.Value `json:"customJson"`
-		CustomIconURL *string        `json:"customIconUrl"`
+		Name                    string         `json:"name"`
+		Prefix                  string         `json:"prefix"`
+		APIType                 string         `json:"apiType"`
+		BaseURL                 string         `json:"baseUrl"`
+		URLSuffix               string         `json:"urlSuffix"`
+		CustomJSON              jsontext.Value `json:"customJson"`
+		CustomIconURL           *string        `json:"customIconUrl"`
+		RateLimitMode           *string        `json:"rateLimitMode"`
+		RateLimitMaxCooldownSec *int           `json:"rateLimitMaxCooldownSec"`
 	}
 	if len(body) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
+	}
+	rateLimitModeVal := ""
+	if req.RateLimitMode != nil && strings.TrimSpace(*req.RateLimitMode) != "" {
+		mode, ok := providers.ParseRateLimitMode(*req.RateLimitMode)
+		if !ok {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "rateLimitMode must be account, model, or off")
+			return
+		}
+		rateLimitModeVal = string(mode)
+	}
+	rateLimitMaxVal := 0
+	if req.RateLimitMaxCooldownSec != nil {
+		n := *req.RateLimitMaxCooldownSec
+		if n != 0 && (n < providers.MinRateLimitCooldownSec || n > providers.MaxRateLimitCooldownSec) {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "rateLimitMaxCooldownSec must be 0 or between 5 and 3600")
+			return
+		}
+		rateLimitMaxVal = n
 	}
 	node, nodeData, err := h.Repo.GetProviderNodeByID(id)
 	if err != nil {
@@ -336,6 +376,12 @@ func (h *DashboardHandler) HandleUpdateProviderNode(w http.ResponseWriter, r *ht
 	updatedData.APIType = apiType
 	updatedData.BaseURL = baseURL
 	updatedData.CustomJSON = customJSON
+	if req.RateLimitMode != nil {
+		updatedData.RateLimitMode = rateLimitModeVal
+	}
+	if req.RateLimitMaxCooldownSec != nil {
+		updatedData.RateLimitMaxCooldownSec = rateLimitMaxVal
+	}
 
 	dataBytes, _ := json.Marshal(updatedData)
 	updated, err := h.Repo.UpdateProviderNode(renamedID, name, string(dataBytes))
@@ -343,7 +389,7 @@ func (h *DashboardHandler) HandleUpdateProviderNode(w http.ResponseWriter, r *ht
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	syncNodeConnections(r.Context(), h, renamedID, prefix, apiType, nodeType, baseURL, name, customJSON)
+	syncNodeConnections(r.Context(), h, renamedID, prefix, apiType, nodeType, baseURL, name, customJSON, updatedData.RateLimitMode, updatedData.RateLimitMaxCooldownSec)
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
 		"node": providerNodeResponseFrom(updated, nodeType, name, &updatedData, suffix, suffix == "", nil),
 	})
@@ -352,7 +398,7 @@ func (h *DashboardHandler) HandleUpdateProviderNode(w http.ResponseWriter, r *ht
 // syncNodeConnections propagates edited node fields into the
 // providerSpecificData of every attached connection, mirroring upstream
 // updateProviderConnection calls after updateProviderNode.
-func syncNodeConnections(ctx context.Context, h *DashboardHandler, nodeID, prefix, apiType, nodeType, baseURL, nodeName string, customJSON jsontext.Value) {
+func syncNodeConnections(ctx context.Context, h *DashboardHandler, nodeID, prefix, apiType, nodeType, baseURL, nodeName string, customJSON jsontext.Value, rateLimitMode string, rateLimitMaxCooldownSec int) {
 	conns, err := h.Repo.GetProviderConnections(nodeID, false)
 	if err != nil || len(conns) == 0 {
 		return
@@ -390,6 +436,21 @@ func syncNodeConnections(ctx context.Context, h *DashboardHandler, nodeID, prefi
 		psd["baseUrl"] = baseURL
 		psd["nodeName"] = nodeName
 		dataMap["providerSpecificData"] = psd
+		if rateLimitMode != "" {
+			dataMap["rateLimitMode"] = rateLimitMode
+			if rateLimitMode == string(providers.RateLimitModeOff) {
+				dataMap["ignoreRateLimit"] = true
+			} else {
+				delete(dataMap, "ignoreRateLimit")
+			}
+		} else {
+			delete(dataMap, "rateLimitMode")
+		}
+		if rateLimitMaxCooldownSec > 0 {
+			dataMap["rateLimitMaxCooldownSec"] = rateLimitMaxCooldownSec
+		} else {
+			delete(dataMap, "rateLimitMaxCooldownSec")
+		}
 		dataBytes, err := json.Marshal(dataMap)
 		if err != nil {
 			continue

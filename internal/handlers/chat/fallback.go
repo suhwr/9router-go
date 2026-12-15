@@ -492,11 +492,23 @@ func (h *ChatHandler) handleAccountFallback(
 					}
 				}
 			}
-			// Get current backoff level from this connection
-			currentBackoffLevel := h.Repo.GetConnectionBackoffLevel(ctx, connObj.ID)
+			policy := rateLimitPolicyForData(connData, provider)
+			modelScopedByError := isModelScopedError(ue.StatusCode, errorText, model, ue.Body)
+			accountAuthHint := isAccountWideUpstreamError(ue.StatusCode, errorText, modelScopedByError)
+			// Get current backoff level from this connection. In model mode the
+			// counter is per-model so one model's 429 cannot inflate the retry
+			// window of sibling models on the same connection.
+			var currentBackoffLevel int
+			if policy.Mode == providers.RateLimitModeModel && !accountAuthHint {
+				currentBackoffLevel = h.Repo.GetConnectionModelBackoffLevel(ctx, connObj.ID, canonicalLockModel(provider, model))
+			} else {
+				currentBackoffLevel = h.Repo.GetConnectionBackoffLevel(ctx, connObj.ID)
+			}
 			// Classify error to get dynamic cooldown; provider-scoped rules
 			// key off the canonical provider the request routed to.
 			classification := providers.ClassifyErrorForProvider(ue.StatusCode, errorText, currentBackoffLevel, provider, ue.Body)
+			modelScoped := classification.ModelScoped || modelScopedByError
+			accountAuth := isAccountWideUpstreamError(ue.StatusCode, errorText, modelScoped)
 			cooldownSec := retryableCooldownSec(ue.StatusCode, time.Duration(classification.CooldownMs)*time.Millisecond, ue, provider)
 			// Anthropic's unified 5h/7d windows carry an exact reset: the
 			// generic 30-minute cap would park a healthy account long past
@@ -506,19 +518,31 @@ func (h *ChatHandler) handleAccountFallback(
 					cooldownSec = ceilSeconds(time.Duration(claudeErr.CooldownMs) * time.Millisecond)
 				}
 			}
+			// Apply the connection's rate-limit policy ceiling to rate-limit-like
+			// failures only; credential/ban verdicts keep their own windows.
+			if !accountAuth {
+				cooldownSec = policy.CapRateLimitCooldown(cooldownSec)
+			}
+			if policy.Mode == providers.RateLimitModeModel && !accountAuth {
+				modelScoped = true
+			}
+			skipParks := policy.Mode == providers.RateLimitModeOff && !accountAuth
 			errMsg := errorText
 			if errMsg == "" {
 				errMsg = fmt.Sprintf("%d upstream error", ue.StatusCode)
 			}
 			lockKey := canonicalLockModel(provider, model)
-			// ignoreRateLimit skips the per-model locks too (see
-			// comboLockRetryable): on a custom endpoint a model-scoped 429 is
-			// the same upstream window, and the lock would block the next
-			// request the toggle promised to keep serving.
-			if !ctxConnIgnoresRateLimit(connData) {
-				_ = h.Repo.LockConnectionModel(ctx, connObj.ID, lockKey, cooldownSec, classification.NewBackoffLevel)
-				if lockKey != model {
-					_ = h.Repo.LockConnectionModel(ctx, connObj.ID, model, cooldownSec, classification.NewBackoffLevel)
+			if policy.Mode != providers.RateLimitModeOff && cooldownSec > 0 {
+				if policy.Mode == providers.RateLimitModeModel && !accountAuth {
+					_ = h.Repo.LockConnectionModelScoped(ctx, connObj.ID, lockKey, cooldownSec, classification.NewBackoffLevel)
+					if lockKey != model {
+						_ = h.Repo.LockConnectionModelScoped(ctx, connObj.ID, model, cooldownSec, classification.NewBackoffLevel)
+					}
+				} else {
+					_ = h.Repo.LockConnectionModel(ctx, connObj.ID, lockKey, cooldownSec, classification.NewBackoffLevel)
+					if lockKey != model {
+						_ = h.Repo.LockConnectionModel(ctx, connObj.ID, model, cooldownSec, classification.NewBackoffLevel)
+					}
 				}
 			}
 			// Account-scoped cooldown alongside the per-model locks, so the
@@ -527,16 +551,19 @@ func (h *ChatHandler) handleAccountFallback(
 			// not model-scoped (e.g. 401 auth issues, or a rule that said so
 			// itself such as an NVIDIA NIM degraded cluster), so unrelated
 			// models stay available.
-			if classification.ModelScoped || isModelScopedError(ue.StatusCode, errorText, model, ue.Body) {
-				if recErr := h.Repo.RecordConnectionScopedError(ctx, connObj.ID, model, "chat", ue.StatusCode, errorText, classification.NewBackoffLevel); recErr != nil {
+			if modelScoped {
+				var recErr error
+				if policy.Mode == providers.RateLimitModeModel && !accountAuth {
+					recErr = h.Repo.RecordConnectionScopedErrorNoSharedBackoff(ctx, connObj.ID, model, "chat", ue.StatusCode, errorText)
+				} else {
+					recErr = h.Repo.RecordConnectionScopedError(ctx, connObj.ID, model, "chat", ue.StatusCode, errorText, classification.NewBackoffLevel)
+				}
+				if recErr != nil {
 					log.Warn("fallback", "record connection error failed", "conn", connObj.ID, "error", recErr)
 				}
-			} else if ctxConnIgnoresRateLimit(connData) {
-				// The operator flagged this connection to keep serving while it
-				// is rate limited, so the park is not written: the error is
-				// recorded for the dashboard, the account stays in rotation, and
-				// the next request tries it again. The per-model locks above
-				// still stand.
+			} else if skipParks {
+				// The operator chose off for rate limits: no cooldown is written;
+				// record the error for the dashboard and exclude this turn only.
 				if recErr := h.Repo.RecordConnectionScopedError(ctx, connObj.ID, model, "chat", ue.StatusCode, errorText, classification.NewBackoffLevel); recErr != nil {
 					log.Warn("fallback", "record connection error failed", "conn", connObj.ID, "error", recErr)
 				}

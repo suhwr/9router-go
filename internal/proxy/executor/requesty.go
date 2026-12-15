@@ -24,6 +24,14 @@ const (
 	requestySessionMaxEntries  = 4096
 	requestyMaxSmartAttempts   = 3
 	requestyEWMAAlpha          = 0.25
+
+	// Per-variant failure cooldown. A Requesty 429 is typically per upstream
+	// model/variant, so a long window only delays the recovery the smart router
+	// is trying to pick up; keep it short and bounded.
+	requestyCooldownBase        = 5 * time.Second
+	requestyCooldownMax         = 60 * time.Second
+	requestyTelemetryMaxEntries = 8192
+	requestyTelemetryTTL        = 6 * time.Hour
 )
 
 // requestyCatalogStore caches Requesty's /v1/models catalog in memory with
@@ -149,22 +157,42 @@ var defaultRequestyTelemetry = &requestyTelemetryStore{
 	stats: make(map[string]providers.RequestyRuntimeStats),
 }
 
+// requestyTelemetryKey scopes runtime statistics to one connection so two
+// Requesty API keys do not share each other's per-variant failures or cache
+// observations.
+func requestyTelemetryKey(connectionID, variantID string) string {
+	if connectionID == "" {
+		return variantID
+	}
+	return connectionID + "\x00" + variantID
+}
+
 func (t *requestyTelemetryStore) snapshot(variantID string) providers.RequestyRuntimeStats {
+	return t.snapshotFor("", variantID)
+}
+
+func (t *requestyTelemetryStore) snapshotFor(connectionID, variantID string) providers.RequestyRuntimeStats {
 	t.mu.RLock()
-	st := t.stats[variantID]
+	st := t.stats[requestyTelemetryKey(connectionID, variantID)]
 	t.mu.RUnlock()
 	return st
 }
 
 func (t *requestyTelemetryStore) recordSuccess(variantID string, ttftMs int64, promptTokens, cachedTokens int) {
+	t.recordSuccessFor("", variantID, ttftMs, promptTokens, cachedTokens, time.Now())
+}
+
+func (t *requestyTelemetryStore) recordSuccessFor(connectionID, variantID string, ttftMs int64, promptTokens, cachedTokens int, now time.Time) {
 	if variantID == "" {
 		return
 	}
+	key := requestyTelemetryKey(connectionID, variantID)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	st := t.stats[variantID]
+	st := t.stats[key]
 	st.ConsecutiveFailures = 0
 	st.CooldownUntil = time.Time{}
+	st.LastSeen = now
 	if ttftMs > 0 {
 		if st.Samples == 0 || st.EWMAFirstTokenMs <= 0 {
 			st.EWMAFirstTokenMs = float64(ttftMs)
@@ -185,30 +213,68 @@ func (t *requestyTelemetryStore) recordSuccess(variantID string, ttftMs int64, p
 			st.CacheHitRate = requestyEWMAAlpha*rate + (1-requestyEWMAAlpha)*st.CacheHitRate
 		}
 	}
-	t.stats[variantID] = st
+	t.stats[key] = st
+	t.pruneLocked(now)
 }
 
 func (t *requestyTelemetryStore) recordFailure(variantID string, statusCode int, isNetworkErr bool, now time.Time) {
+	t.recordFailureFor("", variantID, statusCode, isNetworkErr, now, 0)
+}
+
+func (t *requestyTelemetryStore) recordFailureFor(connectionID, variantID string, statusCode int, isNetworkErr bool, now time.Time, maxCooldown time.Duration) {
 	if variantID == "" {
 		return
 	}
 	if !isRequestyCooldownStatus(statusCode, isNetworkErr) {
 		return
 	}
+	key := requestyTelemetryKey(connectionID, variantID)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	st := t.stats[variantID]
+	st := t.stats[key]
 	st.ConsecutiveFailures++
 	shift := st.ConsecutiveFailures - 1
 	if shift > 4 {
 		shift = 4
 	}
-	cooldown := time.Minute << shift // 1m, 2m, 4m, 8m, 16m
-	if cooldown > 15*time.Minute {
-		cooldown = 15 * time.Minute
+	cooldown := requestyCooldownBase << shift // 5s, 10s, 20s, 40s, 60s
+	if cooldown > requestyCooldownMax {
+		cooldown = requestyCooldownMax
+	}
+	if maxCooldown > 0 && cooldown > maxCooldown {
+		cooldown = maxCooldown
 	}
 	st.CooldownUntil = now.Add(cooldown)
-	t.stats[variantID] = st
+	st.LastSeen = now
+	t.stats[key] = st
+	t.pruneLocked(now)
+}
+
+// pruneLocked bounds the telemetry map. It is O(1) below the cap so the hot
+// path pays nothing, and only scans for expired/oldest entries once the cap is
+// reached. Caller holds t.mu.
+func (t *requestyTelemetryStore) pruneLocked(now time.Time) {
+	if len(t.stats) < requestyTelemetryMaxEntries {
+		return
+	}
+	for key, st := range t.stats {
+		if !st.LastSeen.IsZero() && now.Sub(st.LastSeen) > requestyTelemetryTTL {
+			delete(t.stats, key)
+		}
+	}
+	if len(t.stats) < requestyTelemetryMaxEntries {
+		return
+	}
+	var oldestKey string
+	var oldest time.Time
+	for key, st := range t.stats {
+		if oldestKey == "" || st.LastSeen.Before(oldest) {
+			oldestKey, oldest = key, st.LastSeen
+		}
+	}
+	if oldestKey != "" {
+		delete(t.stats, oldestKey)
+	}
 }
 
 func isRequestyCooldownStatus(status int, isNetworkErr bool) bool {
@@ -362,12 +428,15 @@ func forwardRequestyWithStores(
 
 	now := time.Now()
 	reqs := extractRequestyRequirements(req.Body)
-	ranked := providers.RankRequestyCandidates(variants, reqs, telemetry.snapshot, now)
+	statsFn := func(variantID string) providers.RequestyRuntimeStats {
+		return telemetry.snapshotFor(req.ConnectionID, variantID)
+	}
+	ranked := providers.RankRequestyCandidates(variants, reqs, statsFn, now)
 	if len(ranked) == 0 {
 		return forward(w, req)
 	}
 
-	attempts := buildRequestyAttemptList(ranked, req.SessionID, model, telemetry, affinity, now)
+	attempts := buildRequestyAttemptList(ranked, req.SessionID, model, req.ConnectionID, telemetry, affinity, now)
 	if len(attempts) == 0 {
 		// All budget-safe variants are in cooldown; probe the cheapest one once
 		// rather than silently jumping to an over-budget 3-4x host.
@@ -440,7 +509,7 @@ func executeRequestyVariant(
 	}
 	if err != nil {
 		statusCode, isNet := classifyRequestyError(err)
-		telemetry.recordFailure(variantID, statusCode, isNet, time.Now())
+		telemetry.recordFailureFor(req.ConnectionID, variantID, statusCode, isNet, time.Now(), req.RateLimitMaxCooldown)
 		return err
 	}
 
@@ -451,7 +520,7 @@ func executeRequestyVariant(
 		ttftMs = time.Since(start).Milliseconds()
 	}
 	promptTok, cachedTok := parseUsageCacheTokens(usageBuf.Bytes())
-	telemetry.recordSuccess(variantID, ttftMs, promptTok, cachedTok)
+	telemetry.recordSuccessFor(req.ConnectionID, variantID, ttftMs, promptTok, cachedTok, time.Now())
 	if canonicalModel != "" && req.SessionID != "" {
 		affinity.set(req.SessionID, canonicalModel, variantID, time.Now())
 	}
@@ -465,6 +534,7 @@ func buildRequestyAttemptList(
 	ranked []providers.RankedRequestyCandidate,
 	sessionID string,
 	canonical string,
+	connectionID string,
 	telemetry *requestyTelemetryStore,
 	affinity *requestyAffinityStore,
 	now time.Time,
@@ -475,7 +545,7 @@ func buildRequestyAttemptList(
 	if pinned := affinity.get(sessionID, canonical, now); pinned != "" {
 		for _, c := range ranked {
 			if c.Entry.ID == pinned && !c.InCooldown && c.WithinPriceBudget {
-				if !telemetry.snapshot(pinned).IsSeverelyDegraded() {
+				if !telemetry.snapshotFor(connectionID, pinned).IsSeverelyDegraded() {
 					out = append(out, c)
 					seen[pinned] = struct{}{}
 				}

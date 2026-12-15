@@ -40,6 +40,23 @@
     strategyInfo?: ComboStrategyInfo
     globalStrategy?: string | null
     copiedId?: string | null
+    compact?: boolean
+    groupBadge?: string
+    moveGroups?: ReadonlyArray<{ slug: string; name: string }>
+    currentGroupSlug?: string
+    onMoveToGroup?: (combo: Combo, slug: string) => void
+    canReorder?: boolean
+    isFirst?: boolean
+    isLast?: boolean
+    onMoveUp?: (combo: Combo) => void
+    onMoveDown?: (combo: Combo) => void
+    isDragging?: boolean
+    isDragOver?: boolean
+    onDragStartCombo?: (e: DragEvent, combo: Combo) => void
+    onDragOverCombo?: (e: DragEvent, combo: Combo) => void
+    onDropCombo?: (e: DragEvent, combo: Combo) => void
+    onDragEndCombo?: () => void
+    onToggleWebTools?: (combo: Combo, enabled: boolean) => void
     onSetStrategy: (combo: Combo, strategy: string) => void
     onSetResponseTimeout: (combo: Combo, timeoutMs: number) => void
     onToggleStoredOrder: (combo: Combo, respect: boolean) => void

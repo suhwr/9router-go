@@ -98,6 +98,23 @@ func claudeSessionIDFromBody(body []byte) string {
 	return extractClaudeSessionIdFromUserId(userID)
 }
 
+// isAccountWideUpstreamError reports whether a failure is a credential or
+// account-ban verdict that must stay account-wide in every rate-limit mode.
+// Model-scoped verdicts (e.g. a model gate on 401) are excluded so they never
+// get promoted to an account park.
+func isAccountWideUpstreamError(statusCode int, errorText string, modelScoped bool) bool {
+	if modelScoped {
+		return false
+	}
+	if statusCode == http.StatusUnauthorized {
+		return true
+	}
+	if isAccountAuthFailure(strings.ToLower(errorText)) {
+		return true
+	}
+	return providers.LooksLikeAccountDeactivated(errorText)
+}
+
 func isAccountAuthFailure(lower string) bool {
 	return strings.Contains(lower, "no credentials") ||
 		strings.Contains(lower, "invalid_grant") ||

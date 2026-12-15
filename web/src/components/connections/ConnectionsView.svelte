@@ -50,6 +50,8 @@
     type: string
     urlSuffix: string
     customIconUrl?: string
+    rateLimitMode?: string
+    rateLimitMaxCooldownSec?: number
     limits: ProviderNodeLimitsPatch
   }) {
     try {
@@ -61,6 +63,8 @@
         type: data.type as unknown as string,
         urlSuffix: data.urlSuffix || undefined,
         customIconUrl: data.customIconUrl || undefined,
+        rateLimitMode: data.rateLimitMode || undefined,
+        rateLimitMaxCooldownSec: data.rateLimitMaxCooldownSec || undefined,
       })
       // The limits endpoint needs the id the create just answered with, so this is
       // deliberately a second request: a node whose limits failed to save is still a

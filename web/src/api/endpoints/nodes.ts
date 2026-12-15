@@ -16,6 +16,8 @@ const nodesEndpoints = {
     /** Replaces the random uuid in the provider id. Omit to keep it generated. */
     urlSuffix?: string
     customIconUrl?: string
+    rateLimitMode?: string
+    rateLimitMaxCooldownSec?: number
   }) => {
     const res = await request<{ node: ProviderNode }>('/api/provider-nodes', {
       method: 'POST',
@@ -45,6 +47,8 @@ const nodesEndpoints = {
       baseUrl: string
       urlSuffix?: string
       customIconUrl?: string
+      rateLimitMode?: string
+      rateLimitMaxCooldownSec?: number
     }
   ) =>
     request<{ node: ProviderNode }>(`/api/provider-nodes/${encodeURIComponent(id)}`, {
@@ -113,6 +117,8 @@ const nodesEndpoints = {
             isVL?: boolean
             isReasoning?: boolean
             thinking_levels?: string[]
+            smart_route?: string
+            smart_meta?: Record<string, unknown>
             capabilities?: { vision?: boolean; reasoning?: boolean }
           }
       >

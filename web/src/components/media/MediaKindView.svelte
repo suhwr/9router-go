@@ -262,6 +262,8 @@
     baseUrl: string
     type: string
     urlSuffix?: string
+    rateLimitMode?: string
+    rateLimitMaxCooldownSec?: number
     limits: ProviderNodeLimitsPatch
   }) {
     const node = await api.createProviderNode({
@@ -270,6 +272,8 @@
       baseUrl: data.baseUrl,
       type: data.type,
       urlSuffix: data.urlSuffix || undefined,
+      rateLimitMode: data.rateLimitMode || undefined,
+      rateLimitMaxCooldownSec: data.rateLimitMaxCooldownSec || undefined,
     })
     if (hasAnyNodeLimitPatch(data.limits)) {
       try {

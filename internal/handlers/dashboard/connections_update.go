@@ -11,6 +11,7 @@ import (
 	"9router/proxy/internal/handlers/chat"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/models"
+	"9router/proxy/internal/providers"
 )
 
 // HandleUpdateConnection handles PUT /api/connections/{id}.
@@ -57,6 +58,45 @@ func (h *DashboardHandler) HandleUpdateConnection(w http.ResponseWriter, r *http
 	if v, ok := rawBody["ignoreRateLimit"].(bool); ok {
 		hasIgnoreRateLimit = true
 		ignoreRateLimitVal = v
+	}
+	hasRateLimitMode := false
+	rateLimitModeVal := ""
+	if v, ok := rawBody["rateLimitMode"]; ok {
+		hasRateLimitMode = true
+		switch mode := v.(type) {
+		case nil:
+		case string:
+			rateLimitModeVal = strings.TrimSpace(mode)
+			if rateLimitModeVal != "" {
+				parsed, valid := providers.ParseRateLimitMode(rateLimitModeVal)
+				if !valid {
+					handlerutil.WriteJSONError(w, http.StatusBadRequest, "rateLimitMode must be account, model, or off")
+					return
+				}
+				rateLimitModeVal = string(parsed)
+			}
+		default:
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "rateLimitMode must be a string")
+			return
+		}
+	}
+	hasRateLimitMaxCooldown := false
+	rateLimitMaxCooldownVal := 0
+	if v, ok := rawBody["rateLimitMaxCooldownSec"]; ok {
+		hasRateLimitMaxCooldown = true
+		switch n := v.(type) {
+		case nil:
+		case float64:
+			j := int(n)
+			if float64(j) != n || (j != 0 && (j < providers.MinRateLimitCooldownSec || j > providers.MaxRateLimitCooldownSec)) {
+				handlerutil.WriteJSONError(w, http.StatusBadRequest, "rateLimitMaxCooldownSec must be 0 or between 5 and 3600")
+				return
+			}
+			rateLimitMaxCooldownVal = j
+		default:
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "rateLimitMaxCooldownSec must be a number")
+			return
+		}
 	}
 	hasMediaEnabled := false
 	var mediaEnabledVal bool
@@ -121,7 +161,7 @@ func (h *DashboardHandler) HandleUpdateConnection(w http.ResponseWriter, r *http
 	}
 
 	// Fast path: if only updating active status
-	if hasIsActive && !hasName && !hasPriority && !hasData && !hasPSD && !hasAssignedModel && !hasProxyPool && !hasAPIKey && !hasAllowPrivate && !hasMediaEnabled && !hasIsMediaActive && !hasDisabledKinds && !hasIgnoreRateLimit {
+	if hasIsActive && !hasName && !hasPriority && !hasData && !hasPSD && !hasAssignedModel && !hasProxyPool && !hasAPIKey && !hasAllowPrivate && !hasMediaEnabled && !hasIsMediaActive && !hasDisabledKinds && !hasIgnoreRateLimit && !hasRateLimitMode && !hasRateLimitMaxCooldown {
 		if err := h.Repo.SetConnectionStatus(id, a); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -153,7 +193,7 @@ func (h *DashboardHandler) HandleUpdateConnection(w http.ResponseWriter, r *http
 	}
 
 	dataStr := existing.Data
-	if hasData || hasPSD || hasAssignedModel || hasProxyPool || hasAPIKey || hasAllowPrivate || hasMediaEnabled || hasIsMediaActive || hasDisabledKinds || hasIgnoreRateLimit {
+	if hasData || hasPSD || hasAssignedModel || hasProxyPool || hasAPIKey || hasAllowPrivate || hasMediaEnabled || hasIsMediaActive || hasDisabledKinds || hasIgnoreRateLimit || hasRateLimitMode || hasRateLimitMaxCooldown {
 		dataMap := make(map[string]any)
 		if existing.Data != "" {
 			_ = json.Unmarshal([]byte(existing.Data), &dataMap)
@@ -242,6 +282,26 @@ func (h *DashboardHandler) HandleUpdateConnection(w http.ResponseWriter, r *http
 				dataMap["ignoreRateLimit"] = true
 			} else {
 				delete(dataMap, "ignoreRateLimit")
+			}
+		}
+		if hasRateLimitMode {
+			if rateLimitModeVal == "" {
+				delete(dataMap, "rateLimitMode")
+			} else {
+				dataMap["rateLimitMode"] = rateLimitModeVal
+				// Keep the legacy flag in sync so older readers understand off.
+				if rateLimitModeVal == string(providers.RateLimitModeOff) {
+					dataMap["ignoreRateLimit"] = true
+				} else {
+					delete(dataMap, "ignoreRateLimit")
+				}
+			}
+		}
+		if hasRateLimitMaxCooldown {
+			if rateLimitMaxCooldownVal > 0 {
+				dataMap["rateLimitMaxCooldownSec"] = rateLimitMaxCooldownVal
+			} else {
+				delete(dataMap, "rateLimitMaxCooldownSec")
 			}
 		}
 

@@ -456,7 +456,7 @@ func (h *ChatHandler) connectionModelBlocked(c *models.ProviderConnection, provi
 	if model == "" {
 		return false
 	}
-	if ignoresRateLimit(c) {
+	if rateLimitPolicyForConn(c, provider).Mode == providers.RateLimitModeOff {
 		return false
 	}
 	lockKey := canonicalLockModel(provider, model)
@@ -503,15 +503,17 @@ func (h *ChatHandler) pinnedConnectionIneligible(ctx context.Context, conn *mode
 	if model == "" {
 		return false, ""
 	}
-	lockKey := canonicalLockModel(conn.Provider, model)
-	if db.ConnectionModelLockedData(conn.Data, lockKey) {
-		return true, "model lock " + lockKey
-	}
-	if lockKey != model && db.ConnectionModelLockedData(conn.Data, model) {
-		return true, "model lock " + model
-	}
-	if quotaCacheBlocked(conn.Provider, conn.ID, model) {
-		return true, "quota cache"
+	if rateLimitPolicyForConn(conn, conn.Provider).Mode != providers.RateLimitModeOff {
+		lockKey := canonicalLockModel(conn.Provider, model)
+		if db.ConnectionModelLockedData(conn.Data, lockKey) {
+			return true, "model lock " + lockKey
+		}
+		if lockKey != model && db.ConnectionModelLockedData(conn.Data, model) {
+			return true, "model lock " + model
+		}
+		if quotaCacheBlocked(conn.Provider, conn.ID, model) {
+			return true, "quota cache"
+		}
 	}
 
 	if !codexAccountServesModel(conn, model) {

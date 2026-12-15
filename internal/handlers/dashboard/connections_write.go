@@ -10,6 +10,7 @@ import (
 
 	"9router/proxy/internal/browsercookies"
 	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/providers"
 )
 
 // createConnectionRequest is the POST /api/connections body. Beyond the legacy
@@ -27,11 +28,15 @@ type createConnectionRequest struct {
 	ProxyPoolID  string `json:"proxyPoolId"`
 	Priority     *int   `json:"priority"`
 	DefaultModel string `json:"defaultModel"`
-	// IgnoreRateLimit carries the operator's bypass flag straight into the
-	// data blob, mirroring what PUT /api/connections/{id} accepts.
-	IgnoreRateLimit      bool           `json:"ignoreRateLimit"`
-	ProviderSpecificData map[string]any `json:"providerSpecificData"`
-	Data                 any            `json:"data"`
+	// IgnoreRateLimit carries the operator's legacy bypass flag straight into
+	// the data blob, mirroring what PUT /api/connections/{id} accepts.
+	IgnoreRateLimit bool `json:"ignoreRateLimit"`
+	// RateLimitMode selects account/model/off cooldown scope; empty uses the
+	// provider default (requesty: model, others: account).
+	RateLimitMode           string         `json:"rateLimitMode"`
+	RateLimitMaxCooldownSec int            `json:"rateLimitMaxCooldownSec"`
+	ProviderSpecificData    map[string]any `json:"providerSpecificData"`
+	Data                    any            `json:"data"`
 	// AllowOverwrite (or its legacy `overwrite` spelling) states that a
 	// name collision is intended. A request carrying an id is already an
 	// explicit edit and never needs the flag.
@@ -73,6 +78,20 @@ func (h *DashboardHandler) HandleCreateConnection(w http.ResponseWriter, r *http
 
 	if req.Provider == "" {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "missing provider")
+		return
+	}
+	var rateLimitMode providers.RateLimitMode
+	if strings.TrimSpace(req.RateLimitMode) != "" {
+		mode, ok := providers.ParseRateLimitMode(req.RateLimitMode)
+		if !ok {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "rateLimitMode must be account, model, or off")
+			return
+		}
+		rateLimitMode = mode
+	}
+	if req.RateLimitMaxCooldownSec != 0 &&
+		(req.RateLimitMaxCooldownSec < providers.MinRateLimitCooldownSec || req.RateLimitMaxCooldownSec > providers.MaxRateLimitCooldownSec) {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "rateLimitMaxCooldownSec must be between 5 and 3600")
 		return
 	}
 	// An id in the body means the caller is editing a known connection; its
@@ -140,6 +159,17 @@ func (h *DashboardHandler) HandleCreateConnection(w http.ResponseWriter, r *http
 	if req.IgnoreRateLimit {
 		dataMap["ignoreRateLimit"] = true
 	}
+	if rateLimitMode != "" {
+		dataMap["rateLimitMode"] = string(rateLimitMode)
+		if rateLimitMode == providers.RateLimitModeOff {
+			dataMap["ignoreRateLimit"] = true
+		} else {
+			delete(dataMap, "ignoreRateLimit")
+		}
+	}
+	if req.RateLimitMaxCooldownSec > 0 {
+		dataMap["rateLimitMaxCooldownSec"] = req.RateLimitMaxCooldownSec
+	}
 
 	// Upstream POST /api/providers rebuilds providerSpecificData from the node
 	// row for compatible providers: the node owns the public prefix, endpoint
@@ -184,6 +214,17 @@ func (h *DashboardHandler) HandleCreateConnection(w http.ResponseWriter, r *http
 		// is copied in from the node row, not taken from what the client sent.
 		setConnCustomJSON(psd, storedCustomJSON(nodeData.APIType, nodeData.CustomJSON))
 		dataMap["providerSpecificData"] = psd
+		if nodeData.RateLimitMode != "" {
+			dataMap["rateLimitMode"] = nodeData.RateLimitMode
+			if nodeData.RateLimitMode == string(providers.RateLimitModeOff) {
+				dataMap["ignoreRateLimit"] = true
+			} else {
+				delete(dataMap, "ignoreRateLimit")
+			}
+		}
+		if nodeData.RateLimitMaxCooldownSec > 0 {
+			dataMap["rateLimitMaxCooldownSec"] = nodeData.RateLimitMaxCooldownSec
+		}
 	}
 
 	dataStr := rawData

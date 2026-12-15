@@ -28,6 +28,8 @@
       type: string
       urlSuffix: string
       customIconUrl?: string
+      rateLimitMode?: string
+      rateLimitMaxCooldownSec?: number
       /** Capacity limits to apply once the node exists; all zero means unlimited. */
       limits: ProviderNodeLimitsPatch
     }) => Promise<void> | void
@@ -136,6 +138,8 @@
   let formUrlSuffix = $state('')
   let formApiType = $state<'chat' | 'responses'>('chat')
   let formCustomIconUrl = $state('')
+  let formRateLimitMode = $state('')
+  let formRateLimitMaxCooldownSec = $state<number>(0)
   let limitsDraft = $state<NodeLimitsDraft>({ ...EMPTY_NODE_LIMITS })
 
   function handleNameChange(val: string) {
@@ -216,6 +220,8 @@
       suffixTouched = false
       formApiType = 'chat'
       formCustomIconUrl = ''
+      formRateLimitMode = ''
+      formRateLimitMaxCooldownSec = 0
       checkKey = ''
       checkModelId = ''
       validationResult = null
@@ -299,6 +305,8 @@
       type: selectedType,
       urlSuffix: formUrlSuffix.trim(),
       customIconUrl: formCustomIconUrl.trim() || undefined,
+      rateLimitMode: formRateLimitMode || undefined,
+      rateLimitMaxCooldownSec: Number(formRateLimitMaxCooldownSec) || 0,
       limits: nodeLimitsPatchOf(limitsDraft),
     })).finally(() => {
       submitting = false
@@ -628,6 +636,40 @@
             <p class="text-[10px] text-text-muted mt-0.5">
               Accepts https://... or /providers/... asset paths. Auto-detects when empty.
             </p>
+          </div>
+
+          <div class="space-y-2">
+            <div>
+              <label for="compat-rate-limit-mode" class="block text-xs font-semibold text-text-main mb-1">
+                Rate limit cooldown
+              </label>
+              <select
+                id="compat-rate-limit-mode"
+                bind:value={formRateLimitMode}
+                class="w-full px-3 py-2 text-xs rounded-lg border border-border bg-surface text-text-main focus:outline-none focus:border-brand-500 cursor-pointer"
+              >
+                <option value="">Default (provider)</option>
+                <option value="account">Account-wide</option>
+                <option value="model">Per model</option>
+                <option value="off">Off (no cooldown)</option>
+              </select>
+              <p class="text-[10px] text-text-muted mt-0.5">
+                Applied to this node's keys; per model avoids freezing sibling models.
+              </p>
+            </div>
+            <div>
+              <label for="compat-rate-limit-max" class="block text-xs font-semibold text-text-main mb-1">
+                Max cooldown (seconds, 0 = default)
+              </label>
+              <input
+                id="compat-rate-limit-max"
+                type="number"
+                min="0"
+                max="3600"
+                bind:value={formRateLimitMaxCooldownSec}
+                class="w-full px-3 py-2 text-xs rounded-lg border border-border bg-surface text-text-main focus:outline-none focus:border-brand-500"
+              />
+            </div>
           </div>
 
           <div class="pt-1">

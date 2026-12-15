@@ -121,14 +121,31 @@ func (h *ChatHandler) recordModelCooldown(ctx context.Context, provider, model, 
 	// windows on this connection, so the lock would only block the next
 	// request. (The model cooldown badge below is still written, so the
 	// dashboard keeps showing the upstream condition.)
-	if connID != "" && !h.connectionIgnoresRateLimitByID(connID) {
-		lockKey := canonicalLockModel(provider, model)
-		cooldownSec := modelCooldownLockSec(ue)
-		if err := h.Repo.LockConnectionModel(ctx, connID, lockKey, cooldownSec, 0); err != nil {
-			log.Warn("cooldown", "model lock failed", "conn", connID, "provider", provider, "model", model, "error", err)
-		}
-		if lockKey != model {
-			_ = h.Repo.LockConnectionModel(ctx, connID, model, cooldownSec, 0)
+	if connID != "" {
+		policy := h.connectionRateLimitPolicyByID(ctx, provider, connID)
+		if policy.Mode != providers.RateLimitModeOff {
+			lockKey := canonicalLockModel(provider, model)
+			cooldownSec := modelCooldownLockSec(ue)
+			if ue.StatusCode != http.StatusNotFound {
+				cooldownSec = policy.CapRateLimitCooldown(cooldownSec)
+			}
+			if cooldownSec > 0 {
+				if policy.Mode == providers.RateLimitModeModel {
+					if err := h.Repo.LockConnectionModelScoped(ctx, connID, lockKey, cooldownSec, 0); err != nil {
+						log.Warn("cooldown", "model lock failed", "conn", connID, "provider", provider, "model", model, "error", err)
+					}
+					if lockKey != model {
+						_ = h.Repo.LockConnectionModelScoped(ctx, connID, model, cooldownSec, 0)
+					}
+				} else {
+					if err := h.Repo.LockConnectionModel(ctx, connID, lockKey, cooldownSec, 0); err != nil {
+						log.Warn("cooldown", "model lock failed", "conn", connID, "provider", provider, "model", model, "error", err)
+					}
+					if lockKey != model {
+						_ = h.Repo.LockConnectionModel(ctx, connID, model, cooldownSec, 0)
+					}
+				}
+			}
 		}
 	}
 

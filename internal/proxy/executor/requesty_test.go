@@ -258,3 +258,67 @@ func TestForwardRequesty_StickySessionAffinity(t *testing.T) {
 		t.Fatalf("rewritten body lost fields: %+v", parsed)
 	}
 }
+
+func TestRequestyTelemetryCooldownIsShortScopedAndCapped(t *testing.T) {
+	tel := &requestyTelemetryStore{stats: map[string]providers.RequestyRuntimeStats{}}
+	now := time.Date(2026, 12, 15, 6, 0, 0, 0, time.UTC)
+	const variant = "deepinfra/deepseek-v4.1-flash-1017"
+
+	tel.recordFailureFor("conn-a", variant, http.StatusTooManyRequests, false, now, 0)
+	st := tel.snapshotFor("conn-a", variant)
+	if d := st.CooldownUntil.Sub(now); d != requestyCooldownBase {
+		t.Fatalf("first cooldown = %v, want %v", d, requestyCooldownBase)
+	}
+	if other := tel.snapshotFor("conn-b", variant); !other.CooldownUntil.IsZero() {
+		t.Fatalf("conn-b inherited conn-a cooldown: %+v", other)
+	}
+	// Repeated failures escalate but stay under the short ceiling.
+	for i := 0; i < 8; i++ {
+		tel.recordFailureFor("conn-a", variant, http.StatusTooManyRequests, false, now, 0)
+	}
+	st = tel.snapshotFor("conn-a", variant)
+	if d := st.CooldownUntil.Sub(now); d != requestyCooldownMax {
+		t.Fatalf("escalated cooldown = %v, want cap %v", d, requestyCooldownMax)
+	}
+	// An explicit operator ceiling lowers the cap further: the second failure
+	// would be 10s but the 7s ceiling wins.
+	now2 := now.Add(time.Minute)
+	tel.recordFailureFor("conn-c", variant, http.StatusTooManyRequests, false, now2, 7*time.Second)
+	tel.recordFailureFor("conn-c", variant, http.StatusTooManyRequests, false, now2, 7*time.Second)
+	st = tel.snapshotFor("conn-c", variant)
+	if d := st.CooldownUntil.Sub(now2); d != 7*time.Second {
+		t.Fatalf("explicit cap cooldown = %v, want 7s", d)
+	}
+}
+
+func TestRequestyTelemetryCacheStatsStayPerConnection(t *testing.T) {
+	tel := &requestyTelemetryStore{stats: map[string]providers.RequestyRuntimeStats{}}
+	now := time.Date(2026, 12, 15, 6, 0, 0, 0, time.UTC)
+	const variant = "deepinfra/deepseek-v4.1-flash-1017"
+
+	tel.recordSuccessFor("conn-a", variant, 120, 1000, 800, now)
+	tel.recordSuccessFor("conn-a", variant, 140, 1000, 600, now.Add(time.Second))
+	got := tel.snapshotFor("conn-a", variant)
+	if !got.CacheObserved || got.CacheHitRate <= 0 {
+		t.Fatalf("conn-a cache telemetry lost: %+v", got)
+	}
+	if got.Samples != 2 || got.CooldownUntil != (time.Time{}) {
+		t.Fatalf("conn-a stats = %+v", got)
+	}
+	if other := tel.snapshotFor("conn-b", variant); other.Samples != 0 || other.CacheObserved {
+		t.Fatalf("conn-b inherited conn-a cache telemetry: %+v", other)
+	}
+}
+
+func TestRequestyTelemetryMapBounded(t *testing.T) {
+	tel := &requestyTelemetryStore{stats: make(map[string]providers.RequestyRuntimeStats)}
+	now := time.Date(2026, 12, 15, 6, 0, 0, 0, time.UTC)
+	for i := 0; i < requestyTelemetryMaxEntries+10; i++ {
+		key := fmt.Sprintf("conn-%d\x00variant", i)
+		tel.stats[key] = providers.RequestyRuntimeStats{LastSeen: now.Add(time.Duration(i) * time.Second)}
+	}
+	tel.recordFailureFor("conn-new", "variant", http.StatusTooManyRequests, false, now.Add(2*requestyTelemetryTTL), 0)
+	if len(tel.stats) > requestyTelemetryMaxEntries {
+		t.Fatalf("telemetry map size = %d, want <= %d", len(tel.stats), requestyTelemetryMaxEntries)
+	}
+}

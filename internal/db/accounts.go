@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-const modelLockPrefix = "modelLock_"
+const (
+	modelLockPrefix    = "modelLock_"
+	modelBackoffPrefix = "modelBackoff_"
+)
 
 // modelLockDataKey builds the JSON key used to store a model lock in the
 // providerConnections.data blob. Matches Next.js flat field key format
@@ -17,6 +20,13 @@ func modelLockDataKey(model string) string {
 	// Quote the path segment so a model containing '.', '"', '[', ']' etc.
 	// is treated as a literal key name, not JSON path syntax.
 	return "$.\"" + modelLockPrefix + model + "\""
+}
+
+// modelBackoffDataKey is the per-model backoff counter used by rate-limit mode
+// "model", so a model-scoped 429 does not escalate the shared connection
+// backoffLevel and prolong sibling models' retry windows.
+func modelBackoffDataKey(model string) string {
+	return "$.\"" + modelBackoffPrefix + model + "\""
 }
 
 // LockConnectionModel stores a per-connection model lock in the
@@ -34,6 +44,44 @@ func (r *Repo) LockConnectionModel(ctx context.Context, connID, model string, du
 		return fmt.Errorf("lock connection model %s/%s: %w", connID, model, err)
 	}
 	return nil
+}
+
+// LockConnectionModelScoped is LockConnectionModel for rate-limit mode "model":
+// it writes modelLock_<model> and a per-model modelBackoff_<model> counter while
+// leaving the shared $.backoffLevel alone. The shared field feeds connection-wide
+// retry durations, so a per-model 429 must not move it.
+func (r *Repo) LockConnectionModelScoped(ctx context.Context, connID, model string, durationSec int, backoffLevel int) error {
+	lockedUntil := time.Now().UTC().Add(time.Duration(durationSec) * time.Second).Format(time.RFC3339)
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := r.db.ExecContext(ctx,
+		`UPDATE providerConnections SET data = json_set(data, ?, ?, ?, ?), updatedAt = ? WHERE id = ?`,
+		modelLockDataKey(model), lockedUntil, modelBackoffDataKey(model), backoffLevel, now, connID,
+	)
+	if err != nil {
+		return fmt.Errorf("lock connection model scoped %s/%s: %w", connID, model, err)
+	}
+	return nil
+}
+
+// GetConnectionModelBackoffLevel reads the per-model backoff counter written by
+// LockConnectionModelScoped. Missing/malformed values report 0.
+func (r *Repo) GetConnectionModelBackoffLevel(ctx context.Context, connID, model string) int {
+	if connID == "" || model == "" {
+		return 0
+	}
+	var rawData string
+	if err := r.db.QueryRowContext(ctx, "SELECT data FROM providerConnections WHERE id = ?", connID).Scan(&rawData); err != nil {
+		return 0
+	}
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(rawData), &raw); err != nil {
+		return 0
+	}
+	level, ok := raw[modelBackoffPrefix+model].(float64)
+	if !ok {
+		return 0
+	}
+	return int(level)
 }
 
 // ConnectionCooldownUntil reads the account-scoped quota cooldown a connection
@@ -84,6 +132,40 @@ func ConnectionErrorStatus(rawData string) (int, time.Time) {
 // rateLimitedUntil cooldown.
 func (r *Repo) RecordConnectionError(ctx context.Context, connID string, status int, errText string, backoffLevel int) error {
 	return r.RecordConnectionScopedError(ctx, connID, "", "", status, errText, backoffLevel)
+}
+
+// RecordConnectionScopedErrorNoSharedBackoff is RecordConnectionScopedError
+// without touching the connection-wide $.backoffLevel. Rate-limit mode "model"
+// uses it so a per-model 429 cannot inflate sibling models' retry window; the
+// per-model counter lives in modelBackoff_<model> (LockConnectionModelScoped).
+func (r *Repo) RecordConnectionScopedErrorNoSharedBackoff(ctx context.Context, connID, model, source string, status int, errText string) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	lastError := map[string]any{
+		"status":    status,
+		"message":   errText,
+		"timestamp": now,
+	}
+	if model != "" {
+		lastError["model"] = model
+	}
+	if source != "" {
+		lastError["source"] = source
+	}
+	payload, err := json.Marshal(lastError)
+	if err != nil {
+		return fmt.Errorf("marshal last error for %s: %w", connID, err)
+	}
+	_, err = r.db.ExecContext(ctx,
+		`UPDATE providerConnections SET data = json_set(data,
+			'$.lastError', json(?),
+			'$.status', 'error'),
+			updatedAt = ? WHERE id = ?`,
+		string(payload), now, connID,
+	)
+	if err != nil {
+		return fmt.Errorf("record connection error %s: %w", connID, err)
+	}
+	return nil
 }
 
 // RecordConnectionScopedError stores the error message, status, model, and source
@@ -193,7 +275,7 @@ func (r *Repo) ClearConnectionModelLocks(ctx context.Context, connID string) err
 	}
 	changed := false
 	for k := range dataMap {
-		if strings.HasPrefix(k, modelLockPrefix) && dataMap[k] != nil {
+		if (strings.HasPrefix(k, modelLockPrefix) || strings.HasPrefix(k, modelBackoffPrefix)) && dataMap[k] != nil {
 			dataMap[k] = nil
 			changed = true
 		}
@@ -248,8 +330,8 @@ func (r *Repo) IsConnectionModelLocked(ctx context.Context, connID, model string
 func (r *Repo) UnlockConnectionModel(ctx context.Context, connID, model string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err := r.db.ExecContext(ctx,
-		`UPDATE providerConnections SET data = json_set(data, ?, json('null'), '$.backoffLevel', 0), updatedAt = ? WHERE id = ?`,
-		modelLockDataKey(model), now, connID,
+		`UPDATE providerConnections SET data = json_set(data, ?, json('null'), ?, 0, '$.backoffLevel', 0), updatedAt = ? WHERE id = ?`,
+		modelLockDataKey(model), modelBackoffDataKey(model), now, connID,
 	)
 	if err != nil {
 		return fmt.Errorf("unlock connection model %s/%s: %w", connID, model, err)
@@ -277,7 +359,7 @@ func (r *Repo) ResetConnectionHealthState(ctx context.Context, connID string) er
 	dataMap["backoffLevel"] = 0
 
 	for k := range dataMap {
-		if strings.HasPrefix(k, modelLockPrefix) {
+		if strings.HasPrefix(k, modelLockPrefix) || strings.HasPrefix(k, modelBackoffPrefix) {
 			dataMap[k] = nil
 		}
 	}
@@ -496,6 +578,7 @@ func (r *Repo) clearProviderModelLocks(ctx context.Context, provider string) err
 
 func (r *Repo) clearSpecificModelLock(ctx context.Context, provider, model string) error {
 	key := modelLockDataKey(model)
+	backoffKey := modelBackoffDataKey(model)
 	pairs, err := r.listConnectionData("SELECT id, data FROM providerConnections WHERE provider = ?", provider)
 	if err != nil {
 		return err
@@ -506,8 +589,8 @@ func (r *Repo) clearSpecificModelLock(ctx context.Context, provider, model strin
 			continue
 		}
 		if _, err := r.db.ExecContext(ctx,
-			`UPDATE providerConnections SET data = json_set(data, ?, json('null'), '$.backoffLevel', 0), updatedAt = ? WHERE id = ?`,
-			key, nowUTC(), p.id,
+			`UPDATE providerConnections SET data = json_set(data, ?, json('null'), ?, 0, '$.backoffLevel', 0), updatedAt = ? WHERE id = ?`,
+			key, backoffKey, nowUTC(), p.id,
 		); err != nil {
 			return fmt.Errorf("clear lock %s on %s: %w", key, p.id, err)
 		}
@@ -554,7 +637,8 @@ func checkConnectionModelLock(data string, model string) bool {
 	return time.Now().UTC().Before(t)
 }
 
-// listModelLockJSONKeys returns all top-level JSON keys starting with modelLockPrefix.
+// listModelLockJSONKeys returns all top-level JSON keys starting with
+// modelLockPrefix or modelBackoffPrefix.
 func listModelLockJSONKeys(data string) []string {
 	var raw map[string]any
 	if err := json.Unmarshal([]byte(data), &raw); err != nil {
@@ -562,7 +646,8 @@ func listModelLockJSONKeys(data string) []string {
 	}
 	var keys []string
 	for k := range raw {
-		if len(k) > len(modelLockPrefix) && k[:len(modelLockPrefix)] == modelLockPrefix {
+		if (len(k) > len(modelLockPrefix) && k[:len(modelLockPrefix)] == modelLockPrefix) ||
+			(len(k) > len(modelBackoffPrefix) && k[:len(modelBackoffPrefix)] == modelBackoffPrefix) {
 			keys = append(keys, k)
 		}
 	}

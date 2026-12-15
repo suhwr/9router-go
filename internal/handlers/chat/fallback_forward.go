@@ -101,6 +101,7 @@ func (h *ChatHandler) tryForwardWithConnection(f forwardRequestParams) error {
 	ctx, w := f.Ctx, f.W
 	provider, model := f.Provider, f.Model
 	connectionID, connData := f.ConnectionID, f.ConnData
+	rateLimitMaxCooldown := time.Duration(rateLimitPolicyForData(connData, provider).EffectiveMaxCooldownSec()) * time.Second
 	// authType is a DB column, not part of the data blob; ForwardMinimaxCode
 	// needs it to tell a desktop-app lease connection from an OAuth one.
 	authType := ""
@@ -849,17 +850,18 @@ func (h *ChatHandler) tryForwardWithConnection(f forwardRequestParams) error {
 				}
 				return ""
 			}(),
-			SessionID:      sessionID,
-			ToolNameMap:    claudeToolMap,
-			ClaudeClient:   endpoint == "/v1/v1/messages" || endpoint == "/v1/messages",
-			TranslateResp:  translateResponse,
-			UpstreamClaude: upstreamClaude && !claudeNative,
-			ResponseBuf:    &streamNoteWriter{w: &metrics.ResponseBuf, note: metrics.NoteOutput},
-			StartTime:      start,
-			TTFT:           &metrics.TTFT,
-			ProxyURL:       subprocessProxyURL(connData),
-			WebSearch:      h.WebSearch,
-			WebFetch:       h.WebFetch,
+			SessionID:            sessionID,
+			RateLimitMaxCooldown: rateLimitMaxCooldown,
+			ToolNameMap:          claudeToolMap,
+			ClaudeClient:         endpoint == "/v1/v1/messages" || endpoint == "/v1/messages",
+			TranslateResp:        translateResponse,
+			UpstreamClaude:       upstreamClaude && !claudeNative,
+			ResponseBuf:          &streamNoteWriter{w: &metrics.ResponseBuf, note: metrics.NoteOutput},
+			StartTime:            start,
+			TTFT:                 &metrics.TTFT,
+			ProxyURL:             subprocessProxyURL(connData),
+			WebSearch:            h.WebSearch,
+			WebFetch:             h.WebFetch,
 		}
 		if provider == "agy-acp" {
 			acpData := map[string]any{}
@@ -931,13 +933,14 @@ func (h *ChatHandler) tryForwardWithConnection(f forwardRequestParams) error {
 						}
 						return ""
 					}(),
-					SessionID:      sessionID,
-					ToolNameMap:    claudeToolMap,
-					UpstreamClaude: upstreamClaude && !claudeNative,
-					ResponseBuf:    &streamNoteWriter{w: &metrics.ResponseBuf, note: metrics.NoteOutput},
-					StartTime:      start,
-					TTFT:           &metrics.TTFT,
-					ProxyURL:       subprocessProxyURL(connData),
+					SessionID:            sessionID,
+					RateLimitMaxCooldown: rateLimitMaxCooldown,
+					ToolNameMap:          claudeToolMap,
+					UpstreamClaude:       upstreamClaude && !claudeNative,
+					ResponseBuf:          &streamNoteWriter{w: &metrics.ResponseBuf, note: metrics.NoteOutput},
+					StartTime:            start,
+					TTFT:                 &metrics.TTFT,
+					ProxyURL:             subprocessProxyURL(connData),
 				}
 				if provider == "agy-acp" {
 					acpData := map[string]any{}

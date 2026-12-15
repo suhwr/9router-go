@@ -1,19 +1,18 @@
 /**
- * The per-connection "Ignore rate limit" toggle must round-trip through the
+ * The per-connection rate-limit policy control must round-trip through the
  * real dashboard.
  *
- * The flag (`data.ignoreRateLimit`) keeps a connection serving while its
- * account-scoped rate-limit cooldown is active. The unit tests cover the
- * backend merge semantics, and `bun test src` covers the modal's submit
- * payload shape — but neither renders the component, so a wiring typo in
- * either modal (a state variable never sent, a seeded value never read back)
- * ships silently (§6.H.1: a new form control whose value is submitted to the
- * API needs a live test).
+ * Two controls replaced the old binary "Ignore rate limit" checkbox: a scope
+ * select (`account`, `model`, `off`, or provider default) and an optional
+ * cooldown ceiling in seconds. The backend unit tests cover merge semantics,
+ * and `bun test src` covers types — but neither renders the component, so a
+ * wiring typo in either modal (a state variable never sent, a seeded value
+ * never read back) ships silently (§6.H.1).
  *
- * The contract pinned here: the Edit modal's checkbox reflects the stored
- * value, checking it and saving writes `ignoreRateLimit: true` to the row the
- * server returns, unchecking it removes the flag, and the value survives a
- * reload (so it comes from the server, not from client state).
+ * The contract pinned here: the Edit modal reads the stored mode/ceiling from
+ * the row, changing them and saving writes rateLimitMode/rateLimitMaxCooldownSec
+ * to the server, they survive a reload, and clearing restores the provider
+ * default. The Add modal's separate state/submit path is covered too.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
@@ -34,22 +33,20 @@ const CONNECTION_NAME_ADDED = 'rl-e2e-added'
 let app: Dashboard
 let page: Page
 
-/**
- * Polls the server's connection list for one row. The modal closes as soon as
- * the create/update POST resolves, which is not the same instant the list
- * endpoint reflects it, so the assertions wait for the row rather than reading
- * a snapshot that can be one millisecond stale.
- */
-async function waitForRow(
-  provider: string,
-  name: string,
-  timeoutMs = 10_000,
-): Promise<{ ignoreRateLimit?: unknown }> {
+interface ConnectionRow {
+  provider: string
+  name: string | null
+  ignoreRateLimit?: unknown
+  rateLimitMode?: unknown
+  rateLimitMaxCooldownSec?: unknown
+}
+
+async function waitForRow(provider: string, name: string, timeoutMs = 10_000): Promise<ConnectionRow> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
     const res = await page.request.get(`${app.baseURL}/api/connections`)
     if (!res.ok()) throw new Error(`GET /api/connections = ${res.status()}`)
-    const rows = (await res.json()) as { provider: string; name: string | null; ignoreRateLimit?: unknown }[]
+    const rows = (await res.json()) as ConnectionRow[]
     const row = rows.find((r) => r.provider === provider && r.name === name)
     if (row) return row
     if (Date.now() > deadline) throw new Error(`row ${provider}/${name} not returned by the server`)
@@ -83,7 +80,7 @@ afterAll(async () => {
   await app?.stop()
 })
 
-describe('per-connection ignore-rate-limit toggle', () => {
+describe('per-connection rate-limit policy', () => {
   /**
    * The Add modal probes the key before saving (`/api/providers/validate`);
    * the "not supported" answer is the honest one for a fake key and keeps the
@@ -99,7 +96,7 @@ describe('per-connection ignore-rate-limit toggle', () => {
     )
   }
 
-  test('a connection added with the toggle on carries the flag', async () => {
+  test('a connection added with mode=off carries the policy', async () => {
     interceptProviderProbe()
 
     await page.goto(`${app.baseURL}/dashboard/providers/${PROVIDER_ID_EMPTY}`)
@@ -107,45 +104,57 @@ describe('per-connection ignore-rate-limit toggle', () => {
 
     await page.locator('#connName').fill(CONNECTION_NAME_ADDED)
     await page.locator('#connApiKey').fill('sk-e2e-not-a-real-key')
-    // The add modal's copy of the same control: the wiring here is a separate
-    // state variable in a separate submit path.
-    await page.getByRole('checkbox', { name: 'Ignore rate limit' }).click()
+    await page.locator('#connRateLimitMode').selectOption('off')
     await page.getByRole('button', { name: 'Save' }).click()
     await page.getByRole('button', { name: 'Save' }).waitFor({ state: 'hidden' })
 
     const row = await waitForRow(PROVIDER_ID_EMPTY, CONNECTION_NAME_ADDED)
+    expect(row.rateLimitMode).toBe('off')
     expect(row.ignoreRateLimit).toBe(true)
   }, 120_000)
 
-  test('the checkbox round-trips through the server and survives a reload', async () => {
-    const toggle = () => page.getByRole('checkbox', { name: 'Ignore rate limit' })
+  test('the mode and ceiling round-trip through the server and survive a reload', async () => {
+    const mode = () => page.locator('#edit-conn-rate-limit-mode')
+    const max = () => page.locator('#edit-conn-rate-limit-max')
 
     await openEditModal()
-    // The row was seeded without the flag, so the control starts unchecked —
-    // this half fails if the modal reads the flag from anywhere but the row.
-    await expect(toggle().isChecked()).resolves.toBe(false)
+    // The row was seeded without a policy, so the select starts at provider default.
+    await expect(mode().inputValue()).resolves.toBe('')
 
-    await toggle().click()
-    await expect(toggle().isChecked()).resolves.toBe(true)
+    await mode().selectOption('model')
+    await max().fill('30')
     await page.getByRole('button', { name: 'Save' }).click()
     await page.getByRole('button', { name: 'Save' }).waitFor({ state: 'hidden' })
 
-    // The value reached the server, not just the client state.
-    expect((await waitForRow(PROVIDER_ID, CONNECTION_NAME)).ignoreRateLimit).toBe(true)
+    // The values reached the server, not just the client state.
+    let row = await waitForRow(PROVIDER_ID, CONNECTION_NAME)
+    expect(row.rateLimitMode).toBe('model')
+    expect(row.rateLimitMaxCooldownSec).toBe(30)
 
-    // And it comes back from the server: a reload drops every piece of
+    // And they come back from the server: a reload drops every piece of
     // client state before the modal is opened again.
     await page.reload()
     await page.getByRole('button', { name: 'Actions for this connection' }).first().waitFor({ state: 'visible' })
     await openEditModal()
-    await expect(toggle().isChecked()).resolves.toBe(true)
+    await expect(mode().inputValue()).resolves.toBe('model')
+    await expect(max().inputValue()).resolves.toBe('30')
 
-    await toggle().click()
-    await expect(toggle().isChecked()).resolves.toBe(false)
+    // mode=off is the replacement for the old ignore-rate-limit toggle.
+    await mode().selectOption('off')
     await page.getByRole('button', { name: 'Save' }).click()
     await page.getByRole('button', { name: 'Save' }).waitFor({ state: 'hidden' })
+    row = await waitForRow(PROVIDER_ID, CONNECTION_NAME)
+    expect(row.rateLimitMode).toBe('off')
+    expect(row.ignoreRateLimit).toBe(true)
 
-    // Turning it off removes the flag: an omitted field means "no flag".
-    expect((await waitForRow(PROVIDER_ID, CONNECTION_NAME)).ignoreRateLimit).toBeFalsy()
+    // Clearing restores the provider default.
+    await openEditModal()
+    await mode().selectOption('')
+    await max().fill('0')
+    await page.getByRole('button', { name: 'Save' }).click()
+    await page.getByRole('button', { name: 'Save' }).waitFor({ state: 'hidden' })
+    row = await waitForRow(PROVIDER_ID, CONNECTION_NAME)
+    expect(row.rateLimitMode).toBeUndefined()
+    expect(row.rateLimitMaxCooldownSec).toBeUndefined()
   }, 120_000)
 })

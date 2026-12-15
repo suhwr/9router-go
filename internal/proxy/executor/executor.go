@@ -22,25 +22,30 @@ type LeaseStore interface {
 
 // Request holds all inputs for an executor.
 type Request struct {
-	Ctx            context.Context
-	Client         *http.Client
-	Config         *providers.ProviderConfig
-	Provider       string // canonical provider id; provider-scoped wire rules key off it
-	APIKey         string
-	Body           []byte
-	IsStream       bool
-	ClaudeClient   bool // /v1/messages client: body is Claude Messages, response must be translated back
-	TranslateResp  bool
-	ConnectionID   string            // for OAuth refresh by fallback
-	AuthType       string            // connection authType column ("oauth", "mcode-lease", ...)
-	APIKeyID       string            // authenticated key id for signature scoping
-	SessionID      string            // client session / conversation id
-	Leases         LeaseStore        // cross-process lease backend (nil = memory only)
-	ConnData       map[string]any    // connection providerSpecificData (e.g. fingerprintId for client cloaking)
-	ModelName      string            // extracted model name
-	Endpoint       string            // custom URL override (azure)
-	ToolNameMap    map[string]string // claude OAuth tool-cloak map (suffixed -> original)
-	UpstreamClaude bool              // upstream responds in Claude format while client sent OpenAI format
+	Ctx           context.Context
+	Client        *http.Client
+	Config        *providers.ProviderConfig
+	Provider      string // canonical provider id; provider-scoped wire rules key off it
+	APIKey        string
+	Body          []byte
+	IsStream      bool
+	ClaudeClient  bool // /v1/messages client: body is Claude Messages, response must be translated back
+	TranslateResp bool
+	ConnectionID  string // for OAuth refresh by fallback
+	AuthType      string // connection authType column ("oauth", "mcode-lease", ...)
+	APIKeyID      string // authenticated key id for signature scoping
+	SessionID     string // client session / conversation id
+	// RateLimitMaxCooldown is the connection's configured rate-limit cooldown
+	// ceiling (0 = provider/executor default). Executors with their own
+	// in-memory variant cooldowns clamp to it so an operator's shorter window
+	// is honoured there too.
+	RateLimitMaxCooldown time.Duration
+	Leases               LeaseStore        // cross-process lease backend (nil = memory only)
+	ConnData             map[string]any    // connection providerSpecificData (e.g. fingerprintId for client cloaking)
+	ModelName            string            // extracted model name
+	Endpoint             string            // custom URL override (azure)
+	ToolNameMap          map[string]string // claude OAuth tool-cloak map (suffixed -> original)
+	UpstreamClaude       bool              // upstream responds in Claude format while client sent OpenAI format
 	// LiftReasoningAliases marks a lane whose upstream streams thinking under
 	// the vendor aliases (reasoning / reasoning_details[]) instead of
 	// reasoning_content (OpenCode Free's MiMo route); the passthrough adds

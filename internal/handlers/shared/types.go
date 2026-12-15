@@ -37,13 +37,19 @@ type ConnectionData struct {
 	ConnectionNoProxy      string `json:"connectionNoProxy,omitempty"`
 	StrictProxy            bool   `json:"strictProxy,omitempty"`
 	AllowPrivateNetworking bool   `json:"allowPrivateNetworking,omitempty"`
-	// IgnoreRateLimit mirrors data.ignoreRateLimit: keep serving this
-	// connection while its account-scoped rate-limit cooldown is active.
-	IgnoreRateLimit      bool           `json:"ignoreRateLimit,omitempty"`
-	MediaEnabled         *bool          `json:"mediaEnabled,omitempty"`
-	IsMediaActiveField   *bool          `json:"isMediaActive,omitempty"`
-	DisabledKinds        []string       `json:"disabledKinds,omitempty"`
-	ProviderSpecificData map[string]any `json:"providerSpecificData,omitempty"`
+	// IgnoreRateLimit is the legacy bypass flag: keep serving this connection
+	// while its rate-limit cooldown is active. An explicit RateLimitMode wins.
+	IgnoreRateLimit bool `json:"ignoreRateLimit,omitempty"`
+	// RateLimitMode selects the cooldown scope: account, model, or off. Empty
+	// inherits the provider default (requesty: model; others: account).
+	RateLimitMode string `json:"rateLimitMode,omitempty"`
+	// RateLimitMaxCooldownSec optionally caps rate-limit cooldowns. Zero uses
+	// the mode/provider default.
+	RateLimitMaxCooldownSec int            `json:"rateLimitMaxCooldownSec,omitempty"`
+	MediaEnabled            *bool          `json:"mediaEnabled,omitempty"`
+	IsMediaActiveField      *bool          `json:"isMediaActive,omitempty"`
+	DisabledKinds           []string       `json:"disabledKinds,omitempty"`
+	ProviderSpecificData    map[string]any `json:"providerSpecificData,omitempty"`
 
 	// RefusedProxies is the set of this pool's proxy URLs the current turn has
 	// already spent, keyed by pool id.
