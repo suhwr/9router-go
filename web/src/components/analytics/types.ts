@@ -220,6 +220,37 @@ export const TABLE_OPTIONS: { value: TableView; label: string }[] = [
   { value: 'endpoint', label: 'Usage by Endpoint' },
 ]
 
+function findCatalogProvider(providerId: string) {
+  const id = providerId.trim()
+  const lower = id.toLowerCase()
+  return PROVIDER_CATALOG.find(
+    (p) => p.id === id || p.alias === id || p.id.toLowerCase() === lower || p.alias?.toLowerCase() === lower
+  )
+}
+
+/**
+ * The legacy NanoGPT setup stored traffic under the synthetic compatible-node
+ * id ("openai-compatible-chat-nanogpt"). After the native migration deletes that
+ * node, historical usage rows still carry the old id; unless resolved they show
+ * up as a raw truncated "openai-compatible-..." topology node. Resolve such an
+ * id to its catalog provider only when no live custom node owns the id, so a
+ * real operator-defined node keeps its configured name.
+ */
+export function legacyCompatibleProviderId(
+  providerId?: string | null,
+  nodes?: { id: string; name?: string }[]
+): string | null {
+  const id = (providerId || '').trim()
+  if (!id) return null
+  const lower = id.toLowerCase()
+  const node = nodes?.find((n) => n?.id === id || n?.id?.toLowerCase().trim() === lower)
+  if (node) return null
+  if (!lower.startsWith('openai-compatible-') && !lower.startsWith('anthropic-compatible-')) return null
+  const suffix = lower.replace(/^(openai|anthropic)-compatible-(?:chat-|responses-)?/, '')
+  if (!suffix || suffix === lower) return null
+  return findCatalogProvider(suffix)?.id ?? null
+}
+
 // providerDisplayName resolves a stored provider id to the label the dashboard
 // shows. Custom compatible nodes persist under a synthetic id
 // ("openai-compatible-chat-<suffix>") whose suffix can be mixed-case ("Wildy"),
@@ -235,10 +266,14 @@ export function providerDisplayName(
   const lower = id.toLowerCase()
   const node = nodes?.find((n) => n?.id === id || n?.id?.toLowerCase().trim() === lower)
   if (node?.name) return node.name
-  const cat = PROVIDER_CATALOG.find(
-    (p) => p.id === id || p.alias === id || p.id.toLowerCase() === lower || p.alias?.toLowerCase() === lower
-  )
-  return cat?.name || id
+  const cat = findCatalogProvider(id)
+  if (cat?.name) return cat.name
+  const legacy = legacyCompatibleProviderId(id, nodes)
+  if (legacy) {
+    const legacyCat = findCatalogProvider(legacy)
+    if (legacyCat?.name) return legacyCat.name
+  }
+  return id
 }
 
 export function fmt(n?: number): string {

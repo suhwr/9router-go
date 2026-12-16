@@ -9,6 +9,7 @@
   } from '../../lib/router'
   import {
     fmt,
+    legacyCompatibleProviderId,
     providerDisplayName,
     timeAgo,
     type Period,
@@ -490,7 +491,11 @@
     const resolvedName = nodeNameById.get(raw) ?? nodeNameById.get(raw.toLowerCase())
     const nodeName = formatEmailLabel(resolvedName ?? '', $emailPrivacy)
     if (nodeName) return nodeName
-    const cat = catalogIndex.get(raw.toLowerCase())
+    let cat = catalogIndex.get(raw.toLowerCase())
+    if (!cat) {
+      const legacyId = legacyCompatibleProviderId(raw, providerNodes)
+      if (legacyId) cat = catalogIndex.get(legacyId.toLowerCase())
+    }
     if (cat?.name) return cat.name
     // Only fall back to the connection label if it isn't a numeric ID (a
     // connection label like "12") and isn't an OAuth account email: an email
@@ -524,7 +529,14 @@
       if (!provId) return
       const raw = provId.trim()
       const canonical = raw.toLowerCase()
-      const cat = catalogIndex.get(canonical)
+      let cat = catalogIndex.get(canonical)
+      if (!cat) {
+        // Historical usage under a deleted legacy compatible node (for example
+        // openai-compatible-chat-nanogpt) resolves to the native catalog entry
+        // so the topology keeps one "NanoGPT" node instead of a raw truncated id.
+        const legacyId = legacyCompatibleProviderId(raw, providerNodes)
+        if (legacyId) cat = catalogIndex.get(legacyId.toLowerCase())
+      }
       if (cat?.hidden) return
 
       const targetId = cat?.id || raw

@@ -12,6 +12,7 @@ import {
   formatDuration,
   getInputTokens,
   getOutputTokens,
+  legacyCompatibleProviderId,
   providerDisplayName,
   type RequestDetailItem,
 } from './types'
@@ -119,6 +120,21 @@ describe('providerDisplayName', () => {
 
   it('resolves catalog providers by id', () => {
     expect(providerDisplayName('deepseek')).toBe('DeepSeek')
+  })
+
+  it('resolves a deleted legacy compatible node id to its native catalog provider', () => {
+    expect(providerDisplayName('openai-compatible-chat-nanogpt')).toBe('NanoGPT')
+  })
+
+  it('keeps a live compatible node label over the legacy catalog fallback', () => {
+    const nodes = [{ id: 'openai-compatible-chat-nanogpt', name: 'My Nano Endpoint' }]
+    expect(providerDisplayName('openai-compatible-chat-nanogpt', nodes)).toBe('My Nano Endpoint')
+    expect(legacyCompatibleProviderId('openai-compatible-chat-nanogpt', nodes)).toBeNull()
+  })
+
+  it('does not guess for an unrelated custom node id', () => {
+    expect(providerDisplayName('openai-compatible-chat-abc')).toBe('openai-compatible-chat-abc')
+    expect(legacyCompatibleProviderId('openai-compatible-chat-abc')).toBeNull()
   })
 
   it('passes an unknown id through unchanged', () => {

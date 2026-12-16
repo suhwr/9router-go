@@ -1,6 +1,8 @@
 package db
 
 import (
+	json "encoding/json/v2"
+	"strings"
 	"testing"
 	"time"
 )
@@ -62,5 +64,116 @@ func TestMigrateNanoGPTCompatibleNode(t *testing.T) {
 	// Idempotent second run.
 	if err := MigrateNanoGPTCompatibleNode(repo.db); err != nil {
 		t.Fatalf("second migration: %v", err)
+	}
+}
+
+func TestMigrateNanoGPTAnalyticsMergesLegacyProviderHistory(t *testing.T) {
+	repo := openEphemeralSchemaDB(t)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	const oldID = "openai-compatible-chat-nanogpt"
+
+	if _, err := repo.db.Exec(`INSERT INTO usageHistory (timestamp, provider, model, promptTokens, completionTokens, status) VALUES (?, ?, ?, ?, ?, ?)`,
+		now, oldID, "google/gemma-4-26b-a4b-it", 100, 10, "success"); err != nil {
+		t.Fatalf("seed usageHistory: %v", err)
+	}
+	if _, err := repo.db.Exec(`INSERT INTO requestDetails (id, timestamp, provider, model, connectionId, status, data) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		"req-old", now, oldID, "google/gemma-4-26b-a4b-it", "conn-nano", "success",
+		`{"provider":"`+oldID+`","model":"google/gemma-4-26b-a4b-it","tokens":{"prompt_tokens":100}}`); err != nil {
+		t.Fatalf("seed requestDetails: %v", err)
+	}
+	if _, err := repo.db.Exec(`INSERT INTO compressionAnalytics (timestamp, provider, model, mode, originalTokens, compressedTokens, tokensSaved) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		now, oldID, "google/gemma-4-26b-a4b-it", "rtk", 120, 100, 20); err != nil {
+		t.Fatalf("seed compressionAnalytics: %v", err)
+	}
+	daily := `{"requests":4,"byProvider":{"` + oldID + `":{"requests":2,"promptTokens":200,"completionTokens":20,"cachedTokens":50,"cost":0.5,"errors":1},"nanogpt":{"requests":2,"promptTokens":100,"completionTokens":10,"cachedTokens":0,"cost":0.25,"errors":0}},"providers":{"` + oldID + `":{"requests":2,"promptTokens":200,"completionTokens":20,"models":{"m1":{"requests":2,"promptTokens":200,"completionTokens":20}}},"nanogpt":{"requests":2,"promptTokens":100,"completionTokens":10,"models":{"m1":{"requests":2,"promptTokens":100,"completionTokens":10}}}},"byModel":{"m1|` + oldID + `":{"requests":2,"promptTokens":200,"rawModel":"m1","provider":"` + oldID + `"},"m1|nanogpt":{"requests":2,"promptTokens":100,"rawModel":"m1","provider":"nanogpt"}},"byApiKey":{"k|m1|` + oldID + `":{"requests":2,"promptTokens":200,"rawModel":"m1","provider":"` + oldID + `","apiKey":"k"}},"byEndpoint":{"/v1/chat/completions|m1|` + oldID + `":{"requests":2,"promptTokens":200,"endpoint":"/v1/chat/completions","rawModel":"m1","provider":"` + oldID + `"}},"byAccount":{"conn-nano":{"requests":2,"promptTokens":200,"rawModel":"m1","provider":"` + oldID + `"}}}`
+	if err := repo.UpsertUsageDaily("2026-12-16", daily); err != nil {
+		t.Fatalf("seed usageDaily: %v", err)
+	}
+
+	if err := MigrateNanoGPTCompatibleNode(repo.db); err != nil {
+		t.Fatalf("MigrateNanoGPTCompatibleNode: %v", err)
+	}
+	var provider string
+	if err := repo.db.QueryRow(`SELECT provider FROM usageHistory WHERE model = 'google/gemma-4-26b-a4b-it' AND promptTokens = 100`).Scan(&provider); err != nil {
+		t.Fatalf("read usageHistory: %v", err)
+	}
+	if provider != "nanogpt" {
+		t.Errorf("usageHistory provider = %q, want nanogpt", provider)
+	}
+	var detailProvider string
+	if err := repo.db.QueryRow(`SELECT provider FROM requestDetails WHERE id = 'req-old'`).Scan(&detailProvider); err != nil {
+		t.Fatalf("read requestDetails: %v", err)
+	}
+	if detailProvider != "nanogpt" {
+		t.Errorf("requestDetails provider = %q, want nanogpt", detailProvider)
+	}
+	var detailData string
+	if err := repo.db.QueryRow(`SELECT data FROM requestDetails WHERE id = 'req-old'`).Scan(&detailData); err != nil {
+		t.Fatalf("read requestDetails data: %v", err)
+	}
+	if !strings.Contains(detailData, `"provider":"nanogpt"`) {
+		t.Errorf("requestDetails payload provider not rewritten: %s", detailData)
+	}
+	if err := repo.db.QueryRow(`SELECT provider FROM compressionAnalytics LIMIT 1`).Scan(&provider); err != nil {
+		t.Fatalf("read compressionAnalytics: %v", err)
+	}
+	if provider != "nanogpt" {
+		t.Errorf("compressionAnalytics provider = %q, want nanogpt", provider)
+	}
+	rawDaily, err := repo.GetUsageDaily("2026-12-16")
+	if err != nil {
+		t.Fatalf("read daily: %v", err)
+	}
+	var day map[string]any
+	if err := json.Unmarshal([]byte(rawDaily), &day); err != nil {
+		t.Fatalf("decode daily: %v", err)
+	}
+	bp := day["byProvider"].(map[string]any)
+	if _, exists := bp[oldID]; exists {
+		t.Errorf("legacy key still in byProvider: %s", rawDaily)
+	}
+	entry := bp["nanogpt"].(map[string]any)
+	if requests := entry["requests"].(float64); requests != 4 {
+		t.Errorf("merged byProvider requests = %v, want 4", requests)
+	}
+	if errors := entry["errors"].(float64); errors != 1 {
+		t.Errorf("merged byProvider errors = %v, want 1", errors)
+	}
+	provs := day["providers"].(map[string]any)
+	if _, exists := provs[oldID]; exists {
+		t.Errorf("legacy key still in providers: %s", rawDaily)
+	}
+	models := provs["nanogpt"].(map[string]any)["models"].(map[string]any)
+	if got := models["m1"].(map[string]any)["requests"].(float64); got != 4 {
+		t.Errorf("merged providers.models requests = %v, want 4", got)
+	}
+	byModel := day["byModel"].(map[string]any)
+	if _, exists := byModel["m1|nanogpt"]; !exists {
+		t.Errorf("byModel not re-keyed to nanogpt: %s", rawDaily)
+	}
+	if got := byModel["m1|nanogpt"].(map[string]any)["requests"].(float64); got != 4 {
+		t.Errorf("merged byModel requests = %v, want 4", got)
+	}
+	byApiKey := day["byApiKey"].(map[string]any)
+	if _, exists := byApiKey["k|m1|nanogpt"]; !exists {
+		t.Errorf("byApiKey not re-keyed to nanogpt: %s", rawDaily)
+	}
+	byEndpoint := day["byEndpoint"].(map[string]any)
+	if _, exists := byEndpoint["/v1/chat/completions|m1|nanogpt"]; !exists {
+		t.Errorf("byEndpoint not re-keyed to nanogpt: %s", rawDaily)
+	}
+	if prov := day["byAccount"].(map[string]any)["conn-nano"].(map[string]any)["provider"]; prov != "nanogpt" {
+		t.Errorf("byAccount provider = %v, want nanogpt", prov)
+	}
+	// Idempotent second run.
+	if err := MigrateNanoGPTCompatibleNode(repo.db); err != nil {
+		t.Fatalf("second migration: %v", err)
+	}
+	rawDaily2, err := repo.GetUsageDaily("2026-12-16")
+	if err != nil {
+		t.Fatalf("read daily after second migration: %v", err)
+	}
+	if rawDaily2 != rawDaily {
+		t.Errorf("second migration changed daily row:\n%s\n%s", rawDaily, rawDaily2)
 	}
 }

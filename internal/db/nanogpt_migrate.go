@@ -47,17 +47,17 @@ func MigrateNanoGPTCompatibleNode(db *sql.DB) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if len(nodeIDs) == 0 {
-		return nil
-	}
-
-	now := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, oldID := range nodeIDs {
+		now := time.Now().UTC().Format(time.RFC3339Nano)
 		if err := migrateNanoGPTNode(db, oldID, now); err != nil {
 			return err
 		}
 	}
-	return nil
+	// Rewrite historical analytics recorded under the legacy compatible node id
+	// (usageHistory, requestDetails, usageDaily, compressionAnalytics) so the
+	// dashboard topology and usage tables show one canonical NanoGPT provider.
+	// This also runs when the node is already gone (an upgraded database).
+	return rewriteNanoGPTLegacyAnalytics(db)
 }
 
 func isNanoGPTCompatibleNode(id, name, rawData string) bool {
@@ -160,6 +160,13 @@ func migrateNanoGPTNode(db *sql.DB, oldID, now string) error {
 		return fmt.Errorf("delete nanogpt node: %w", err)
 	}
 	_, _ = tx.Exec(`DELETE FROM kv WHERE key LIKE ?`, oldID+"|%")
+
+	// Keep historical analytics attached to the native provider id rather than
+	// the deleted compatible node. Doing this in the same transaction avoids a
+	// half-migrated state where connections moved but topology rows did not.
+	if err := rewriteLegacyNanoGPTAnalytics(tx, map[string]bool{oldID: true}); err != nil {
+		return err
+	}
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit nanogpt migration: %w", err)
