@@ -127,6 +127,7 @@ var ProviderAliases = map[string]string{
 	// models.dev files Together under "togetherai" and the Codex OAuth lane
 	// serves OpenAI's own catalog (gpt-daybreak-* carry their API windows there).
 	"together":     "togetherai",
+	"nanogpt":      "nano-gpt",
 	"codex":        "openai",
 	"kilo-gateway": "kilo",
 	"github":       "github-copilot",

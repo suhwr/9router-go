@@ -510,6 +510,14 @@ func (h *DashboardHandler) writeConnectionModels(w http.ResponseWriter, r *http.
 			})
 			return
 		}
+		if conn.Provider == "nanogpt" && r.URL.Query().Get("raw") != "1" {
+			handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
+				"provider":     conn.Provider,
+				"connectionId": conn.ID,
+				"models":       withModelCapabilities(conn.Provider, providers.NormalizeNanoGPTModels(items)),
+			})
+			return
+		}
 		handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
 			"provider":     conn.Provider,
 			"connectionId": conn.ID,

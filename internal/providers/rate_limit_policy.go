@@ -46,6 +46,7 @@ type RateLimitPolicy struct {
 // whole API key.
 var providerRateLimitDefaults = map[string]RateLimitPolicy{
 	"requesty": {Mode: RateLimitModeModel},
+	"nanogpt":  {Mode: RateLimitModeModel},
 }
 
 // ParseRateLimitMode validates a stored/request mode. An empty or unknown value

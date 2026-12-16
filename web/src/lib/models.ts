@@ -23,6 +23,7 @@ export const PROVIDER_ID_TO_ALIAS: Record<string, string> = {
   "sumopod": "sp",
   "orcarouter": "orcarouter",
   "requesty": "requesty",
+  "nanogpt": "nanogpt",
   "tokenharbor": "tokenharbor",
   "alicode": "alicode",
   "alicode-intl": "alicode-intl",
@@ -1742,6 +1743,40 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
     {
       "id": "deepseek/deepseek-chat",
       "name": "DeepSeek Chat"
+    },
+  ],
+  "nanogpt": [
+    {
+      "id": "google/gemma-4-26b-a4b-it",
+      "name": "Gemma 4 26B A4B"
+    },
+    {
+      "id": "qwen/qwen3.7-flash",
+      "name": "Qwen3.7 Flash"
+    },
+    {
+      "id": "qwen/qwen3.8-flash",
+      "name": "Qwen3.8 Flash"
+    },
+    {
+      "id": "openai/gpt-6-luna",
+      "name": "GPT-6 Luna"
+    },
+    {
+      "id": "anthropic/claude-sonnet-5.5",
+      "name": "Claude Sonnet 5.5"
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash",
+      "name": "DeepSeek V4.1 Flash"
+    },
+    {
+      "id": "moonshotai/kimi-k2.6",
+      "name": "Kimi K2.6"
+    },
+    {
+      "id": "zai-org/glm-5.3-flash",
+      "name": "GLM 5.3 Flash"
     },
   ],
   "requesty": [

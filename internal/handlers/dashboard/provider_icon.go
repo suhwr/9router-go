@@ -109,6 +109,7 @@ var catalogDomainIcons = []struct {
 	{"longcat.chat", "/providers/longcat.png"},
 	{"sumopod.com", "/providers/sumopod.png"},
 	{"requesty.ai", "/providers/requesty.png"},
+	{"nano-gpt.com", "/providers/nanogpt.png"},
 	{"jina.ai", "/providers/jina-ai.png"},
 	{"bytepluses.com", "/providers/byteplus.png"},
 }

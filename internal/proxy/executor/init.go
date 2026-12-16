@@ -14,6 +14,7 @@ func RegisterAll() {
 	Register("sumopod", func() Executor { return ForwardOpenAI })
 	Register("orcarouter", func() Executor { return ForwardOpenAI })
 	Register("requesty", func() Executor { return ForwardRequesty })
+	Register("nanogpt", func() Executor { return ForwardNanoGPT })
 	Register("helbi", func() Executor { return ForwardOpenAI })
 	Register("deeprelay", func() Executor { return ForwardOpenAI })
 	Register("groq", func() Executor { return ForwardOpenAI })

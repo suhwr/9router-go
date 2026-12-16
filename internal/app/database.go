@@ -62,6 +62,11 @@ func ProvideDatabase(lc fx.Lifecycle, cfg *config.Config) (*sql.DB, error) {
 	if err := db.MigrateLegacyProviderIDs(conn); err != nil {
 		log.Warn("db", "legacy provider id migration failed", "error", err)
 	}
+	// Move an operator-created OpenAI-compatible NanoGPT node onto the native
+	// provider (connections, combos, and stale custom node cleanup).
+	if err := db.MigrateNanoGPTCompatibleNode(conn); err != nil {
+		log.Warn("db", "nanogpt compatible node migration failed", "error", err)
+	}
 
 	// Seed singleton default search-combo and fetch-combo when absent.
 	if err := db.EnsureDefaultWebCombos(conn); err != nil {

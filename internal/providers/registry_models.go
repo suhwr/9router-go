@@ -314,6 +314,7 @@ var ProviderModels = map[string][]string{
 	"orcarouter": {"openai/gpt-5", "openai/gpt-4o-mini", "anthropic/claude-fable-5", "anthropic/claude-opus-4.8", "google/gemini-3.6-flash", "deepseek/deepseek-chat"},
 	// Requesty serves 300+ models under provider/model ids; /v1/models is
 	// authoritative and passthroughModels accepts any model id on the account.
+	"nanogpt":  {"google/gemma-4-26b-a4b-it", "qwen/qwen3.7-flash", "qwen/qwen3.8-flash", "openai/gpt-6-luna", "anthropic/claude-sonnet-5.5", "deepseek/deepseek-v4.1-flash", "moonshotai/kimi-k2.6", "zai-org/glm-5.3-flash"},
 	"requesty": {"anthropic/claude-sonnet-4-5", "anthropic/claude-haiku-4-5", "openai/gpt-4o", "openai/gpt-4o-mini", "google/gemini-2.5-flash", "deepseek/deepseek-chat"},
 }
 

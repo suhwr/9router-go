@@ -3445,6 +3445,7 @@
     'ollama',
     'openrouter',
     'requesty',
+    'nanogpt',
   ])
 
   // canListLiveModels mirrors the backend's list of providers with a live
@@ -4938,7 +4939,7 @@
             <span class="material-symbols-outlined text-[15px]">savings</span>
             Import free
           </button>
-        {:else if (providerId === 'cline' || providerId === 'clinepass' || providerId === 'qoder' || providerId === 'qoder-cn' || providerId === 'qoder-team' || providerId === 'commandcode' || providerId === 'commandcode-goat' || providerId === 'vercel-ai-gateway' || providerId === 'chutes' || providerId === 'nvidia' || providerId === 'ollama' || providerId === 'openrouter' || providerId === 'requesty') && providerConnections.some((c) => c.isActive !== 0)}
+        {:else if (providerId === 'cline' || providerId === 'clinepass' || providerId === 'qoder' || providerId === 'qoder-cn' || providerId === 'qoder-team' || providerId === 'commandcode' || providerId === 'commandcode-goat' || providerId === 'vercel-ai-gateway' || providerId === 'chutes' || providerId === 'nvidia' || providerId === 'ollama' || providerId === 'openrouter' || providerId === 'requesty' || providerId === 'nanogpt') && providerConnections.some((c) => c.isActive !== 0)}
           <button
             type="button"
             onclick={handleImportLiveCatalogModels}

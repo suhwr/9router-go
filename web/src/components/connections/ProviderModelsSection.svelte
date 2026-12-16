@@ -1193,6 +1193,7 @@
     'ollama',
     'openrouter',
     'requesty',
+    'nanogpt',
   ])
 
   // canListLiveModels mirrors the backend's list of providers with a live
@@ -1921,7 +1922,7 @@
           Add Model
         </Button>
         <Menu label="Model actions" triggerIcon="more_vert" hideLabel iconOnly compact>
-          {#if (providerId === 'cline' || providerId === 'clinepass' || providerId === 'qoder' || providerId === 'qoder-cn' || providerId === 'qoder-team' || providerId === 'commandcode' || providerId === 'commandcode-goat' || providerId === 'vercel-ai-gateway' || providerId === 'chutes' || providerId === 'nvidia' || providerId === 'ollama' || providerId === 'openrouter' || providerId === 'requesty') && providerConnections.some((c) => c.isActive !== 0)}
+          {#if (providerId === 'cline' || providerId === 'clinepass' || providerId === 'qoder' || providerId === 'qoder-cn' || providerId === 'qoder-team' || providerId === 'commandcode' || providerId === 'commandcode-goat' || providerId === 'vercel-ai-gateway' || providerId === 'chutes' || providerId === 'nvidia' || providerId === 'ollama' || providerId === 'openrouter' || providerId === 'requesty' || providerId === 'nanogpt') && providerConnections.some((c) => c.isActive !== 0)}
             <MenuItem
               label={(providerId === 'qoder' || providerId === 'qoder-cn' || providerId === 'qoder-team') ? 'Fetch Qoder Models' : 'Import from /models'}
               icon="download"

@@ -1353,6 +1353,14 @@ var KnownProviders = map[string]ProviderConfig{
 		AuthHeader: "Authorization",
 		AuthScheme: "bearer",
 	},
+	// NanoGPT (api.nano-gpt.com) is an OpenAI-compatible multi-provider
+	// gateway with cache-capable provider routing, prompt-caching controls,
+	// and a rich detailed /models catalog.
+	"nanogpt": {
+		BaseURL:    "https://api.nano-gpt.com/api/v1/chat/completions",
+		AuthHeader: "Authorization",
+		AuthScheme: "bearer",
+	},
 	// Requesty (router.requesty.ai) is an OpenAI-compatible multi-provider LLM
 	// gateway with unified routing, prompt caching, and a live /v1/models feed.
 	"requesty": {

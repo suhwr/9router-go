@@ -10,6 +10,7 @@ import (
 var ProviderAliasMap = map[string]string{
 	"orca":              "orcarouter",
 	"rq":                "requesty",
+	"nano-gpt":          "nanogpt",
 	"b-ai":              "bai",
 	"agnes-ai":          "agnes",
 	"atria-asi":         "atria",
