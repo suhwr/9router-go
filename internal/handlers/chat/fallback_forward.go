@@ -250,7 +250,7 @@ func (h *ChatHandler) tryForwardWithConnection(f forwardRequestParams) error {
 	// the OAuth cloaking, which stay on isAnthropic alone.
 	upstreamClaude := isAnthropic || servesClaudeMessages(provider, providerCfg) || providerCfg.ClaudeMessagesURL != ""
 	compressStart := time.Now()
-	pipedBody, origTokens, savedTokens, savedPct := h.applyTokenSavers(ctx, body, claudeNative, provider, model)
+	pipedBody, origTokens, savedTokens, savedPct, rtkCategoryCounts := h.applyTokenSavers(ctx, body, claudeNative, provider, model, guardrailKeyIDFromContext(ctx))
 	compressDurMs := int(time.Since(compressStart).Milliseconds())
 	if compressDurMs <= 0 {
 		compressDurMs = 1
@@ -1104,6 +1104,7 @@ func (h *ChatHandler) tryForwardWithConnection(f forwardRequestParams) error {
 			SavedTokens:           savedTokens,
 			SavedPercent:          savedPct,
 			CompressionDurationMs: compressDurMs,
+			RTKCategoryCounts:     rtkCategoryCounts,
 		}
 		logInfo.ConnName, logInfo.ConnEmail = identityNames(h.connIdentityKVOr(f, connectionID))
 		// Feed the rotation's latency-weighted pick: the same measured
@@ -1166,6 +1167,7 @@ func (h *ChatHandler) tryForwardWithConnection(f forwardRequestParams) error {
 			SavedTokens:           savedTokens,
 			SavedPercent:          savedPct,
 			CompressionDurationMs: compressDurMs,
+			RTKCategoryCounts:     rtkCategoryCounts,
 		},
 		usage,
 		fwdErr,
