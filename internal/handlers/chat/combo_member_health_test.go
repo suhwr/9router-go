@@ -91,14 +91,32 @@ func TestNoteComboMemberOutcome(t *testing.T) {
 		}
 	})
 
-	t.Run("a 4xx or rate limit is not a gateway fault", func(t *testing.T) {
+	t.Run("rate limit and dead model are demoted faster", func(t *testing.T) {
 		ctx := WithFallbackAttemptRecorder(context.Background(), NewFallbackAttemptRecorder())
 		mark := comboAttemptMark(ctx)
-		attempt(ctx, 502)
 		attempt(ctx, 429)
 		h.noteComboMemberOutcome(ctx, "p/limited", mark, false)
-		if got := h.demoteFaultyMembers([]string{"p/limited", "p/ok"}); got[0] != "p/limited" {
-			t.Fatalf("rate-limited member was demoted: %v", got)
+		if got := h.demoteFaultyMembers([]string{"p/limited", "p/ok"}); got[0] != "p/ok" {
+			t.Fatalf("rate-limited member was not demoted: %v", got)
+		}
+		ctx2 := WithFallbackAttemptRecorder(context.Background(), NewFallbackAttemptRecorder())
+		mark2 := comboAttemptMark(ctx2)
+		attempt2 := func(status int) {
+			RecordAttemptFromContext(ctx2, "conn", "acct", "prov", "dead-model", status, errors.New("upstream"), 10)
+		}
+		attempt2(410)
+		h.noteComboMemberOutcome(ctx2, "p/dead-model", mark2, false)
+		if got := h.demoteFaultyMembers([]string{"p/dead-model", "p/ok"}); got[0] != "p/ok" {
+			t.Fatalf("dead model member was not demoted: %v", got)
+		}
+	})
+	t.Run("request-scoped 4xx is not a member fault", func(t *testing.T) {
+		ctx := WithFallbackAttemptRecorder(context.Background(), NewFallbackAttemptRecorder())
+		mark := comboAttemptMark(ctx)
+		attempt(ctx, 400)
+		h.noteComboMemberOutcome(ctx, "p/badreq", mark, false)
+		if got := h.demoteFaultyMembers([]string{"p/badreq", "p/ok"}); got[0] != "p/badreq" {
+			t.Fatalf("400 request-scoped member was demoted: %v", got)
 		}
 	})
 

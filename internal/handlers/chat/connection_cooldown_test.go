@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"context"
 	"database/sql"
 	json "encoding/json/v2"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"9router/proxy/internal/db"
+	"9router/proxy/internal/handlerutil"
 )
 
 func cooldownData(t *testing.T, until *time.Time) string {
@@ -178,4 +180,51 @@ func containsAll(haystack string, needles ...string) bool {
 		}
 	}
 	return true
+}
+
+func TestGetBestConnection_PreservesAffinityThroughCooldownAndReturns(t *testing.T) {
+	database, cleanup := setupChatTestDB(t)
+	defer cleanup()
+	dropSeededConn(t, database)
+	insertDeepseekConn(t, database, "conn-a", 1, cooldownData(t, nil))
+	insertDeepseekConn(t, database, "conn-b", 2, cooldownData(t, nil))
+	repo := db.NewRepo(database)
+	if err := repo.SetProviderStrategy("deepseek", db.ProviderStrategy{RotateStrategy: "round-robin"}); err != nil {
+		t.Fatalf("SetProviderStrategy: %v", err)
+	}
+	handler := NewChatHandler(repo)
+	ctx := handlerutil.WithSessionID(context.Background(), "sess-transient-affinity")
+	model := "deepseek-chat"
+	if handler.getSessionAffinity() == nil {
+		t.Fatal("missing affinity store")
+	}
+	handler.getSessionAffinity().Bind("deepseek", model, "sess-transient-affinity", "conn-a")
+
+	// While conn-a is cooling, the turn may fail over to conn-b...
+	inTen := time.Now().UTC().Add(10 * time.Minute)
+	if _, err := database.Exec(`UPDATE providerConnections SET data = ? WHERE id = 'conn-a'`, cooldownData(t, &inTen)); err != nil {
+		t.Fatalf("park conn-a: %v", err)
+	}
+	conn, _, err := handler.getBestConnectionWithContext(ctx, "deepseek", "", nil, model)
+	if err != nil {
+		t.Fatalf("getBestConnection during cooldown: %v", err)
+	}
+	if conn.ID != "conn-b" {
+		t.Fatalf("during cooldown selected %q, want conn-b", conn.ID)
+	}
+	if bound, ok := handler.getSessionAffinity().Get("deepseek", model, "sess-transient-affinity"); !ok || bound != "conn-a" {
+		t.Fatalf("transient cooldown erased/re-pinned affinity: %q (%v), want conn-a", bound, ok)
+	}
+
+	// After the cooldown clears the session returns to its original cached account.
+	if _, err := database.Exec(`UPDATE providerConnections SET data = ? WHERE id = 'conn-a'`, cooldownData(t, nil)); err != nil {
+		t.Fatalf("clear conn-a cooldown: %v", err)
+	}
+	conn, _, err = handler.getBestConnectionWithContext(ctx, "deepseek", "", nil, model)
+	if err != nil {
+		t.Fatalf("getBestConnection after cooldown: %v", err)
+	}
+	if conn.ID != "conn-a" {
+		t.Fatalf("after cooldown selected %q, want original conn-a", conn.ID)
+	}
 }

@@ -3,6 +3,7 @@ package executor
 import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"strings"
 	"testing"
 )
 
@@ -67,6 +68,59 @@ func TestSanitizeGeminiOpenAICompatBody(t *testing.T) {
 	untouched := []byte(`{"model":"gemini-3.8-flash","messages":[]}`)
 	if got := SanitizeGeminiOpenAICompatBody(untouched); string(got) != string(untouched) {
 		t.Errorf("body without unsupported fields changed: %s", got)
+	}
+}
+
+func TestSanitizeGeminiOpenAICompatBodyMergesSystemMessages(t *testing.T) {
+	in := []byte(`{"model":"gemini-3.8-flash","messages":[{"role":"system","content":"PERSONA_SENTINEL"},{"role":"system","content":"EPOCH_SENTINEL"},{"role":"user","content":"hi"}]}`)
+	out := SanitizeGeminiOpenAICompatBody(in)
+	var m struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(out, &m); err != nil {
+		t.Fatalf("sanitized body does not parse: %v", err)
+	}
+	if len(m.Messages) != 2 {
+		t.Fatalf("messages = %d, want 2: %s", len(m.Messages), out)
+	}
+	if m.Messages[0].Role != "system" {
+		t.Fatalf("merged role = %q, want system", m.Messages[0].Role)
+	}
+	if !strings.Contains(m.Messages[0].Content, "PERSONA_SENTINEL") || !strings.Contains(m.Messages[0].Content, "EPOCH_SENTINEL") {
+		t.Fatalf("merged system content dropped an instruction: %q", m.Messages[0].Content)
+	}
+	if strings.Index(m.Messages[0].Content, "PERSONA_SENTINEL") > strings.Index(m.Messages[0].Content, "EPOCH_SENTINEL") {
+		t.Fatalf("system message order changed: %q", m.Messages[0].Content)
+	}
+	if m.Messages[1].Role != "user" || m.Messages[1].Content != "hi" {
+		t.Fatalf("user message changed: %+v", m.Messages[1])
+	}
+	// Deterministic output across repeated calls.
+	if again := SanitizeGeminiOpenAICompatBody(in); string(again) != string(out) {
+		t.Fatalf("sanitizer not deterministic:\n%s\n%s", out, again)
+	}
+	// Developer role is folded as well and part arrays keep their text.
+	dev := []byte(`{"model":"gemini-3.8-flash","messages":[{"role":"developer","content":[{"type":"text","text":"DEV_A"}]},{"role":"system","content":"DEV_B"},{"role":"user","content":"hi"}]}`)
+	outDev := SanitizeGeminiOpenAICompatBody(dev)
+	var md struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(outDev, &md); err != nil {
+		t.Fatalf("developer merge body does not parse: %v", err)
+	}
+	if len(md.Messages) != 2 || md.Messages[0].Role != "system" || !strings.Contains(md.Messages[0].Content, "DEV_A") || !strings.Contains(md.Messages[0].Content, "DEV_B") {
+		t.Fatalf("developer merge failed: %s", outDev)
+	}
+	// A single system message stays byte-identical to the untouched body.
+	single := []byte(`{"model":"gemini-3.8-flash","messages":[{"role":"system","content":"PERSONA"}]}`)
+	if got := SanitizeGeminiOpenAICompatBody(single); string(got) != string(single) {
+		t.Fatalf("single-system body changed: %s", got)
 	}
 }
 

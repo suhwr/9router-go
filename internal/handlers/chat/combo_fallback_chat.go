@@ -279,6 +279,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 					break
 				}
 				var connID string
+				var preBoundID string
 				var picked *ProviderConnection
 				var connData *ConnectionData
 				isKnownNoAuth := false
@@ -292,6 +293,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 				} else {
 					var cData *ConnectionData
 					var err error
+					preBoundID = h.currentSessionAffinity(candidateCtx, modelInfo.Provider, modelInfo.Model)
 					picked, cData, err = h.getBestConnectionWithContext(candidateCtx, modelInfo.Provider, modelInfo.ConnectionID, entryExcludes(excludeIDs, tried, entrySkipped), modelInfo.Model)
 					if err != nil {
 						// A node the gateway refuses on purpose — expired contract,
@@ -426,6 +428,16 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 					fwdErr = h.tryForwardWithConnection(comboParams)
 					if fwdErr != nil && (timeoutGate == nil || !timeoutGate.timedOut()) {
 						fwdErr = h.walkPoolOnFreeTierRefusalFor(comboParams, connID, connObjName(picked), connObjEmail(picked), fwdErr)
+					}
+					if fwdErr != nil && !customJSON && !hedged && !cw.IsCommitted() {
+						pinned := preBoundID != "" && connID == preBoundID
+						fwdErr = retryPinnedTransientAttempt(ctx, modelInfo.Provider, pinned, fwdErr, func() error {
+							retryErr := h.tryForwardWithConnection(comboParams)
+							if retryErr != nil && (timeoutGate == nil || !timeoutGate.timedOut()) {
+								retryErr = h.walkPoolOnFreeTierRefusalFor(comboParams, connID, connObjName(picked), connObjEmail(picked), retryErr)
+							}
+							return retryErr
+						})
 					}
 				}
 				if timeoutGate != nil && timeoutGate.timedOut() && ctx.Err() == nil {

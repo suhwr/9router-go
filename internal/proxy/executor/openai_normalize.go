@@ -147,7 +147,11 @@ func repairUnsupportedOpenAISamplingParams(body, detail []byte) ([]byte, bool) {
 
 // SanitizeGeminiOpenAICompatBody removes parameters rejected by Google's
 // /v1beta/openai/chat/completions endpoint (frequency_penalty, presence_penalty,
-// logit_bias, logprobs, top_logprobs).
+// logit_bias, logprobs, top_logprobs) and folds multiple leading/stray
+// system/developer messages into one system message. Google's OpenAI-compatible
+// endpoint keeps only the last system message, silently dropping earlier
+// instructions (e.g. a static persona prompt followed by an epoch snapshot), so
+// merging preserves every instruction and makes usage accounting include them.
 func SanitizeGeminiOpenAICompatBody(body []byte) []byte {
 	var m map[string]jsontext.Value
 	if err := json.Unmarshal(body, &m); err != nil {
@@ -160,6 +164,9 @@ func SanitizeGeminiOpenAICompatBody(body []byte) []byte {
 			changed = true
 		}
 	}
+	if mergeGeminiOpenAICompatSystemMessages(m) {
+		changed = true
+	}
 	if !changed {
 		return body
 	}
@@ -168,6 +175,107 @@ func SanitizeGeminiOpenAICompatBody(body []byte) []byte {
 		return body
 	}
 	return out
+}
+
+// geminiSystemMessageText extracts plain text from a system/developer message
+// content value. It accepts the usual string form and an array of text parts;
+// any other shape returns false so the caller leaves the body untouched.
+func geminiSystemMessageText(msg map[string]jsontext.Value) (string, bool) {
+	rawContent, ok := msg["content"]
+	if !ok {
+		return "", false
+	}
+	var text string
+	if err := json.Unmarshal(rawContent, &text); err == nil {
+		return text, true
+	}
+	var parts []map[string]jsontext.Value
+	if err := json.Unmarshal(rawContent, &parts); err != nil {
+		return "", false
+	}
+	var b strings.Builder
+	for i, part := range parts {
+		typ := ""
+		if rawType, ok := part["type"]; ok {
+			_ = json.Unmarshal(rawType, &typ)
+		}
+		if typ != "" && typ != "text" {
+			return "", false
+		}
+		rawText, ok := part["text"]
+		if !ok {
+			return "", false
+		}
+		var partText string
+		if err := json.Unmarshal(rawText, &partText); err != nil {
+			return "", false
+		}
+		if i > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(partText)
+	}
+	return b.String(), true
+}
+
+// mergeGeminiOpenAICompatSystemMessages collapses all system/developer messages
+// into one message at the position of the first one, preserving their order and
+// content. Returns true only when at least two such messages were merged.
+func mergeGeminiOpenAICompatSystemMessages(m map[string]jsontext.Value) bool {
+	rawMessages, ok := m["messages"]
+	if !ok {
+		return false
+	}
+	var messages []map[string]jsontext.Value
+	if err := json.Unmarshal(rawMessages, &messages); err != nil || len(messages) < 2 {
+		return false
+	}
+	var texts []string
+	systemCount := 0
+	for _, msg := range messages {
+		role := ""
+		if rawRole, ok := msg["role"]; ok {
+			_ = json.Unmarshal(rawRole, &role)
+		}
+		if role != "system" && role != "developer" {
+			continue
+		}
+		text, ok := geminiSystemMessageText(msg)
+		if !ok {
+			return false
+		}
+		texts = append(texts, text)
+		systemCount++
+	}
+	if systemCount < 2 {
+		return false
+	}
+	mergedContent, err := json.Marshal(strings.Join(texts, "\n\n"))
+	if err != nil {
+		return false
+	}
+	merged := map[string]jsontext.Value{
+		"role":    jsontext.Value(`"system"`),
+		"content": jsontext.Value(mergedContent),
+	}
+	mergedMessages := make([]map[string]jsontext.Value, 0, len(messages)-systemCount+1)
+	mergedMessages = append(mergedMessages, merged)
+	for _, msg := range messages {
+		role := ""
+		if rawRole, ok := msg["role"]; ok {
+			_ = json.Unmarshal(rawRole, &role)
+		}
+		if role == "system" || role == "developer" {
+			continue
+		}
+		mergedMessages = append(mergedMessages, msg)
+	}
+	encoded, err := marshalStable(mergedMessages)
+	if err != nil {
+		return false
+	}
+	m["messages"] = jsontext.Value(encoded)
+	return true
 }
 
 // volcengineArkGLM5OutputCeiling is Volcengine Ark's output-token ceiling for

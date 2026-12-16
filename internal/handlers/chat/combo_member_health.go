@@ -162,7 +162,7 @@ func (h *ChatHandler) noteComboMemberOutcome(ctx context.Context, entry string, 
 		return
 	}
 	for _, a := range attempts[mark:] {
-		if !isGatewayFaultStatus(a.StatusCode) {
+		if !isMemberFaultStatus(a.StatusCode) {
 			return
 		}
 	}
@@ -171,4 +171,14 @@ func (h *ChatHandler) noteComboMemberOutcome(ctx context.Context, entry string, 
 
 func isGatewayFaultStatus(code int) bool {
 	return (code >= http.StatusInternalServerError && code <= http.StatusGatewayTimeout) || code == 529
+}
+
+// isMemberFaultStatus extends member demotion to rate-limited and dead-model
+// members: a member that keeps answering 429 or 404/410 is as cold-cache
+// wasting as a gateway-faulting one, so it moves behind healthy members faster.
+func isMemberFaultStatus(code int) bool {
+	return isGatewayFaultStatus(code) ||
+		code == http.StatusTooManyRequests ||
+		code == http.StatusNotFound ||
+		code == http.StatusGone
 }

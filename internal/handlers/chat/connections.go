@@ -229,7 +229,11 @@ func (h *ChatHandler) getBestConnectionWithContext(ctx context.Context, provider
 			affinityEligible = bindsConversations
 		}
 
-		// Check session affinity if rotation is configured and a session is identified
+		// Check session affinity if rotation is configured and a session is identified.
+		// A bound account that is only cooling down (429/503 transient park or a
+		// temporary model lock) keeps the binding: the conversation returns to its
+		// warm cache account as soon as the short cooldown clears. Only a missing,
+		// disabled, or permanently rejected account drops the binding.
 		if !isProbe && sessionID != "" && affinityEligible {
 			if boundID, ok := h.getSessionAffinity().Get(provider, model, sessionID); ok && boundID != "" {
 				var boundConn *models.ProviderConnection
@@ -239,28 +243,31 @@ func (h *ChatHandler) getBestConnectionWithContext(ctx context.Context, provider
 						break
 					}
 				}
-				if boundConn != nil && !excludeSet[boundConn.ID] && codexAccountServesModel(boundConn, model) {
-					if serviceKind == "" || boundConn.IsMediaActive(serviceKind) {
-						if !h.connectionModelBlocked(boundConn, provider, model) {
-							// A rejected grant or a banned account is never bypassed, even
-							// flagged: waiting the park out cannot repair either one.
-							if _, binding := bindingParkBlocked(boundConn, now); !binding {
-								if until, ok := accountParkBlocked(boundConn, now); !ok || !until.After(now) {
-									conn = boundConn
+				preserveBinding := boundConn != nil
+				if boundConn != nil {
+					if _, binding := bindingParkBlocked(boundConn, now); binding {
+						preserveBinding = false
+					}
+					if !codexAccountServesModel(boundConn, model) {
+						preserveBinding = false
+					}
+					if serviceKind != "" && !boundConn.IsMediaActive(serviceKind) {
+						preserveBinding = false
+					}
+				}
+				if preserveBinding {
+					if !excludeSet[boundConn.ID] && codexAccountServesModel(boundConn, model) {
+						if serviceKind == "" || boundConn.IsMediaActive(serviceKind) {
+							if !h.connectionModelBlocked(boundConn, provider, model) {
+								if _, binding := bindingParkBlocked(boundConn, now); !binding {
+									if until, ok := accountParkBlocked(boundConn, now); !ok || !until.After(now) {
+										conn = boundConn
+									}
 								}
 							}
 						}
 					}
-				}
-				// If bound connection is no longer eligible (in cooldown, blocked, or not in candidate list),
-				// evict the dead binding so rotation can advance to an eligible account.
-				// A conversation-bound provider's binding is exempt: the bound
-				// account still owns the conversation while it cools down, and
-				// evicting here handed the next turn to an account upstream
-				// refuses. The binding survives; this turn rotates without it
-				// and the pinned owner takes the conversation back when its
-				// park expires.
-				if conn == nil && !bindsConversations {
+				} else if !bindsConversations || boundConn == nil {
 					h.getSessionAffinity().Evict(provider, model, sessionID)
 				}
 			}
@@ -374,12 +381,17 @@ func (h *ChatHandler) getBestConnectionWithContext(ctx context.Context, provider
 		// Optimistically bind session to the selected connection. A
 		// conversation-bound provider records the opener as a pinned
 		// ownership fact (see BindPinned); every other provider keeps the
-		// ordinary, evictable cache hint.
+		// ordinary, evictable cache hint. Do not overwrite an existing binding
+		// when this turn selected a failover account while the bound account
+		// was only temporarily cooling down.
 		if conn != nil && !isProbe && sessionID != "" && affinityEligible {
-			if bindsConversations {
-				h.getSessionAffinity().BindPinned(provider, model, sessionID, conn.ID)
-			} else {
-				h.getSessionAffinity().Bind(provider, model, sessionID, conn.ID)
+			existingID, hasExisting := h.getSessionAffinity().Get(provider, model, sessionID)
+			if !hasExisting || existingID == "" || existingID == conn.ID {
+				if bindsConversations {
+					h.getSessionAffinity().BindPinned(provider, model, sessionID, conn.ID)
+				} else {
+					h.getSessionAffinity().Bind(provider, model, sessionID, conn.ID)
+				}
 			}
 		}
 		if conn == nil {

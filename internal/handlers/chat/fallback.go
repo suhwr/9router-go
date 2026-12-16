@@ -129,6 +129,7 @@ func (h *ChatHandler) handleAccountFallback(
 	//
 	// A probe is the exception: it exists to report what one account does
 	// right now, so it stays pinned to that account.
+	preBoundID := h.currentSessionAffinity(ctx, provider, model)
 	var pinnedConn *models.ProviderConnection
 	if pinnedConnectionID != "" {
 		connObj, _, err := h.getBestConnectionWithContext(ctx, provider, pinnedConnectionID, nil, model)
@@ -339,6 +340,15 @@ func (h *ChatHandler) handleAccountFallback(
 		leastBusy.notePick(connObj.ID)
 		err = h.tryForwardWithConnection(params)
 		leastBusy.noteRelease(connObj.ID, err != nil)
+		if err != nil && !writerCommitted(w) {
+			pinned := preBoundID != "" && connObj.ID == preBoundID
+			err = retryPinnedTransientAttempt(ctx, provider, pinned, err, func() error {
+				leastBusy.notePick(connObj.ID)
+				retryErr := h.tryForwardWithConnection(params)
+				leastBusy.noteRelease(connObj.ID, retryErr != nil)
+				return retryErr
+			})
+		}
 		// A pool is many egresses behind ONE connection, but this loop advances
 		// over connections. Without this walk a provider with one connection and
 		// a hundred proxies got exactly one attempt per request, and the turn
@@ -352,10 +362,13 @@ func (h *ChatHandler) handleAccountFallback(
 		if err == nil {
 			RecordAttemptFromContext(ctx, connObj.ID, connObjName(connObj), provider, model, 200, nil, time.Since(attemptStart).Milliseconds())
 			if sessionID := handlerutil.GetSessionID(ctx); sessionID != "" && affinityEligible {
-				if providers.BindsConversations(provider) {
-					h.getSessionAffinity().BindPinned(provider, model, sessionID, connObj.ID)
-				} else {
-					h.getSessionAffinity().Bind(provider, model, sessionID, connObj.ID)
+				existingID, hasExisting := h.getSessionAffinity().Get(provider, model, sessionID)
+				if !hasExisting || existingID == "" || existingID == connObj.ID {
+					if providers.BindsConversations(provider) {
+						h.getSessionAffinity().BindPinned(provider, model, sessionID, connObj.ID)
+					} else {
+						h.getSessionAffinity().Bind(provider, model, sessionID, connObj.ID)
+					}
 				}
 			}
 			return nil
@@ -365,7 +378,7 @@ func (h *ChatHandler) handleAccountFallback(
 			RecordAttemptFromContext(ctx, connObj.ID, connObjName(connObj), provider, model, 0, err, time.Since(attemptStart).Milliseconds())
 			var ue *upstreamError
 			if errors.As(lastErr, &ue) {
-				if ue.StatusCode == http.StatusTooManyRequests || ue.StatusCode == http.StatusUnauthorized || ue.StatusCode == http.StatusForbidden {
+				if ue.StatusCode == http.StatusUnauthorized || ue.StatusCode == http.StatusPaymentRequired || ue.StatusCode == http.StatusForbidden {
 					if sessionID := handlerutil.GetSessionID(ctx); sessionID != "" {
 						h.getSessionAffinity().Evict(provider, model, sessionID)
 					}
@@ -584,7 +597,9 @@ func (h *ChatHandler) handleAccountFallback(
 				if lockErr := h.Repo.LockConnectionRateLimit(ctx, connObj.ID, until, classification.NewBackoffLevel, ue.StatusCode, errorText); lockErr != nil {
 					log.Warn("fallback", "rate limit lock failed", "conn", connObj.ID, "error", lockErr)
 				}
-				h.getSessionAffinity().EvictConnection(connObj.ID)
+				if !isTransientAffinityStatus(ue.StatusCode) {
+					h.getSessionAffinity().EvictConnection(connObj.ID)
+				}
 			}
 			log.Warn("fallback", "connection locked", append([]any{
 				"conn", connObj.ID, "provider", provider, "model", model,
