@@ -11,7 +11,7 @@
   // store, with no undo.
   import type { ModelTestStatus } from './modelCheckAll'
   import { inferModelKind } from '../../lib/modelKindInference'
-  import ModelModalityDots from '../shared/ModelModalityDots.svelte'
+  import ModelModalityIcons from '../shared/ModelModalityIcons.svelte'
   import {
     filterImportPreviewModels,
     filterImportPreviewByState,
@@ -436,7 +436,7 @@
                 <span class="max-w-[220px] truncate" class:font-bold={isSelected}>{m.id}</span>
               </button>
               <span class="hidden sm:inline-flex shrink-0 items-center">
-                <ModelModalityDots modelId={m.id} caps={m.caps ?? null} />
+                <ModelModalityIcons modelId={m.id} caps={m.caps ?? null} size="xs" showExtras={false} />
               </span>
               {#if m.smartRoute}
                 <span

@@ -32,7 +32,7 @@
   import { matchesPrecomputedSearch, parseSearchQuery } from '../lib/modelSearchFilter'
   import { PROVIDER_CATALOG } from '../lib/providers'
   import ProviderArtwork from './providers/ProviderArtwork.svelte'
-  import ModelModalityDots from './shared/ModelModalityDots.svelte'
+  import ModelModalityIcons from './shared/ModelModalityIcons.svelte'
 
   /**
    * The Playground: a full multimodal conversation workspace routed through
@@ -1104,7 +1104,7 @@
 
           {#if modelId.trim() && !activeModelIsCombo}
             <span class="hidden md:inline-flex shrink-0 items-center rounded-md bg-surface-2 px-1.5 py-0.5 border border-border/50">
-              <ModelModalityDots modelId={modelId.trim()} />
+              <ModelModalityIcons modelId={modelId.trim()} size="xs" showExtras={false} />
             </span>
           {/if}
 
@@ -1308,7 +1308,7 @@
 
                           <div class="flex shrink-0 items-center gap-1.5">
                             {#if !entry.isCombo}
-                              <ModelModalityDots modelId={entry.id} />
+                              <ModelModalityIcons modelId={entry.id} size="xs" showExtras={false} />
                             {:else}
                               <span class="rounded bg-brand-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-brand-500">
                                 combo
@@ -1418,7 +1418,7 @@
                       {/if}
                       <span class="max-w-[180px] truncate font-mono text-[11px]">{entry.label}</span>
                       {#if !entry.isCombo}
-                        <ModelModalityDots modelId={entry.id} />
+                        <ModelModalityIcons modelId={entry.id} size="xs" showExtras={false} />
                       {/if}
                     </button>
                   {/each}
