@@ -27,6 +27,22 @@
   let modelInfo = $state<Record<string, any>>({})
   let availableModels = $state<string[]>([])
   let toAdd = $state('')
+  let modelSearch = $state('')
+  const PI_PICKER_OPTION_CAP = 200
+  // Keep the picker bounded: /api/models can contain thousands of ids, and a
+  // native <select> with thousands of <option> nodes freezes low-end devices.
+  let selectedSet = $derived(new Set(selectedModels))
+  let filteredAvailable = $derived.by(() => {
+    const q = modelSearch.trim().toLowerCase()
+    const out: string[] = []
+    for (const id of availableModels) {
+      if (selectedSet.has(id)) continue
+      if (q && !id.toLowerCase().includes(q)) continue
+      out.push(id)
+      if (out.length >= PI_PICKER_OPTION_CAP) break
+    }
+    return out
+  })
 
   onMount(async () => {
     const parsed = readPiModels({ providers: { '9router': { models: initialEntries } } })
@@ -78,6 +94,7 @@
     const caps = capsFromModelInfo(info)
     modelCaps = { ...modelCaps, [value]: modelCaps[value] || caps }
     toAdd = ''
+    modelSearch = ''
   }
 
   function removeModel(id: string) {
@@ -115,18 +132,31 @@
 </script>
 
 <div class="space-y-3">
-  <div class="flex items-center gap-2">
-    <select bind:value={toAdd} data-testid="pi-model-select" class="flex-1 px-2 py-1.5 rounded-lg bg-surface-2 border border-border text-xs">
-      <option value="">Add model…</option>
-      {#each availableModels as m}
-        {#if !selectedModels.includes(m)}
+  <div class="space-y-1.5">
+    <input
+      type="search"
+      bind:value={modelSearch}
+      data-testid="pi-model-filter"
+      placeholder="Filter models…"
+      aria-label="Filter models"
+      class="w-full px-2 py-1.5 rounded-lg bg-surface-2 border border-border text-xs text-text-main focus:outline-none focus:border-brand-500"
+    />
+    <div class="flex items-center gap-2">
+      <select bind:value={toAdd} data-testid="pi-model-select" class="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-surface-2 border border-border text-xs">
+        <option value="">Add model…</option>
+        {#each filteredAvailable as m (m)}
           <option value={m}>{m}</option>
-        {/if}
-      {/each}
-    </select>
-    <button type="button" onclick={() => addModel(toAdd)} class="px-3 py-1.5 rounded-lg bg-brand-500 text-white text-xs font-semibold">
-      <Plus class="w-3.5 h-3.5 inline" /> Add
-    </button>
+        {/each}
+      </select>
+      <button type="button" onclick={() => addModel(toAdd)} class="px-3 py-1.5 rounded-lg bg-brand-500 text-white text-xs font-semibold shrink-0">
+        <Plus class="w-3.5 h-3.5 inline" /> Add
+      </button>
+    </div>
+    {#if !modelSearch.trim() && availableModels.length > filteredAvailable.length && filteredAvailable.length >= PI_PICKER_OPTION_CAP}
+      <p class="text-[10px] text-text-muted">
+        Showing {filteredAvailable.length} of {availableModels.length} models — type above to narrow.
+      </p>
+    {/if}
   </div>
 
   {#each selectedModels as id (id)}

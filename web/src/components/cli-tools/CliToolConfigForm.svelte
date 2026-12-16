@@ -294,7 +294,7 @@
 </script>
 
 <datalist id="cli-tool-models-datalist">
-  {#each availableModels as m}
+  {#each availableModels.slice(0, 200) as m (m)}
     <option value={m}></option>
   {/each}
 </datalist>
