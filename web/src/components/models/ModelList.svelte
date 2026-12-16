@@ -30,7 +30,7 @@
      is allowed to shrink. -->
 <ul class="m-0 list-none divide-y divide-border-subtle p-0">
   {#each rows as entry (entry.id)}
-    <li class="flex items-center gap-3 px-3 py-1.5 transition-colors hover:bg-surface-2/40">
+    <li class="cv-row flex items-center gap-3 px-3 py-1.5 transition-colors hover:bg-surface-2/40">
       <Toggle
         checked={!entry.disabled}
         disabled={busy}

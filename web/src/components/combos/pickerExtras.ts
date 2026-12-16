@@ -49,3 +49,37 @@ export async function loadPickerExtras(source: PickerExtrasSource): Promise<Reso
     deprecations: deprecationRes?.deprecations || {},
   }
 }
+const EXTRAS_TTL_MS = 30_000
+let extrasCache: ResolvedPickerExtras | null = null
+let extrasCachedAt = 0
+let extrasInflight: Promise<ResolvedPickerExtras> | null = null
+
+export function peekPickerExtras(): ResolvedPickerExtras | null {
+  return extrasCache
+}
+
+export function pickerExtrasFresh(): boolean {
+  return Boolean(extrasCache) && Date.now() - extrasCachedAt < EXTRAS_TTL_MS
+}
+
+/** Warm the cache from the app shell so the first modal open renders complete. */
+export function prefetchPickerExtras(source: PickerExtrasSource): void {
+  if (pickerExtrasFresh() || extrasInflight) return
+  void loadPickerExtrasCached(source).catch(() => {})
+}
+
+/** Shared, de-duplicated load used by both the prefetch and the modal. */
+export function loadPickerExtrasCached(source: PickerExtrasSource): Promise<ResolvedPickerExtras> {
+  if (pickerExtrasFresh() && extrasCache) return Promise.resolve(extrasCache)
+  if (extrasInflight) return extrasInflight
+  extrasInflight = loadPickerExtras(source)
+    .then((extras) => {
+      extrasCache = extras
+      extrasCachedAt = Date.now()
+      return extras
+    })
+    .finally(() => {
+      extrasInflight = null
+    })
+  return extrasInflight
+}

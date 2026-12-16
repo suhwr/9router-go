@@ -32,7 +32,7 @@
   import { matchesPrecomputedSearch, parseSearchQuery } from '../lib/modelSearchFilter'
   import { PROVIDER_CATALOG } from '../lib/providers'
   import ProviderArtwork from './providers/ProviderArtwork.svelte'
-  import ModelModalityIcons from './shared/ModelModalityIcons.svelte'
+  import ModelModalityDots from './shared/ModelModalityDots.svelte'
 
   /**
    * The Playground: a full multimodal conversation workspace routed through
@@ -139,6 +139,7 @@
   let browserScrollTop = $state(0)
   let browserProvider = $state<string>('__all__')
   let browserModality = $state<ModalityFilter>('all')
+  let browserShowAllProviders = $state(false)
 
   const BROWSER_ROW_HEIGHT = 44
   const BROWSER_VIEWPORT_HEIGHT = 340
@@ -154,7 +155,7 @@
     }
     const timer = setTimeout(() => {
       browserSearch = q
-    }, 50)
+    }, 90)
     return () => clearTimeout(timer)
   })
 
@@ -396,6 +397,14 @@
         (b.connected ? 1 : 0) - (a.connected ? 1 : 0) ||
         a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
     )
+  })
+  // Mount only the connected providers by default: the catalog can span 150+
+  // providers, and building a ProviderArtwork + button for every one of them
+  // was the whole cost of opening the browser.
+  let browserRailProviders = $derived.by(() => {
+    if (browserShowAllProviders) return browserProviders
+    const connected = browserProviders.filter((p) => p.connected)
+    return connected.length > 0 ? connected : browserProviders.slice(0, 12)
   })
 
   let comboEntriesCount = $derived(catalogEntries.filter((e) => e.isCombo).length)
@@ -1014,6 +1023,7 @@
     browserSearch = ''
     modelBrowserOpen = !modelBrowserOpen
     if (modelBrowserOpen) {
+      browserShowAllProviders = false
       requestAnimationFrame(() => browserSearchEl?.focus())
     }
   }
@@ -1094,7 +1104,7 @@
 
           {#if modelId.trim() && !activeModelIsCombo}
             <span class="hidden md:inline-flex shrink-0 items-center rounded-md bg-surface-2 px-1.5 py-0.5 border border-border/50">
-              <ModelModalityIcons modelId={modelId.trim()} size="xs" showExtras={false} />
+              <ModelModalityDots modelId={modelId.trim()} />
             </span>
           {/if}
 
@@ -1211,7 +1221,7 @@
 
                 <div class="hidden sm:block my-1 border-t border-border/60"></div>
 
-                {#each browserProviders as prov (prov.key)}
+                {#each browserRailProviders as prov (prov.key)}
                   <button
                     type="button"
                     onclick={() => (browserProvider = prov.key)}
@@ -1229,6 +1239,17 @@
                     <span class="font-mono text-[10px] opacity-70">{prov.count}</span>
                   </button>
                 {/each}
+                {#if browserProviders.length > browserRailProviders.length || browserShowAllProviders}
+                  <button
+                    type="button"
+                    onclick={() => (browserShowAllProviders = !browserShowAllProviders)}
+                    class="shrink-0 rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium text-brand-500 hover:bg-surface-2 cursor-pointer"
+                  >
+                    {browserShowAllProviders
+                      ? 'Connected providers only'
+                      : `Show all ${browserProviders.length} providers`}
+                  </button>
+                {/if}
               </div>
 
               <!-- Right Pane: Virtualized Matching Models -->
@@ -1287,7 +1308,7 @@
 
                           <div class="flex shrink-0 items-center gap-1.5">
                             {#if !entry.isCombo}
-                              <ModelModalityIcons modelId={entry.id} size="xs" showExtras={false} />
+                              <ModelModalityDots modelId={entry.id} />
                             {:else}
                               <span class="rounded bg-brand-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-brand-500">
                                 combo
@@ -1397,7 +1418,7 @@
                       {/if}
                       <span class="max-w-[180px] truncate font-mono text-[11px]">{entry.label}</span>
                       {#if !entry.isCombo}
-                        <ModelModalityIcons modelId={entry.id} size="xs" showExtras={false} />
+                        <ModelModalityDots modelId={entry.id} />
                       {/if}
                     </button>
                   {/each}

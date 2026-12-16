@@ -143,6 +143,10 @@ body {
   content-visibility: auto;
   contain-intrinsic-size: auto 96px;
 }
+.cv-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 34px;
+}
 
 /* Upstream landing grid background */
 .landing-grid {

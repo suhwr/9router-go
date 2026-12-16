@@ -47,7 +47,19 @@
   let loading = $state(true)
   let loadError = $state('')
   let search = $state('')
+  let appliedSearch = $state('')
   let statusFilter = $state<StatusFilter>('all')
+  $effect(() => {
+    const q = search
+    if (!q.trim()) {
+      appliedSearch = ''
+      return
+    }
+    const timer = setTimeout(() => {
+      appliedSearch = q
+    }, 90)
+    return () => clearTimeout(timer)
+  })
   let selectedProvider = $state('')
   let page = $state(1)
   let busy = $state<Record<string, boolean>>({})
@@ -80,14 +92,16 @@
    * filter. This is the rail's job: it tells the operator which publishers
    * hold a match, so a search across the catalogue still leads somewhere.
    */
-  let slices = $derived(filterPublishers(providers, search, statusFilter))
+  let slices = $derived(filterPublishers(providers, appliedSearch, statusFilter))
   /**
    * The publishers the search keeps. Without a query that is every
    * publisher, so the rail is never dimmed for a reason the operator did
    * not ask for; with one it is the publishers that actually hold a match.
    */
   let matching = $derived(
-    search.trim() ? new Set(slices.map((slice) => slice.publisher.provider)) : new Set<string>()
+    appliedSearch.trim()
+      ? new Set(slices.map((slice) => slice.publisher.provider))
+      : new Set<string>()
   )
 
   /**

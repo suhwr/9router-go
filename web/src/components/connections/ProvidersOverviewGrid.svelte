@@ -27,7 +27,19 @@
   }: Props = $props()
 
   let searchQuery = $state('')
+  let appliedSearchQuery = $state('')
   let statusFilter = $state<'all' | 'connected' | 'error' | 'disabled' | 'not_connected'>('all')
+  $effect(() => {
+    const q = searchQuery
+    if (!q.trim()) {
+      appliedSearchQuery = ''
+      return
+    }
+    const timer = setTimeout(() => {
+      appliedSearchQuery = q
+    }, 90)
+    return () => clearTimeout(timer)
+  })
   let showAllApikey = $state(false)
 
   const APIKEY_INITIAL_VISIBLE = 20
@@ -35,14 +47,14 @@
   // 1. Custom Providers
   let customNodes = $derived(
     providerNodes
-      .filter((n) => matchesSearch(n.name, searchQuery, n.id) && matchesFilter(getProviderStats(connections, n.id), statusFilter))
+      .filter((n) => matchesSearch(n.name, appliedSearchQuery, n.id) && matchesFilter(getProviderStats(connections, n.id), statusFilter))
       .map((n) => ({ ...n, stats: getProviderStats(connections, n.id) }))
   )
 
   // 2. OAuth Providers
   let oauthProviders = $derived(
     PROVIDER_CATALOG
-      .filter((p) => isChatProvider(p) && !p.hidden && p.category === 'oauth' && matchesSearch(p.name, searchQuery, p.id, p.alias) && matchesFilter(getProviderStats(connections, p.id, providerAuthTypes(p, ['oauth'])), statusFilter))
+      .filter((p) => isChatProvider(p) && !p.hidden && p.category === 'oauth' && matchesSearch(p.name, appliedSearchQuery, p.id, p.alias) && matchesFilter(getProviderStats(connections, p.id, providerAuthTypes(p, ['oauth'])), statusFilter))
       .map((p) => ({ ...p, stats: getProviderStats(connections, p.id, providerAuthTypes(p, ['oauth'])) }))
       .sort((a, b) => (b.stats.connected > 0 ? 1 : 0) - (a.stats.connected > 0 ? 1 : 0) || a.name.localeCompare(b.name))
   )
@@ -50,7 +62,7 @@
   // 3. Free Tier Providers
   let freeTierProviders = $derived(
     PROVIDER_CATALOG
-      .filter((p) => isChatProvider(p) && !p.hidden && (p.category === 'free' || p.category === 'freeTier') && matchesSearch(p.name, searchQuery, p.id, p.alias) && matchesFilter(getProviderStats(connections, p.id), statusFilter, p.noAuth))
+      .filter((p) => isChatProvider(p) && !p.hidden && (p.category === 'free' || p.category === 'freeTier') && matchesSearch(p.name, appliedSearchQuery, p.id, p.alias) && matchesFilter(getProviderStats(connections, p.id), statusFilter, p.noAuth))
       .map((p) => ({ ...p, stats: getProviderStats(connections, p.id) }))
       .sort((a, b) => (b.stats.connected > 0 || b.noAuth ? 1 : 0) - (a.stats.connected > 0 || a.noAuth ? 1 : 0) || a.name.localeCompare(b.name))
   )
@@ -58,13 +70,13 @@
   // 4. API Key Providers
   let apikeyProviders = $derived(
     PROVIDER_CATALOG
-      .filter((p) => isChatProvider(p) && !p.hidden && (p.category === 'apikey' || p.category === 'webCookie') && matchesSearch(p.name, searchQuery, p.id, p.alias) && matchesFilter(getProviderStats(connections, p.id, providerAuthTypes(p, ['apikey', 'api_key'])), statusFilter))
+      .filter((p) => isChatProvider(p) && !p.hidden && (p.category === 'apikey' || p.category === 'webCookie') && matchesSearch(p.name, appliedSearchQuery, p.id, p.alias) && matchesFilter(getProviderStats(connections, p.id, providerAuthTypes(p, ['apikey', 'api_key'])), statusFilter))
       .map((p) => ({ ...p, stats: getProviderStats(connections, p.id, providerAuthTypes(p, ['apikey', 'api_key'])) }))
       .sort((a, b) => (b.stats.connected > 0 ? 1 : 0) - (a.stats.connected > 0 ? 1 : 0) || a.name.localeCompare(b.name))
   )
 
   let visibleApikeyProviders = $derived(
-    showAllApikey || searchQuery.trim() !== '' || statusFilter !== 'all'
+    showAllApikey || appliedSearchQuery.trim() !== '' || statusFilter !== 'all'
       ? apikeyProviders
       : apikeyProviders.slice(0, APIKEY_INITIAL_VISIBLE)
   )
@@ -208,7 +220,7 @@
           />
         {/each}
       </div>
-      {#if !showAllApikey && !searchQuery.trim() && statusFilter === 'all' && apikeyProviders.length > visibleApikeyProviders.length}
+      {#if !showAllApikey && !appliedSearchQuery.trim() && statusFilter === 'all' && apikeyProviders.length > visibleApikeyProviders.length}
         <button
           type="button"
           onclick={() => (showAllApikey = true)}

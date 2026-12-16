@@ -13,6 +13,7 @@
   import AnalyticsView from './components/analytics/AnalyticsView.svelte'
   import CliToolsView from './components/CliToolsView.svelte'
   import CombosView from './components/combos/CombosView.svelte'
+  import { prefetchPickerExtras } from './components/combos/pickerExtras'
   import ConnectionsView from './components/connections/ConnectionsView.svelte'
   import ModelsView from './components/ModelsView.svelte'
   import AddProviderFromLinkModal from './components/connections/AddProviderFromLinkModal.svelte'
@@ -256,6 +257,9 @@
       ])
       connections = connsRes
       providerNodes = nodesRes
+      // Warm the combo/model picker metadata in the background so the first
+      // open does not rebuild its whole list when the endpoints land.
+      prefetchPickerExtras(api)
       syncProviderNodeIcons(nodesRes)
       void autoDetectMissingNodeIcons(nodesRes)
       combos = combosRes

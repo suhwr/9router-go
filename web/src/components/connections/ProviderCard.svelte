@@ -46,7 +46,7 @@
   }}
   role="button"
   tabindex="0"
-  class="group min-w-0 cursor-pointer text-left focus:outline-none"
+  class="cv-card group min-w-0 cursor-pointer text-left focus:outline-none"
 >
   <Card
     padding="xs"

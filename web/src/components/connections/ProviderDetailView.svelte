@@ -96,7 +96,7 @@
   import Badge from '../../lib/ui/Badge.svelte'
   import Toggle from '../../lib/ui/Toggle.svelte'
   import { PauseCircle } from 'lucide-svelte'
-  import ModelModalityIcons from '../shared/ModelModalityIcons.svelte'
+  import ModelModalityDots from '../shared/ModelModalityDots.svelte'
   import ProviderHeaderOverridesModal from './ProviderHeaderOverridesModal.svelte'
   import ModelCapsEditorModal from './ModelCapsEditorModal.svelte'
   import FreePiConnectModal from './FreePiConnectModal.svelte'
@@ -5324,7 +5324,7 @@
 
               <!-- Bottom Row: Icon-only Input | Output Modalities + Status -->
               <div class="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border-subtle/50 pt-1.5">
-                <ModelModalityIcons modelId={row.id} model={customRow} caps={baseCaps} size="sm" />
+                <ModelModalityDots modelId={row.id} model={customRow} caps={baseCaps} showExtras />
                 {#if row.caps.free}
                   <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
                     FREE
@@ -5489,7 +5489,7 @@
 
               <!-- Bottom Row: Icon-only Input | Output Modalities + Status -->
               <div class="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border-subtle/50 pt-1.5">
-                <ModelModalityIcons modelId={model.id} model={model} caps={baseCaps} size="sm" />
+                <ModelModalityDots modelId={model.id} model={model} caps={baseCaps} showExtras />
                 {#if baseCaps?.free}
                   <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
                     FREE

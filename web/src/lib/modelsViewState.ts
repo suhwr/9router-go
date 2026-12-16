@@ -11,7 +11,7 @@
 // publisher ("deepseek") selects that publisher's whole model list, so the
 // bulk actions can act on it without the operator first opening it.
 
-import { matchesSearch, parseSearchQuery } from './modelSearchFilter'
+import { parseSearchQuery, type ParsedSearchQuery } from './modelSearchFilter'
 
 export type ModelStatusFilter = 'all' | 'enabled' | 'disabled'
 
@@ -101,6 +101,54 @@ export function inventoryTotals(publishers: ModelPublisher[]): InventoryTotals {
  * model list, so the bulk buttons act on it without the operator first opening
  * it. Every other query filters model by model.
  */
+interface CachedSearch {
+  key: string
+  candidates: string[]
+  hay: string
+}
+const modelSearchCache = new WeakMap<ModelRow, CachedSearch>()
+const publisherSearchCache = new WeakMap<ModelPublisher, CachedSearch>()
+function modelSearch(model: ModelRow): CachedSearch {
+  const key = `${model.id}\0${model.name ?? ''}`
+  const hit = modelSearchCache.get(model)
+  if (hit && hit.key === key) return hit
+  const candidates: string[] = []
+  if (typeof model.name === 'string') candidates.push(model.name.toLowerCase())
+  if (typeof model.id === 'string') candidates.push(model.id.toLowerCase())
+  const entry = { key, candidates, hay: candidates.join('\0') }
+  modelSearchCache.set(model, entry)
+  return entry
+}
+function publisherSearch(publisher: ModelPublisher): CachedSearch {
+  const key = `${publisher.provider}\0${publisher.label ?? ''}\0${publisher.id}`
+  const hit = publisherSearchCache.get(publisher)
+  if (hit && hit.key === key) return hit
+  const candidates: string[] = []
+  if (typeof publisher.label === 'string') candidates.push(publisher.label.toLowerCase())
+  if (typeof publisher.provider === 'string') candidates.push(publisher.provider.toLowerCase())
+  if (typeof publisher.id === 'string') candidates.push(publisher.id.toLowerCase())
+  const entry = { key, candidates, hay: candidates.join('\0') }
+  publisherSearchCache.set(publisher, entry)
+  return entry
+}
+function matchesCachedSearch(entry: CachedSearch, parsed: ParsedSearchQuery): boolean {
+  if (parsed.isEmpty) return true
+  if (entry.candidates.length === 0) return false
+  if (parsed.isRegex && parsed.regex) {
+    for (let i = 0; i < entry.candidates.length; i++) {
+      parsed.regex.lastIndex = 0
+      if (parsed.regex.test(entry.candidates[i])) return true
+    }
+    return false
+  }
+  for (let i = 0; i < parsed.positiveTerms.length; i++) {
+    if (!entry.hay.includes(parsed.positiveTerms[i])) return false
+  }
+  for (let i = 0; i < parsed.negativeTerms.length; i++) {
+    if (entry.hay.includes(parsed.negativeTerms[i])) return false
+  }
+  return true
+}
 export function filterPublishers(
   publishers: ModelPublisher[],
   query: string,
@@ -113,12 +161,11 @@ export function filterPublishers(
   return publishers
     .map((publisher) => {
       const providerMatches =
-        providerQuery &&
-        matchesSearch({ id: publisher.provider, name: publisher.label, alias: publisher.id }, parsed)
+        providerQuery && matchesCachedSearch(publisherSearch(publisher), parsed)
       const models = publisher.models.filter((model) => {
         if (!matchesStatus(model, status)) return false
         if (providerMatches) return true
-        return matchesSearch({ id: model.id, name: model.name }, parsed)
+        return matchesCachedSearch(modelSearch(model), parsed)
       })
       return { publisher, models }
     })
@@ -134,10 +181,9 @@ export function filterModels(
   const parsed = parseSearchQuery(query)
   return models.filter((model) => {
     if (!matchesStatus(model, status)) return false
-    return matchesSearch({ id: model.id, name: model.name }, parsed)
+    return matchesCachedSearch(modelSearch(model), parsed)
   })
 }
-
 function matchesStatus(model: ModelRow, status: ModelStatusFilter): boolean {
   if (status === 'enabled') return !model.disabled
   if (status === 'disabled') return model.disabled

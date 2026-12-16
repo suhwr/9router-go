@@ -1,13 +1,47 @@
 <script module lang="ts">
   import type { ResolvedPickerExtras } from './pickerExtras'
+  import {
+    resolveModelPickerGroups,
+    type PickerExtras,
+    type PickerGroup,
+  } from './pickerData'
+
+  type PickerConnections = NonNullable<Parameters<typeof resolveModelPickerGroups>[0]>
+  type PickerNodes = NonNullable<Parameters<typeof resolveModelPickerGroups>[1]>
 
   const CACHE_TTL_MS = 30_000
-  let cachedPickerExtras: ResolvedPickerExtras | null = null
-  let cachedPickerExtrasAt = 0
 
   let cachedLiveModels: Record<string, unknown[]> | null = null
   let cachedLiveModelsKey = ''
   let cachedLiveModelsAt = 0
+
+  let cachedGroups: PickerGroup[] | null = null
+  let cachedGroupInputs: unknown[] = []
+  function getCachedPickerGroups(
+    connections: PickerConnections,
+    providerNodes: PickerNodes,
+    extras: PickerExtras,
+  ): PickerGroup[] {
+    const inputs = [
+      connections,
+      providerNodes,
+      extras.modelAliases,
+      extras.customModels,
+      extras.disabledModels,
+      extras.deprecations,
+      extras.liveModels,
+    ]
+    if (
+      cachedGroups &&
+      inputs.length === cachedGroupInputs.length &&
+      inputs.every((value, i) => value === cachedGroupInputs[i])
+    ) {
+      return cachedGroups
+    }
+    cachedGroups = resolveModelPickerGroups(connections, providerNodes, extras)
+    cachedGroupInputs = inputs
+    return cachedGroups
+  }
 
   // Ref-count for the body scroll lock below (see the effect on isOpen).
   let openPickers = 0
@@ -25,11 +59,15 @@
     liveCatalogConnectionsKey,
     resolveFilteredCombos,
     resolveFilteredGroups,
-    resolveModelPickerGroups,
     sliceVisiblePickerGroups,
   } from './pickerData'
   import { getComboModels, hasVision, hasReasoning } from './types'
-  import { EMPTY_PICKER_EXTRAS, loadPickerExtras } from './pickerExtras'
+  import {
+    EMPTY_PICKER_EXTRAS,
+    loadPickerExtrasCached,
+    peekPickerExtras,
+    pickerExtrasFresh,
+  } from './pickerExtras'
   import { emailPrivacy, formatEmailLabel } from '../../lib/privacy'
   import { parseSearchQuery } from '../../lib/modelSearchFilter'
   import { pushEscapeHandler } from '../../lib/ui/escapeStack'
@@ -69,25 +107,27 @@
     onClose,
   }: Props = $props()
 
-  const INITIAL_TOTAL_BUDGET = 72
-  const BUDGET_STEP = 80
-  const PER_GROUP_CAP = 18
+  const INITIAL_TOTAL_BUDGET = 40
+  const BUDGET_STEP = 60
+  const PER_GROUP_CAP = 10
+  const COMBO_INITIAL_CAP = 12
 
   /**
    * Live catalogues for the CLI-tool providers, keyed by provider id. These
    * change upstream faster than the static bundle, so the picker reads them
    * from the gateway (which resolves the capability block server-side).
    */
-  let liveModels = $state<Record<string, unknown[]>>(cachedLiveModels ?? {})
+  let liveModels = $state.raw<Record<string, unknown[]>>(cachedLiveModels ?? {})
 
   let searchInput = $state('')
   let debouncedQuery = $state('')
   let selectedProviderId = $state<string>('__all__')
   let totalBudget = $state(INITIAL_TOTAL_BUDGET)
   let expandedGroupIds = $state<Set<string>>(new Set())
+  let combosExpanded = $state(false)
   let searchEl = $state<HTMLInputElement | null>(null)
   let scrollEl = $state<HTMLDivElement | null>(null)
-  let fetchedExtras = $state<ResolvedPickerExtras>(cachedPickerExtras ?? EMPTY_PICKER_EXTRAS)
+  let fetchedExtras = $state.raw<ResolvedPickerExtras>(peekPickerExtras() ?? EMPTY_PICKER_EXTRAS)
 
   // Light debounce keeps typing completely fluid on low-end devices while
   // clearing immediately when the field is emptied.
@@ -99,7 +139,7 @@
     }
     const timer = setTimeout(() => {
       debouncedQuery = q
-    }, 60)
+    }, 110)
     return () => clearTimeout(timer)
   })
 
@@ -109,6 +149,7 @@
     void selectedProviderId
     totalBudget = INITIAL_TOTAL_BUDGET
     expandedGroupIds = new Set()
+    combosExpanded = false
     if (scrollEl) scrollEl.scrollTop = 0
   })
 
@@ -145,19 +186,16 @@
     selectedProviderId = '__all__'
     totalBudget = INITIAL_TOTAL_BUDGET
     expandedGroupIds = new Set()
+    combosExpanded = false
     requestAnimationFrame(() => searchEl?.focus())
 
-    const now = Date.now()
-    if (cachedPickerExtras && now - cachedPickerExtrasAt < CACHE_TTL_MS) {
-      if (fetchedExtras !== cachedPickerExtras) fetchedExtras = cachedPickerExtras
-      return
-    }
+    const cached = peekPickerExtras()
+    if (cached && fetchedExtras !== cached) fetchedExtras = cached
+    if (pickerExtrasFresh()) return
     let cancelled = false
-    void loadPickerExtras(api).then((extras) => {
+    void loadPickerExtrasCached(api).then((extras) => {
       if (cancelled) return
-      cachedPickerExtras = extras
-      cachedPickerExtrasAt = Date.now()
-      fetchedExtras = extras
+      if (fetchedExtras !== extras) fetchedExtras = extras
     })
     return () => {
       cancelled = true
@@ -195,7 +233,7 @@
   // mounted in parent views cost zero CPU/memory.
   let groups = $derived(
     isOpen
-      ? resolveModelPickerGroups(connections, providerNodes, {
+      ? getCachedPickerGroups(connections, providerNodes, {
           modelAliases: modelAliases ?? fetchedExtras.modelAliases,
           customModels: customModels ?? fetchedExtras.customModels,
           disabledModels: disabledModels ?? fetchedExtras.disabledModels,
@@ -236,6 +274,19 @@
   let totalMatchingCount = $derived(
     filteredCombos.length + filteredGroups.reduce((sum, g) => sum + g.models.length, 0)
   )
+  let visibleCombos = $derived(
+    combosExpanded ? filteredCombos : filteredCombos.slice(0, COMBO_INITIAL_CAP)
+  )
+  const comboFlagCache = new WeakMap<Combo, { vision: boolean; reasoning: boolean }>()
+  function comboFlags(c: Combo) {
+    let hit = comboFlagCache.get(c)
+    if (!hit) {
+      const list = getComboModels(c)
+      hit = { vision: list.some((m) => hasVision(m)), reasoning: list.some((m) => hasReasoning(m)) }
+      comboFlagCache.set(c, hit)
+    }
+    return hit
+  }
 
   function handleToggle(val: string) {
     if (addedSet.has(val)) {
@@ -276,15 +327,6 @@
     }
   }
 
-  function comboHasVision(c: Combo): boolean {
-    const list = getComboModels(c)
-    return list.some((m) => hasVision(m))
-  }
-
-  function comboHasReasoning(c: Combo): boolean {
-    const list = getComboModels(c)
-    return list.some((m) => hasReasoning(m))
-  }
 </script>
 
 {#if isOpen}
@@ -433,16 +475,26 @@
               <span class="text-[10px] text-text-muted">({filteredCombos.length})</span>
             </div>
             <div class="flex flex-wrap gap-1.5">
-              {#each filteredCombos as combo (combo.id)}
+              {#each visibleCombos as combo (combo.id)}
+                {@const flags = comboFlags(combo)}
                 <ModelPill
                   label={combo.name}
                   value={combo.name}
                   isAdded={addedSet.has(combo.name)}
-                  vision={comboHasVision(combo)}
-                  reasoning={comboHasReasoning(combo)}
+                  vision={flags.vision}
+                  reasoning={flags.reasoning}
                   onToggle={handleToggle}
                 />
               {/each}
+              {#if filteredCombos.length > visibleCombos.length}
+                <button
+                  type="button"
+                  onclick={() => (combosExpanded = true)}
+                  class="rounded-xl border border-border bg-surface-2 px-2 py-1 text-xs font-medium text-text-muted hover:text-text-main cursor-pointer"
+                >
+                  Show all {filteredCombos.length} combos
+                </button>
+              {/if}
             </div>
           </div>
         {/if}
@@ -482,6 +534,7 @@
                   isAdded={addedSet.has(model.value)}
                   vision={model.caps.vision}
                   reasoning={model.caps.reasoning}
+                  audioInput={model.caps.audioInput}
                   deprecated={model.deprecated}
                   onToggle={handleToggle}
                 />

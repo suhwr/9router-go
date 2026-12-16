@@ -3,7 +3,7 @@
   import Button from '../../lib/ui/Button.svelte'
   import Card from '../../lib/ui/Card.svelte'
   import Toggle from '../../lib/ui/Toggle.svelte'
-  import ModelModalityIcons from '../shared/ModelModalityIcons.svelte'
+  import ModelModalityDots from '../shared/ModelModalityDots.svelte'
   import type { CapacityAdapterState } from './types'
 
   interface Props {
@@ -125,7 +125,7 @@
                 <div class="flex items-center gap-1.5 min-w-0 flex-1">
                   <span class="text-[10px] font-semibold text-text-muted w-4 shrink-0 font-sans">#{idx + 1}</span>
                   <span class="truncate max-w-[160px] sm:max-w-[220px]">{model}</span>
-                  <ModelModalityIcons modelId={model} size="xs" showExtras={false} />
+                  <ModelModalityDots modelId={model} />
                 </div>
 
                 <!-- Touch-friendly Reorder controls (Always Visible!) -->

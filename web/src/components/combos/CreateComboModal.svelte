@@ -10,7 +10,7 @@
   } from 'lucide-svelte'
   import type { Combo, ComboRulesPreview, SmartRule } from '../../api/client'
   import { api } from '../../api/client'
-  import ModelModalityIcons from '../shared/ModelModalityIcons.svelte'
+  import ModelModalityDots from '../shared/ModelModalityDots.svelte'
   import Button from '../../lib/ui/Button.svelte'
   import Input from '../../lib/ui/Input.svelte'
   import Modal from '../../lib/ui/Modal.svelte'
@@ -656,7 +656,7 @@
 
                 <!-- Icon-only Input | Output Modalities -->
                 <div class="flex items-center shrink-0">
-                  <ModelModalityIcons modelId={model} size="xs" />
+                  <ModelModalityDots modelId={model} showExtras />
                 </div>
 
                 <!-- Reorder buttons -->
