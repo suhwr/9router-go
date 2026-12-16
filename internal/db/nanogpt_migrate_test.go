@@ -177,3 +177,87 @@ func TestMigrateNanoGPTAnalyticsMergesLegacyProviderHistory(t *testing.T) {
 		t.Errorf("second migration changed daily row:\n%s\n%s", rawDaily, rawDaily2)
 	}
 }
+
+func TestMigrateNanoGPTAnalyticsCleansAlreadyMigratedPayloadShadows(t *testing.T) {
+	repo := openEphemeralSchemaDB(t)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	const oldID = "openai-compatible-chat-nanogpt"
+
+	// Simulate a database whose provider columns were already rewritten by the
+	// earlier migration, while payloads/kv still carry the deleted node id.
+	if _, err := repo.db.Exec(`INSERT INTO usageHistory (timestamp, provider, model, promptTokens, completionTokens, status, meta) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		now, "nanogpt", "google/gemma-4-26b-a4b-it", 100, 10, "success",
+		`{"provider":"`+oldID+`","model":"google/gemma-4-26b-a4b-it"}`); err != nil {
+		t.Fatalf("seed usageHistory: %v", err)
+	}
+	if _, err := repo.db.Exec(`INSERT INTO requestDetails (id, timestamp, provider, model, connectionId, status, data) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		"req-shadow", now, "nanogpt", "nanogpt/google/gemma-4-26b-a4b-itjeje", "conn-nano", "success",
+		`{"provider":"nanogpt","requestedModel":"`+oldID+`/nanogpt/google/gemma-4-26b-a4b-itjeje","attempts":[{"provider":"`+oldID+`","status":503}]}`); err != nil {
+		t.Fatalf("seed requestDetails: %v", err)
+	}
+	if err := repo.SetKV("disabledModels", oldID, `["nanogpt/google/gemma-4-26b-a4b-itjeje"]`); err != nil {
+		t.Fatalf("seed old disabledModels: %v", err)
+	}
+	if err := repo.SetKV("disabledModels", "nanogpt", `["already-disabled"]`); err != nil {
+		t.Fatalf("seed native disabledModels: %v", err)
+	}
+
+	if err := MigrateNanoGPTCompatibleNode(repo.db); err != nil {
+		t.Fatalf("MigrateNanoGPTCompatibleNode: %v", err)
+	}
+
+	var meta string
+	if err := repo.db.QueryRow(`SELECT meta FROM usageHistory LIMIT 1`).Scan(&meta); err != nil {
+		t.Fatalf("read usageHistory meta: %v", err)
+	}
+	if strings.Contains(meta, oldID) {
+		t.Errorf("usageHistory meta still contains legacy id: %s", meta)
+	}
+	if !strings.Contains(meta, `"provider":"nanogpt"`) {
+		t.Errorf("usageHistory meta provider not rewritten: %s", meta)
+	}
+
+	var data string
+	if err := repo.db.QueryRow(`SELECT data FROM requestDetails WHERE id = 'req-shadow'`).Scan(&data); err != nil {
+		t.Fatalf("read requestDetails data: %v", err)
+	}
+	if strings.Contains(data, oldID) {
+		t.Errorf("requestDetails data still contains legacy id: %s", data)
+	}
+	if !strings.Contains(data, `"requestedModel":"nanogpt/google/gemma-4-26b-a4b-itjeje"`) {
+		t.Errorf("requestedModel not normalized: %s", data)
+	}
+	if !strings.Contains(data, `"provider":"nanogpt"`) {
+		t.Errorf("attempt provider not normalized: %s", data)
+	}
+
+	if _, err := repo.GetKV("disabledModels", oldID); err == nil {
+		raw, _ := repo.GetKV("disabledModels", oldID)
+		if raw != "" {
+			t.Errorf("legacy disabledModels key still present: %s", raw)
+		}
+	}
+	raw, err := repo.GetKV("disabledModels", "nanogpt")
+	if err != nil {
+		t.Fatalf("read native disabledModels: %v", err)
+	}
+	var merged []string
+	if err := json.Unmarshal([]byte(raw), &merged); err != nil {
+		t.Fatalf("decode native disabledModels: %v", err)
+	}
+	if len(merged) != 2 || merged[0] != "already-disabled" || merged[1] != "nanogpt/google/gemma-4-26b-a4b-itjeje" {
+		t.Errorf("merged disabledModels = %v", merged)
+	}
+
+	// Second run is a no-op.
+	if err := MigrateNanoGPTCompatibleNode(repo.db); err != nil {
+		t.Fatalf("second migration: %v", err)
+	}
+	raw2, err := repo.GetKV("disabledModels", "nanogpt")
+	if err != nil {
+		t.Fatalf("read native disabledModels second: %v", err)
+	}
+	if raw2 != raw {
+		t.Errorf("second migration changed disabledModels: %q -> %q", raw, raw2)
+	}
+}
