@@ -124,3 +124,35 @@ func TestForwardNanoGPTRespectsExplicitCachingFalse(t *testing.T) {
 		t.Errorf("stickyprovider should not be injected when caching is false: %+v", got)
 	}
 }
+
+func TestForwardNanoGPTSessionIdentityBecomesStableUser(t *testing.T) {
+	req1, _, seen1, _, _ := newNanoGPTTestReq(t, `{"model":"google/gemma-4-26b-a4b-it","messages":[{"role":"user","content":"hi"}]}`)
+	req1.SessionID = "wa:persona:user:e1"
+	rec1 := httptest.NewRecorder()
+	if err := ForwardNanoGPT(rec1, req1); err != nil {
+		t.Fatalf("ForwardNanoGPT: %v", err)
+	}
+	req2, _, seen2, _, _ := newNanoGPTTestReq(t, `{"model":"google/gemma-4-26b-a4b-it","messages":[{"role":"user","content":"next"}]}`)
+	req2.SessionID = "wa:persona:user:e1"
+	rec2 := httptest.NewRecorder()
+	if err := ForwardNanoGPT(rec2, req2); err != nil {
+		t.Fatalf("ForwardNanoGPT: %v", err)
+	}
+	u1, _ := (*seen1)[0]["user"].(string)
+	u2, _ := (*seen2)[0]["user"].(string)
+	if u1 == "" || u1 != u2 {
+		t.Fatalf("user identity = %q / %q, want stable non-empty", u1, u2)
+	}
+	if strings.Contains(u1, "persona") {
+		t.Errorf("user identity leaks raw session id: %q", u1)
+	}
+
+	explicit, _, seenExplicit, _, _ := newNanoGPTTestReq(t, `{"model":"google/gemma-4-26b-a4b-it","user":"client-id","messages":[{"role":"user","content":"hi"}]}`)
+	explicit.SessionID = "wa:persona:user:e1"
+	if err := ForwardNanoGPT(httptest.NewRecorder(), explicit); err != nil {
+		t.Fatalf("ForwardNanoGPT explicit: %v", err)
+	}
+	if got := (*seenExplicit)[0]["user"]; got != "client-id" {
+		t.Errorf("explicit user overridden: %v", got)
+	}
+}

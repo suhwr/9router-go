@@ -1,6 +1,8 @@
 package executor
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
@@ -41,6 +43,7 @@ type nanoGPTRequest struct {
 	cachingValue       bool
 	hasSticky          bool
 	stickyValue        bool
+	userIdentity       string
 }
 
 func ForwardNanoGPT(w http.ResponseWriter, req *Request) error {
@@ -51,6 +54,7 @@ func ForwardNanoGPT(w http.ResponseWriter, req *Request) error {
 	if !ok {
 		return ForwardOpenAI(w, req)
 	}
+	prepared.userIdentity = nanoGPTUserIdentity(req.SessionID)
 	// Respect an explicit client opt-out: caching:false with no legacy suffix
 	// is a deliberate non-cached request. Pass the untouched body through.
 	if !prepared.modelSuffixCaching && prepared.hasCaching && !prepared.cachingValue {
@@ -110,6 +114,15 @@ func parseNanoGPTRequest(raw []byte) (*nanoGPTRequest, bool) {
 	return r, true
 }
 
+func nanoGPTUserIdentity(sessionID string) string {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("9router-nanogpt-user:" + sessionID))
+	return "9r-" + hex.EncodeToString(sum[:16])
+}
+
 func stripNanoGPTCachingSuffix(model string) (string, bool) {
 	trimmed := strings.TrimSpace(model)
 	changed := false
@@ -153,6 +166,16 @@ func (r *nanoGPTRequest) encode(mode int) ([]byte, string, bool) {
 		}
 	} else if _, has := fields["include_usage"]; !has {
 		fields["include_usage"] = true
+	}
+
+	// Give NanoGPT a stable conversation identity to hash for cache-affinity
+	// routing. Its OpenAI-compatible `user` field is accepted and used as the
+	// session identity beside the API key; an opaque hash keeps client ids
+	// private while staying byte-identical across turns of the same session.
+	if preparedUser := r.userIdentity; preparedUser != "" {
+		if _, has := fields["user"]; !has {
+			fields["user"] = preparedUser
+		}
 	}
 
 	switch mode {

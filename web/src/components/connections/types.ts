@@ -341,6 +341,48 @@ export async function fetchSuggestedModels(fetcher: {
   }
 }
 
+// Providers whose static registry entry is only a small seed list while the
+// upstream /models catalog is the real model roster. Their dashboard page
+// auto-loads the live catalog into the model grid on open so the operator sees
+// every available model immediately (NanoGPT ships 8 seeds against ~370 live
+// models), and "Import from /models" stays available for staging custom rows.
+export const AUTO_LIVE_CATALOG_PROVIDERS = new Set(['nanogpt'])
+
+const connectionCatalogCache = new Map<string, { data: SuggestedModel[]; expiresAt: number }>()
+const CONNECTION_CATALOG_TTL_MS = 5 * 60 * 1000
+
+/** Fetch and cache a connection's live model catalog for dashboard display. */
+export async function fetchConnectionCatalogModels(connectionId: string): Promise<SuggestedModel[]> {
+  if (!connectionId) return []
+  const cached = connectionCatalogCache.get(connectionId)
+  if (cached && Date.now() < cached.expiresAt) return cached.data
+  try {
+    const res = await api.getConnectionModels(connectionId)
+    const data: SuggestedModel[] = []
+    const seen = new Set<string>()
+    for (const m of res.models || []) {
+      const id = typeof m === 'string' ? m : (m.id || m.slug || m.model || m.name || '')
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      const name = typeof m === 'string' ? m : (m.name || id)
+      const contextLength =
+        typeof m === 'object' && m !== null
+          ? (typeof m.context_length === 'number' ? m.context_length
+            : typeof m.contextLength === 'number' ? m.contextLength
+            : undefined)
+          : undefined
+      data.push({ id, name, ...(contextLength ? { contextLength } : {}) })
+    }
+    connectionCatalogCache.set(connectionId, {
+      data,
+      expiresAt: Date.now() + CONNECTION_CATALOG_TTL_MS,
+    })
+    return data
+  } catch {
+    return []
+  }
+}
+
 /**
  * Catalog rows first, custom models appended after — upstream keeps the registry
  * list in its own order and treats custom models as additions to it.

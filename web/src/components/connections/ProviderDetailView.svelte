@@ -43,7 +43,9 @@
   import Menu from '../../lib/ui/Menu.svelte'
   import MenuItem from '../../lib/ui/MenuItem.svelte'
   import {
+    AUTO_LIVE_CATALOG_PROVIDERS,
     buildAvailableModels,
+    fetchConnectionCatalogModels,
     fetchProviderModelsData,
     fetchSuggestedModels,
     isChatModel,
@@ -295,7 +297,27 @@
   // Models state
   let customModels = $state<CustomModelData[]>([])
   let disabledModelIds = $state<string[]>([])
-  let builtInModels = $derived(getModelsByProviderId(providerId).filter(isChatModel))
+  // Live catalog rows for providers whose static registry entry is only a seed
+  // list (see AUTO_LIVE_CATALOG_PROVIDERS). Merged after the static rows so the
+  // default model grid shows the full upstream roster without a manual import.
+  let liveCatalogModels = $state<SuggestedModel[]>([])
+  let builtInModels = $derived.by(() => {
+    const base = getModelsByProviderId(providerId).filter(isChatModel)
+    if (!AUTO_LIVE_CATALOG_PROVIDERS.has(providerId) || liveCatalogModels.length === 0) return base
+    const seen = new Set(base.map((m) => m.id))
+    const merged = [...base]
+    for (const m of liveCatalogModels) {
+      if (!m.id || seen.has(m.id)) continue
+      seen.add(m.id)
+      merged.push({
+        id: m.id,
+        name: m.name,
+        kind: 'llm',
+        ...(m.contextLength ? { contextLength: m.contextLength } : {}),
+      })
+    }
+    return merged
+  })
   let providerCustomModels = $derived(
     customModels.filter(
       (m) => (m.providerAlias === storageAlias || m.providerAlias === providerId) && isChatModel(m)
@@ -1375,6 +1397,24 @@
         })
       } else {
         suggestedModels = []
+      }
+
+      // Seed-list providers auto-load their real /models catalog so the default
+      // grid is not stuck at the handful of registry seeds.
+      if (AUTO_LIVE_CATALOG_PROVIDERS.has(providerId)) {
+        const active = providerConnections.find((c) => c.isActive !== 0)
+        if (active) {
+          const connectionId = active.id
+          fetchConnectionCatalogModels(connectionId).then((list) => {
+            if (pid === providerId && providerConnections.some((c) => c.id === connectionId)) {
+              liveCatalogModels = list
+            }
+          })
+        } else {
+          liveCatalogModels = []
+        }
+      } else {
+        liveCatalogModels = []
       }
 
       // Extract Round Robin strategy
@@ -3384,6 +3424,7 @@
     latestModels = []
     latestError = null
     isCheckingLatest = false
+    liveCatalogModels = []
     isCheckingAll = false
     checkAllProgress = { done: 0, total: 0 }
     modelTestStatuses = {}
