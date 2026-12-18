@@ -50,7 +50,7 @@
       {
         label: 'Cache Hit Rate',
         value: l.cacheHitRate != null ? `${l.cacheHitRate}%` : '—',
-        sub: 'Only real valid data is counted',
+        sub: 'Last 7 days · cached ÷ input',
         valueClass: 'text-success',
       },
       {

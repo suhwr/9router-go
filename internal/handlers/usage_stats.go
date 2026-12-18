@@ -7,6 +7,7 @@ import (
 	"9router/proxy/internal/usagetracker"
 	json "encoding/json/v2"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -227,6 +228,9 @@ var allUsageStatsViews = usageStatsViews{provider: true, model: true, account: t
 // endpoint is a display feed, and a typo should cost a missing table, not a
 // failed read. byProvider is always built because the totals are summed from
 // it, so asking for it is redundant but harmless.
+func (v usageStatsViews) hasBreakdowns() bool {
+	return v.model || v.account || v.apiKey || v.endpoint
+}
 func parseUsageStatsViews(raw string) usageStatsViews {
 	if strings.TrimSpace(raw) == "" {
 		return allUsageStatsViews
@@ -253,6 +257,81 @@ func parseUsageStatsViews(raw string) usageStatsViews {
 		}
 	}
 	return v
+}
+
+func usageTimestampSecond(ts string) string {
+	if len(ts) >= 19 {
+		return ts[:19]
+	}
+	return ts
+}
+
+// enrichRecentRequests fills latency for rows written before tokens carried
+// latency_ms/ttft_ms, and merges recent failed requests from requestDetails
+// (LogFailure intentionally writes only diagnostics, not usageHistory). Runs
+// only on a full breakdown load, not the five-second totals poll.
+func enrichRecentRequests(repo *db.Repo, rows []usagetracker.RecentRequest, views usageStatsViews) []usagetracker.RecentRequest {
+	if repo == nil || !views.hasBreakdowns() {
+		return rows
+	}
+	details, err := repo.GetRecentRequestDetails(60)
+	if err != nil || len(details) == 0 {
+		return rows
+	}
+	byKey := make(map[string]db.RecentRequestDetailRow, len(details))
+	for _, row := range details {
+		key := row.Provider + "|" + row.Model + "|" + usageTimestampSecond(row.Timestamp)
+		if _, exists := byKey[key]; !exists {
+			byKey[key] = row
+		}
+	}
+	seen := make(map[string]bool, len(rows))
+	for i := range rows {
+		if rows[i].LatencyMs == 0 {
+			key := rows[i].Provider + "|" + rows[i].Model + "|" + usageTimestampSecond(rows[i].Timestamp)
+			if row, ok := byKey[key]; ok {
+				rows[i].LatencyMs = row.LatencyTotal
+				rows[i].TtftMs = row.LatencyTTFT
+			}
+		}
+		seen[recentRequestKey(rows[i])] = true
+	}
+	for _, detail := range details {
+		status := detail.Status
+		if status == "" || status == "success" || status == "ok" {
+			continue
+		}
+		promptTok, complTok := translator.ResolveTokensCounts([]byte(detail.TokensJSON), 0, 0)
+		cachedTok := int(translator.CachedTokensFromJSON([]byte(detail.TokensJSON)))
+		item := usagetracker.RecentRequest{
+			Timestamp:        detail.Timestamp,
+			Model:            detail.Model,
+			Provider:         detail.Provider,
+			PromptTokens:     int(promptTok),
+			CompletionTokens: int(complTok),
+			CachedTokens:     cachedTok,
+			Status:           status,
+			LatencyMs:        detail.LatencyTotal,
+			TtftMs:           detail.LatencyTTFT,
+			Error:            detail.Error,
+		}
+		key := recentRequestKey(item)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		rows = append(rows, item)
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Timestamp > rows[j].Timestamp })
+	if len(rows) > 20 {
+		rows = rows[:20]
+	}
+	return rows
+}
+
+func recentRequestKey(r usagetracker.RecentRequest) string {
+	return r.Provider + "|" + r.Model + "|" + r.Status + "|" + usageTimestampSecond(r.Timestamp) + "|" +
+		strconv.Itoa(r.PromptTokens) + "|" + strconv.Itoa(r.CompletionTokens)
 }
 
 func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
@@ -353,160 +432,160 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 			} else {
 				usedDaily = true
 				for _, rowJSON := range dailyRows {
-				var dayData map[string]any
-				if err := json.Unmarshal([]byte(rowJSON), &dayData); err != nil {
-					continue
-				}
+					var dayData map[string]any
+					if err := json.Unmarshal([]byte(rowJSON), &dayData); err != nil {
+						continue
+					}
 
-				// byProvider
-				if bp, ok := dayData["byProvider"].(map[string]any); ok {
-					for prov, pVal := range bp {
-						if pm, ok := pVal.(map[string]any); ok {
-							cur := resp.ByProvider[prov]
-							cur.Requests += getMapInt(pm, "requests")
-							cur.Errors += getMapInt(pm, "errors")
-							cur.PromptTokens += getMapInt64(pm, "promptTokens")
-							cur.CompletionTokens += getMapInt64(pm, "completionTokens")
-							cur.CachedTokens += getMapInt64(pm, "cachedTokens")
-							cur.Cost += getMapFloat(pm, "cost")
-							resp.ByProvider[prov] = cur
+					// byProvider
+					if bp, ok := dayData["byProvider"].(map[string]any); ok {
+						for prov, pVal := range bp {
+							if pm, ok := pVal.(map[string]any); ok {
+								cur := resp.ByProvider[prov]
+								cur.Requests += getMapInt(pm, "requests")
+								cur.Errors += getMapInt(pm, "errors")
+								cur.PromptTokens += getMapInt64(pm, "promptTokens")
+								cur.CompletionTokens += getMapInt64(pm, "completionTokens")
+								cur.CachedTokens += getMapInt64(pm, "cachedTokens")
+								cur.Cost += getMapFloat(pm, "cost")
+								resp.ByProvider[prov] = cur
+							}
 						}
 					}
-				}
 
-				// byModel
-				if bm, ok := dayData["byModel"].(map[string]any); ok && views.model {
-					for mk, mVal := range bm {
-						if mm, ok := mVal.(map[string]any); ok {
-							rawModel, _ := mm["rawModel"].(string)
-							prov, _ := mm["provider"].(string)
-							if rawModel == "" {
-								parts := strings.Split(mk, "|")
-								rawModel = parts[0]
-								if len(parts) > 1 && prov == "" {
-									prov = parts[1]
+					// byModel
+					if bm, ok := dayData["byModel"].(map[string]any); ok && views.model {
+						for mk, mVal := range bm {
+							if mm, ok := mVal.(map[string]any); ok {
+								rawModel, _ := mm["rawModel"].(string)
+								prov, _ := mm["provider"].(string)
+								if rawModel == "" {
+									parts := strings.Split(mk, "|")
+									rawModel = parts[0]
+									if len(parts) > 1 && prov == "" {
+										prov = parts[1]
+									}
 								}
+								statsKey := rawModel
+								if prov != "" {
+									statsKey = rawModel + " (" + prov + ")"
+								}
+								displayName := prov
+								if dn, ok := nodeNameMap[prov]; ok && dn != "" {
+									displayName = dn
+								}
+
+								cur := resp.ByModel[statsKey]
+								cur.RawModel = rawModel
+								cur.Provider = displayName
+								cur.Requests += getMapInt(mm, "requests")
+								cur.PromptTokens += getMapInt64(mm, "promptTokens")
+								cur.CompletionTokens += getMapInt64(mm, "completionTokens")
+								cur.CachedTokens += getMapInt64(mm, "cachedTokens")
+								cur.Cost += getMapFloat(mm, "cost")
+								resp.ByModel[statsKey] = cur
 							}
-							statsKey := rawModel
-							if prov != "" {
-								statsKey = rawModel + " (" + prov + ")"
+						}
+					}
+
+					// byAccount
+					if ba, ok := dayData["byAccount"].(map[string]any); ok && views.account {
+						for connID, aVal := range ba {
+							if am, ok := aVal.(map[string]any); ok {
+								rawModel, _ := am["rawModel"].(string)
+								prov, _ := am["provider"].(string)
+								accName := connMap[connID]
+								if accName == "" {
+									if len(connID) > 8 {
+										accName = "Account " + connID[:8] + "..."
+									} else {
+										accName = "Account " + connID
+									}
+								}
+								accountKey := rawModel + " (" + prov + " - " + accName + ")"
+								displayName := prov
+								if dn, ok := nodeNameMap[prov]; ok && dn != "" {
+									displayName = dn
+								}
+
+								cur := resp.ByAccount[accountKey]
+								cur.RawModel = rawModel
+								cur.Provider = displayName
+								cur.ConnectionID = connID
+								cur.AccountName = accName
+								cur.Requests += getMapInt(am, "requests")
+								cur.PromptTokens += getMapInt64(am, "promptTokens")
+								cur.CompletionTokens += getMapInt64(am, "completionTokens")
+								cur.CachedTokens += getMapInt64(am, "cachedTokens")
+								cur.Cost += getMapFloat(am, "cost")
+								resp.ByAccount[accountKey] = cur
 							}
+						}
+					}
+
+					// byApiKey. The daily payload carries no per-request timestamp
+					// (the date is the row key), so LastUsed stays empty here — same
+					// as the other daily branches.
+					if bak, ok := dayData["byApiKey"].(map[string]any); ok && views.apiKey {
+						for _, kVal := range bak {
+							km, ok := kVal.(map[string]any)
+							if !ok {
+								continue
+							}
+							rawModel, _ := km["rawModel"].(string)
+							prov, _ := km["provider"].(string)
+							apiKey, _ := km["apiKey"].(string)
 							displayName := prov
 							if dn, ok := nodeNameMap[prov]; ok && dn != "" {
 								displayName = dn
 							}
-
-							cur := resp.ByModel[statsKey]
-							cur.RawModel = rawModel
-							cur.Provider = displayName
-							cur.Requests += getMapInt(mm, "requests")
-							cur.PromptTokens += getMapInt64(mm, "promptTokens")
-							cur.CompletionTokens += getMapInt64(mm, "completionTokens")
-							cur.CachedTokens += getMapInt64(mm, "cachedTokens")
-							cur.Cost += getMapFloat(mm, "cost")
-							resp.ByModel[statsKey] = cur
+							addAPIKeyUsage(
+								apiKey, rawModel, prov, displayName, "",
+								getMapInt(km, "requests"),
+								getMapInt64(km, "promptTokens"),
+								getMapInt64(km, "completionTokens"),
+								getMapInt64(km, "cachedTokens"),
+								getMapFloat(km, "cost"),
+							)
 						}
 					}
-				}
 
-				// byAccount
-				if ba, ok := dayData["byAccount"].(map[string]any); ok && views.account {
-					for connID, aVal := range ba {
-						if am, ok := aVal.(map[string]any); ok {
-							rawModel, _ := am["rawModel"].(string)
-							prov, _ := am["provider"].(string)
-							accName := connMap[connID]
-							if accName == "" {
-								if len(connID) > 8 {
-									accName = "Account " + connID[:8] + "..."
-								} else {
-									accName = "Account " + connID
+					// byEndpoint
+					if be, ok := dayData["byEndpoint"].(map[string]any); ok && views.endpoint {
+						for epKey, eVal := range be {
+							if em, ok := eVal.(map[string]any); ok {
+								endpoint, _ := em["endpoint"].(string)
+								rawModel, _ := em["rawModel"].(string)
+								prov, _ := em["provider"].(string)
+								if endpoint == "" {
+									parts := strings.Split(epKey, "|")
+									endpoint = parts[0]
+									if len(parts) > 1 && rawModel == "" {
+										rawModel = parts[1]
+									}
+									if len(parts) > 2 && prov == "" {
+										prov = parts[2]
+									}
 								}
-							}
-							accountKey := rawModel + " (" + prov + " - " + accName + ")"
-							displayName := prov
-							if dn, ok := nodeNameMap[prov]; ok && dn != "" {
-								displayName = dn
-							}
-
-							cur := resp.ByAccount[accountKey]
-							cur.RawModel = rawModel
-							cur.Provider = displayName
-							cur.ConnectionID = connID
-							cur.AccountName = accName
-							cur.Requests += getMapInt(am, "requests")
-							cur.PromptTokens += getMapInt64(am, "promptTokens")
-							cur.CompletionTokens += getMapInt64(am, "completionTokens")
-							cur.CachedTokens += getMapInt64(am, "cachedTokens")
-							cur.Cost += getMapFloat(am, "cost")
-							resp.ByAccount[accountKey] = cur
-						}
-					}
-				}
-
-				// byApiKey. The daily payload carries no per-request timestamp
-				// (the date is the row key), so LastUsed stays empty here — same
-				// as the other daily branches.
-				if bak, ok := dayData["byApiKey"].(map[string]any); ok && views.apiKey {
-					for _, kVal := range bak {
-						km, ok := kVal.(map[string]any)
-						if !ok {
-							continue
-						}
-						rawModel, _ := km["rawModel"].(string)
-						prov, _ := km["provider"].(string)
-						apiKey, _ := km["apiKey"].(string)
-						displayName := prov
-						if dn, ok := nodeNameMap[prov]; ok && dn != "" {
-							displayName = dn
-						}
-						addAPIKeyUsage(
-							apiKey, rawModel, prov, displayName, "",
-							getMapInt(km, "requests"),
-							getMapInt64(km, "promptTokens"),
-							getMapInt64(km, "completionTokens"),
-							getMapInt64(km, "cachedTokens"),
-							getMapFloat(km, "cost"),
-						)
-					}
-				}
-
-				// byEndpoint
-				if be, ok := dayData["byEndpoint"].(map[string]any); ok && views.endpoint {
-					for epKey, eVal := range be {
-						if em, ok := eVal.(map[string]any); ok {
-							endpoint, _ := em["endpoint"].(string)
-							rawModel, _ := em["rawModel"].(string)
-							prov, _ := em["provider"].(string)
-							if endpoint == "" {
-								parts := strings.Split(epKey, "|")
-								endpoint = parts[0]
-								if len(parts) > 1 && rawModel == "" {
-									rawModel = parts[1]
+								displayName := prov
+								if dn, ok := nodeNameMap[prov]; ok && dn != "" {
+									displayName = dn
 								}
-								if len(parts) > 2 && prov == "" {
-									prov = parts[2]
-								}
-							}
-							displayName := prov
-							if dn, ok := nodeNameMap[prov]; ok && dn != "" {
-								displayName = dn
-							}
 
-							cur := resp.ByEndpoint[epKey]
-							cur.Endpoint = endpoint
-							cur.RawModel = rawModel
-							cur.Provider = displayName
-							cur.Requests += getMapInt(em, "requests")
-							cur.PromptTokens += getMapInt64(em, "promptTokens")
-							cur.CompletionTokens += getMapInt64(em, "completionTokens")
-							cur.CachedTokens += getMapInt64(em, "cachedTokens")
-							cur.Cost += getMapFloat(em, "cost")
-							resp.ByEndpoint[epKey] = cur
+								cur := resp.ByEndpoint[epKey]
+								cur.Endpoint = endpoint
+								cur.RawModel = rawModel
+								cur.Provider = displayName
+								cur.Requests += getMapInt(em, "requests")
+								cur.PromptTokens += getMapInt64(em, "promptTokens")
+								cur.CompletionTokens += getMapInt64(em, "completionTokens")
+								cur.CachedTokens += getMapInt64(em, "cachedTokens")
+								cur.Cost += getMapFloat(em, "cost")
+								resp.ByEndpoint[epKey] = cur
+							}
 						}
 					}
 				}
-			}
 			}
 		} else {
 			// Sub-day windows read raw history: a daily rollup cannot express
@@ -583,6 +662,7 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 			seen[k] = true
 
 			cachedTok := int(translator.CachedTokensFromJSON([]byte(rh.Tokens)))
+			latencyMs, ttftMs := translator.RequestLatencyFromJSON([]byte(rh.Tokens))
 
 			dedupedRecent = append(dedupedRecent, usagetracker.RecentRequest{
 				Timestamp:        rh.Timestamp,
@@ -592,11 +672,14 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 				CompletionTokens: int(complTok),
 				CachedTokens:     cachedTok,
 				Status:           status,
+				LatencyMs:        latencyMs,
+				TtftMs:           ttftMs,
 			})
 			if len(dedupedRecent) >= 20 {
 				break
 			}
 		}
+		dedupedRecent = enrichRecentRequests(repo, dedupedRecent, views)
 		resp.RecentRequests = dedupedRecent
 
 		handlerutil.WriteJSON(w, http.StatusOK, resp)

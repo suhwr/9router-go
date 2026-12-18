@@ -3,6 +3,7 @@
   import { branding } from '../../lib/branding.svelte'
   import type { ActiveRequestItem } from './types'
   import ProviderArtwork from '../providers/ProviderArtwork.svelte'
+  import { readableTopologyText } from './topologyColor'
 
   interface ProviderNodeItem {
     id: string
@@ -576,23 +577,6 @@
           />
         {/each}
 
-        <!-- 2. Concentric Radar Pulse Rings from Gateway (Fixed continuous 4.4s cycle, smooth fade, zero twitch) -->
-        <g
-          class="pointer-events-none transition-all duration-700 ease-out"
-          style="opacity: {activeCount > 0 ? 0.75 : 0.2}; stroke: {stageInfo.color};"
-        >
-          <circle cx="0" cy="0" r="32" fill="none" opacity="0">
-            <animate attributeName="r" values="32;120" dur="4.4s" repeatCount="indefinite" />
-            <animate attributeName="opacity" values="0.75;0" dur="4.4s" repeatCount="indefinite" />
-            <animate attributeName="stroke-width" values="1.8;0.2" dur="4.4s" repeatCount="indefinite" />
-          </circle>
-          <circle cx="0" cy="0" r="32" fill="none" opacity="0">
-            <animate attributeName="r" values="32;120" dur="4.4s" begin="2.2s" repeatCount="indefinite" />
-            <animate attributeName="opacity" values="0.75;0" dur="4.4s" begin="2.2s" repeatCount="indefinite" />
-            <animate attributeName="stroke-width" values="1.8;0.2" dur="4.4s" begin="2.2s" repeatCount="indefinite" />
-          </circle>
-        </g>
-
         <!-- 3. Dynamic Streams with Smooth Fade In / Fade Out Transitions -->
         {#each dynamicNodes as node (node.id)}
           <!-- Active Stream: Neon Glow Aura & Laser Beams (Smooth Fade In & Decay Fade Out) -->
@@ -679,6 +663,18 @@
         {/each}
       </svg>
 
+      <!-- Radar pulse rings: CSS transform/opacity on a compositor layer
+           instead of SMIL geometry attributes, which repainted the SVG every
+           frame. Keeps the continuous pulse while staying cheap on 1 vCPU. -->
+      <div
+        class="pointer-events-none absolute left-0 top-0 transition-opacity duration-700 ease-out"
+        style="opacity: {activeCount > 0 ? 0.75 : 0.2}; color: {stageInfo.color};"
+        aria-hidden="true"
+      >
+        <span class="topology-radar-ring"></span>
+        <span class="topology-radar-ring topology-radar-ring-delay"></span>
+      </div>
+
       <!-- Center Gateway Node (0, 0) - Rock-solid stationary, zero scale twitch -->
       <div
         class="absolute z-10 flex items-center justify-center px-4 py-2.5 rounded-2xl border-2 pointer-events-auto cursor-pointer gateway-ambient-glow {activeCount > 0
@@ -739,7 +735,7 @@
             {#if !imageErrors[node.id]}
               <ProviderArtwork id={node.id} class="w-5 h-5 rounded-sm object-contain" />
             {:else}
-              <span class="text-xs font-bold" style="color: {node.color};">
+              <span class="text-xs font-bold" style="color: {readableTopologyText(node.color)};">
                 {node.textIcon}
               </span>
             {/if}
@@ -747,7 +743,7 @@
           <div class="min-w-0 flex-1">
             <span
               class="text-xs font-semibold truncate block"
-              style="color: {node.isActive ? (node.color || '#f1f5f9') : '#cbd5e1'}"
+              style="color: {node.isActive ? readableTopologyText(node.color) : '#cbd5e1'}"
               title={node.name}
             >
               {node.name}
@@ -803,17 +799,56 @@
 </div>
 
 <style>
-  /* Calm, continuous ambient glow - fixed duration, zero scale transform, zero layout twitch */
-  @keyframes gateway-ambient-glow {
-    0%, 100% {
-      box-shadow: 0 0 10px rgba(56, 189, 248, 0.12), inset 0 0 6px rgba(56, 189, 248, 0.05);
+  /* Radar pulse: scale/opacity only, so it stays on the compositor instead of
+     repainting SVG geometry every frame. */
+  .topology-radar-ring {
+    position: absolute;
+    left: -32px;
+    top: -32px;
+    width: 64px;
+    height: 64px;
+    border-radius: 9999px;
+    border: 1.5px solid currentColor;
+    opacity: 0;
+    transform-origin: center;
+    animation: topology-radar 4.4s linear infinite;
+    will-change: transform, opacity;
+  }
+
+  .topology-radar-ring-delay {
+    animation-delay: 2.2s;
+  }
+
+  @keyframes topology-radar {
+    0% {
+      transform: scale(1);
+      opacity: 0.75;
     }
-    50% {
-      box-shadow: 0 0 18px rgba(56, 189, 248, 0.22), inset 0 0 10px rgba(56, 189, 248, 0.1);
+    100% {
+      transform: scale(3.75);
+      opacity: 0;
     }
   }
 
-  .gateway-ambient-glow {
+  /* Gateway glow: animate the opacity of a pre-painted glow layer rather than
+     animating box-shadow, which forces a repaint on every frame. */
+  .gateway-ambient-glow::after {
+    content: '';
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    pointer-events: none;
+    box-shadow: 0 0 18px rgba(56, 189, 248, 0.22), inset 0 0 10px rgba(56, 189, 248, 0.1);
     animation: gateway-ambient-glow 4.8s ease-in-out infinite;
+    will-change: opacity;
+  }
+
+  @keyframes gateway-ambient-glow {
+    0%, 100% {
+      opacity: 0.35;
+    }
+    50% {
+      opacity: 1;
+    }
   }
 </style>

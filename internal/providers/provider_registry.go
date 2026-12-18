@@ -2019,7 +2019,7 @@ var ProviderRegistry = map[string]ProviderMeta{
 		Alias:             "nanogpt",
 		Category:          CategoryAPIKey,
 		AuthType:          "apikey",
-		Color:             "#111827",
+		Color:             "#14B8A6",
 		Icon:              "hub",
 		ServiceKinds:      []string{"llm"},
 		Website:           "https://nano-gpt.com",

@@ -100,6 +100,23 @@ func CachedTokensFromJSON(raw []byte) int {
 	return 0
 }
 
+// RequestLatencyFromJSON extracts the latency_ms and ttft_ms recorded beside
+// the token counts in a usageHistory row, so recent-request rows seeded from
+// history can show generation speed without a second query.
+func RequestLatencyFromJSON(raw []byte) (latencyMs, ttftMs int64) {
+	if len(raw) == 0 {
+		return 0, 0
+	}
+	var latency struct {
+		LatencyMs int64 `json:"latency_ms"`
+		TtftMs    int64 `json:"ttft_ms"`
+	}
+	if json.Unmarshal(raw, &latency) != nil {
+		return 0, 0
+	}
+	return latency.LatencyMs, latency.TtftMs
+}
+
 // ResolveTokensCounts extracts prompt and completion token counts following the
 // upstream usage stats precedence:
 // prompt: tokens.prompt_tokens || tokens.input_tokens || rowPrompt || 0

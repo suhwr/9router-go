@@ -1,9 +1,15 @@
 <script lang="ts">
   import { fmtTokens } from '../../lib/compactNumber'
   import { costIn } from '../../lib/currency.svelte'
-  import { type StatsData } from './types'
+  import { cacheHitPercent, type StatsData } from './types'
 
   let { stats = {} }: { stats?: StatsData } = $props()
+
+  const cachedTokens = $derived(stats.totalCachedTokens ?? 0)
+  const cacheHitRate = $derived(cacheHitPercent(cachedTokens, stats.totalPromptTokens))
+  const cacheHitHint = $derived(
+    cacheHitRate != null ? `${cacheHitRate}% of input tokens` : 'No input tokens yet',
+  )
 
   function fmtSuccessRate(rate?: number | null): string {
     if (rate == null) return '—'
@@ -74,22 +80,29 @@
     >
       {fmtTokens(stats.totalPromptTokens)}
     </span>
-    <span class="truncate text-[10px] text-text-muted">Prompt payload</span>
+    <span
+      class="truncate text-[10px] text-text-muted"
+      title={cacheHitRate != null && cachedTokens > 0 ? `${cacheHitRate}% of input tokens served from cache` : 'Prompt tokens sent upstream'}
+    >
+      {cachedTokens > 0 && cacheHitRate != null ? `Prompt · ${cacheHitRate}% cache hit` : 'Prompt payload'}
+    </span>
   </div>
 
-  <!-- Card 4: Cached Tokens -->
+  <!-- Card 4: Cache Hit Tokens -->
   <div class="flex min-w-0 flex-col justify-between gap-0.5 rounded-xl border border-border bg-surface px-3 py-2">
     <div class="flex items-center justify-between gap-1">
-      <span class="truncate text-[10px] font-semibold uppercase tracking-wide text-text-muted">Cached Tokens</span>
+      <span class="truncate text-[10px] font-semibold uppercase tracking-wide text-text-muted">Cache Hit Tokens</span>
       <span class="material-symbols-outlined shrink-0 text-[14px] text-sky-500/80">bolt</span>
     </div>
     <span
       class="truncate text-lg font-bold tracking-tight text-info tabular-nums sm:text-xl leading-snug"
-      title={(stats.totalCachedTokens ?? 0).toLocaleString()}
+      title="Prompt tokens read from the upstream cache (included in Input Tokens)"
     >
-      {fmtTokens(stats.totalCachedTokens)}
+      {fmtTokens(cachedTokens)}
     </span>
-    <span class="truncate text-[10px] text-text-muted">Cache hits</span>
+    <span class="truncate text-[10px] text-text-muted" title="Cache hit tokens ÷ input tokens">
+      {cacheHitHint}
+    </span>
   </div>
 
   <!-- Card 5: Output Tokens -->

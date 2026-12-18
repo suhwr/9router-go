@@ -47,7 +47,13 @@ type RecentRequest struct {
 	// LatencyMs is how long the request took, recorded for completed requests
 	// only: a refused member has a rejection time, not a latency, and the map
 	// must not present one as the other.
-	LatencyMs   int64  `json:"latencyMs,omitempty"`
+	LatencyMs int64 `json:"latencyMs,omitempty"`
+	// TtftMs is time to first token when the request streamed; the dashboard
+	// subtracts it from LatencyMs to compute generation speed.
+	TtftMs int64 `json:"ttftMs,omitempty"`
+	// Error is the short failure message for an error/canceled row, shown in
+	// the Recent Requests history beside its red status.
+	Error       string `json:"error,omitempty"`
 	LoopWarning string `json:"loopWarning,omitempty"`
 }
 
@@ -383,14 +389,15 @@ func (t *Tracker) buildPayloadLocked(repo *db.Repo) StreamPayload {
 	recent := make([]RecentRequest, 0, len(t.recentRing))
 	seen := make(map[string]bool)
 	for _, r := range t.recentRing {
-		if r.PromptTokens == 0 && r.CompletionTokens == 0 {
+		isFailure := r.Status == "error" || r.Status == "canceled"
+		if r.PromptTokens == 0 && r.CompletionTokens == 0 && !isFailure {
 			continue
 		}
 		min := ""
-		if len(r.Timestamp) >= 16 {
-			min = r.Timestamp[:16]
+		if len(r.Timestamp) >= 19 {
+			min = r.Timestamp[:19]
 		}
-		k := fmt.Sprintf("%s|%s|%d|%d|%s", r.Model, r.Provider, r.PromptTokens, r.CompletionTokens, min)
+		k := fmt.Sprintf("%s|%s|%d|%d|%s|%s", r.Model, r.Provider, r.PromptTokens, r.CompletionTokens, r.Status, min)
 		if !seen[k] {
 			seen[k] = true
 			recent = append(recent, r)
@@ -439,6 +446,7 @@ func (t *Tracker) buildPayloadLocked(repo *db.Repo) StreamPayload {
 func recentFromHistoryRow(rh db.UsageHistoryRow) RecentRequest {
 	promptTok, complTok := translator.ResolveTokensCounts([]byte(rh.Tokens), rh.PromptTokens, rh.CompletionTokens)
 	cached := translator.CachedTokensFromJSON([]byte(rh.Tokens))
+	latencyMs, ttftMs := translator.RequestLatencyFromJSON([]byte(rh.Tokens))
 
 	status := "ok"
 	if rh.Status != "" && rh.Status != "success" && rh.Status != "ok" {
@@ -453,6 +461,8 @@ func recentFromHistoryRow(rh db.UsageHistoryRow) RecentRequest {
 		CompletionTokens: int(complTok),
 		CachedTokens:     cached,
 		Status:           status,
+		LatencyMs:        latencyMs,
+		TtftMs:           ttftMs,
 	}
 }
 

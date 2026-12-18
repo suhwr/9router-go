@@ -233,6 +233,55 @@ func (r *Repo) GetUsageHistoryBetween(since, until string) ([]UsageHistoryRow, e
 	return res, nil
 }
 
+// RecentRequestDetailRow is one recent requestDetails row reduced to the
+// fields Recent Requests needs: status, latency, tokens and error message.
+type RecentRequestDetailRow struct {
+	Timestamp    string
+	Provider     string
+	Model        string
+	Status       string
+	LatencyTTFT  int64
+	LatencyTotal int64
+	TokensJSON   string
+	Error        string
+}
+
+// GetRecentRequestDetails reads the newest requestDetails rows in one indexed
+// pass (idx_rd_ts). It enriches old usageHistory rows with latency and lets
+// failed requests — which intentionally do not write usageHistory — appear in
+// the Recent Requests history.
+func (r *Repo) GetRecentRequestDetails(limit int) ([]RecentRequestDetailRow, error) {
+	if limit <= 0 {
+		limit = 60
+	}
+	rows, err := r.db.QueryContext(context.Background(), `
+		SELECT timestamp, COALESCE(provider, ''), COALESCE(model, ''), COALESCE(status, ''),
+		       CAST(COALESCE(CAST(json_extract(data, '$.latency.ttft') AS INTEGER), 0) AS INTEGER),
+		       CAST(COALESCE(CAST(json_extract(data, '$.latency.total') AS INTEGER), 0) AS INTEGER),
+		       COALESCE(json_extract(data, '$.tokens'), '{}'),
+		       COALESCE(json_extract(data, '$.response.error'), COALESCE(json_extract(data, '$.error'), ''))
+		FROM requestDetails
+		ORDER BY timestamp DESC
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("query recent request details: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var res []RecentRequestDetailRow
+	for rows.Next() {
+		var row RecentRequestDetailRow
+		if err := rows.Scan(&row.Timestamp, &row.Provider, &row.Model, &row.Status,
+			&row.LatencyTTFT, &row.LatencyTotal, &row.TokensJSON, &row.Error); err != nil {
+			return nil, fmt.Errorf("scan recent request detail: %w", err)
+		}
+		res = append(res, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate recent request details: %w", err)
+	}
+	return res, nil
+}
+
 // GetRecentUsageHistory returns the latest N usage history records.
 func (r *Repo) GetRecentUsageHistory(limit int) ([]UsageHistoryRow, error) {
 	rows, err := r.db.QueryContext(context.Background(), usageHistoryRecentQuery, limit)

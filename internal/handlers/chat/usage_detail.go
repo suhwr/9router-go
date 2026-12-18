@@ -191,6 +191,8 @@ func (h *ChatHandler) LogFailure(
 		RequestedModel:   info.RequestedModel,
 		ComboName:        info.ComboName,
 		LatencyMs:        latencyMs,
+		TtftMs:           metricsTTFT(metrics),
+		Error:            truncateDetailText(message, 240, "..."),
 		LoopWarning:      loopWarning,
 	}, h.Repo)
 

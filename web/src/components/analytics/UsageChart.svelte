@@ -6,6 +6,7 @@
   import { api } from '../../api/client'
   import { fmtTokens } from '../../lib/compactNumber'
   import { costIn } from '../../lib/currency.svelte'
+  import { stackedAreaPath } from './usageChartGeometry'
 
   interface Props {
     period?: string
@@ -196,16 +197,7 @@
   let tableOpen = $state(false)
 
   function areaPath(band: number): string {
-    if (stack.length === 0) return ''
-    const top = stack.map((s, i) => `${xAt(i)},${yAt(s.cumulative[band] || 0)}`).join(' L ')
-    const bottom = stack
-      .map((s, i) => {
-        const idx = stack.length - 1 - i
-        const lower = band === 0 ? 0 : s.cumulative[band - 1] || 0
-        return `${xAt(idx)},${yAt(lower)}`
-      })
-      .join(' L ')
-    return `M ${top} L ${bottom} Z`
+    return stackedAreaPath(stack, band, xAt, yAt)
   }
 
   // Generate 4-6 evenly spaced X-axis timeline tick indices

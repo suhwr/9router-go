@@ -8,6 +8,8 @@
     type UsageSection,
   } from '../../lib/router'
   import {
+    cacheHitPercent,
+    calculateTPSValue,
     fmt,
     legacyCompatibleProviderId,
     providerDisplayName,
@@ -148,9 +150,16 @@
   ): RecentRequestItem[] {
     const byKey = new Map<string, RecentRequestItem>()
     const keyOf = (r: RecentRequestItem) =>
-      `${r.model}|${r.provider}|${r.promptTokens}|${r.completionTokens}|${(r.timestamp || '').slice(0, 16)}`
+      `${r.model}|${r.provider}|${r.promptTokens}|${r.completionTokens}|${r.cachedTokens ?? 0}|${r.timestamp || ''}`
     for (const r of prev || []) byKey.set(keyOf(r), r)
-    for (const r of next || []) byKey.set(keyOf(r), r)
+    for (const r of next || []) {
+      const key = keyOf(r)
+      const existing = byKey.get(key)
+      // SSE and REST can carry the same request with different fields: the DB
+      // recent row may lack latency while the live ring has it. Keep fields
+      // the incoming row omits instead of blanking them.
+      byKey.set(key, existing ? { ...existing, ...r } : r)
+    }
     return [...byKey.values()]
       .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
       .slice(0, 20)
@@ -194,7 +203,7 @@
                 successRate: res.successRate,
                 byProvider: res.byProvider,
                 activeRequests: res.activeRequests,
-                recentRequests: res.recentRequests,
+                recentRequests: mergeRecent(stats.recentRequests, res.recentRequests),
                 errorProvider: res.errorProvider,
                 pending: res.pending,
               }
@@ -314,7 +323,7 @@
     let streamInitialized = false
     const seenRecentSignatures = new Set<string>()
     const reqSig = (r: RecentRequestItem) =>
-      `${r.timestamp || ''}|${r.model || ''}|${r.provider || ''}|${r.promptTokens || 0}|${r.completionTokens || 0}`
+      `${r.timestamp || ''}|${r.model || ''}|${r.provider || ''}|${r.promptTokens || 0}|${r.completionTokens || 0}|${r.cachedTokens || 0}`
 
     const connectStream = async () => {
       if (isCancelled) return
@@ -843,16 +852,26 @@
         No requests recorded yet.
       </div>
     {:else}
-      <div class="flex-1 divide-y divide-border/50 overflow-y-auto px-3 py-1">
+      <div class="grid shrink-0 grid-cols-[minmax(0,1fr)_52px_52px_84px_54px] items-center gap-x-1.5 border-b border-border/60 bg-surface-2/30 px-3.5 py-1.5 font-mono text-[9px] font-semibold uppercase tracking-wider text-text-subtle">
+        <span>Model</span>
+        <span class="text-right">In</span>
+        <span class="text-right">Out</span>
+        <span class="text-right">Cache</span>
+        <span class="text-right">tok/s</span>
+      </div>
+      <div class="flex-1 overflow-y-auto px-3 py-1">
         {#each stats.recentRequests as req, rIdx (`${req.timestamp}-${req.model}-${rIdx}`)}
-          <div class="flex items-center justify-between gap-3 py-2 text-xs transition-colors hover:bg-surface-2/40 rounded-lg px-1.5">
-            <div class="flex min-w-0 flex-1 items-center gap-2">
+          {@const tps = calculateTPSValue(req.completionTokens, req.latencyMs, req.ttftMs)}
+          {@const hitPct = cacheHitPercent(req.cachedTokens, req.promptTokens)}
+          {@const failed = Boolean(req.status && req.status !== 'ok' && req.status !== 'success')}
+          <div class="grid grid-cols-[minmax(0,1fr)_52px_52px_84px_54px] items-center gap-x-1.5 rounded-lg px-1.5 py-1.5 text-xs transition-colors hover:bg-surface-2/40">
+            <div class="flex min-w-0 items-center gap-2">
               <span
-                class="size-2 shrink-0 rounded-full {req.status === 'ok' || req.status === 'success'
-                  ? 'bg-success'
-                  : req.status === 'canceled'
+                class="size-1.5 shrink-0 rounded-full {failed
+                  ? req.status === 'canceled'
                     ? 'bg-text-muted'
-                    : 'bg-red-500'}"
+                    : 'bg-red-500'
+                  : 'bg-success'}"
                 title={req.status}
               ></span>
               <div class="min-w-0 flex-1">
@@ -860,25 +879,42 @@
                   {#if req.loopWarning}
                     <span class="material-symbols-outlined notranslate shrink-0 text-[13px] text-amber-500" translate="no">warning</span>
                   {/if}
-                  <span class="truncate font-mono text-[11px] font-medium text-text-main">{req.model}</span>
+                  <span class="truncate font-mono text-[11px] font-medium {failed ? 'text-red-500' : 'text-text-main'}">{req.model}</span>
                 </div>
-                {#if req.provider}
-                  <div class="truncate text-[10px] text-text-muted">
-                    {providerDisplayName(req.provider, providerNodes)}
-                  </div>
+                <div class="flex min-w-0 items-center gap-1.5 text-[10px] text-text-muted">
+                  {#if req.provider}
+                    <span class="truncate">{providerDisplayName(req.provider, providerNodes)}</span>
+                  {/if}
+                  <span class="shrink-0 text-text-subtle">{timeAgo(req.timestamp)}</span>
+                  {#if failed}
+                    <span class="shrink-0 font-medium {req.status === 'canceled' ? 'text-text-muted' : 'text-red-500'}">
+                      {req.status === 'canceled' ? 'Canceled' : 'Error'}
+                    </span>
+                  {/if}
+                </div>
+                {#if failed && req.error}
+                  <div class="truncate text-[10px] text-red-500/90" title={req.error}>{req.error}</div>
                 {/if}
               </div>
             </div>
-
-            <div class="flex shrink-0 flex-col items-end gap-0.5 font-mono">
-              <div class="flex items-center gap-1.5 text-[11px] whitespace-nowrap">
-                <span class="text-primary">{fmt(req.promptTokens)}↑</span>
-                <span class="text-success">{fmt(req.completionTokens)}↓</span>
-              </div>
-              <span class="text-[10px] text-text-muted whitespace-nowrap">
-                {timeAgo(req.timestamp)}
-              </span>
-            </div>
+            <span class="text-right font-mono text-[11px] font-medium text-primary tabular-nums" title={`Input tokens: ${(req.promptTokens ?? 0).toLocaleString()}`}>
+              {fmt(req.promptTokens)}
+            </span>
+            <span class="text-right font-mono text-[11px] font-medium text-success tabular-nums" title={`Output tokens: ${(req.completionTokens ?? 0).toLocaleString()}`}>
+              {fmt(req.completionTokens)}
+            </span>
+            <span
+              class="flex flex-col items-end font-mono leading-tight tabular-nums"
+              title={hitPct != null ? `Cache hit ${hitPct}% of input tokens` : 'Cache hit tokens'}
+            >
+              <span class="text-[11px] font-medium text-info">{fmt(req.cachedTokens)}</span>
+              {#if hitPct != null}
+                <span class="text-[9px] text-text-subtle">{hitPct}%</span>
+              {/if}
+            </span>
+            <span class="text-right font-mono text-[11px] tabular-nums {tps != null ? 'text-amber-500' : 'text-text-subtle'}" title="Output speed">
+              {tps != null ? tps.toFixed(1) : '—'}
+            </span>
           </div>
         {/each}
       </div>

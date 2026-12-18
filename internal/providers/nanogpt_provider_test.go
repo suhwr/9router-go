@@ -20,6 +20,9 @@ func TestNanoGPTProvider_ConfigAndRegistry(t *testing.T) {
 	if meta.Category != CategoryAPIKey || meta.AuthType != "apikey" {
 		t.Errorf("nanogpt meta = %+v", meta)
 	}
+	if meta.Color != "#14B8A6" {
+		t.Errorf("nanogpt color = %q, want the readable teal brand color", meta.Color)
+	}
 	if !meta.PassthroughModels {
 		t.Error("nanogpt must accept passthrough model ids")
 	}

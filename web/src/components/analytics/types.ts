@@ -52,10 +52,14 @@ export interface RecentRequestItem {
   comboName?: string
   /** How long the request took, for completed requests only. */
   latencyMs?: number
+  /** Time to first token; generation speed excludes this when present. */
+  ttftMs?: number
   promptTokens?: number
   cachedTokens?: number
   completionTokens?: number
   timestamp?: string
+  /** Short failure message for an error/canceled row. */
+  error?: string
   loopWarning?: string
 }
 export interface ActiveRequestItem {
@@ -280,6 +284,14 @@ export function fmt(n?: number): string {
   return (n || 0).toLocaleString()
 }
 
+/** Share of input tokens served from the prompt cache, as a percentage. */
+export function cacheHitPercent(cachedTokens?: number, inputTokens?: number): number | null {
+  const cached = cachedTokens ?? 0
+  const input = inputTokens ?? 0
+  if (input <= 0) return null
+  return Math.min(100, Math.max(0, Math.round((cached / input) * 1000) / 10))
+}
+
 export function cachedTokensFor(detail: RequestDetailItem): number {
   return detail.tokens?.cached_tokens ?? detail.tokens?.cache_read_input_tokens ?? 0
 }
@@ -314,16 +326,24 @@ export function formatDuration(ms?: number | null): string {
   return `${(ms / 1000).toFixed(1)}s`
 }
 
+export function calculateTPSValue(
+  completionTokens?: number | null,
+  durationMs?: number | null,
+  ttftMs?: number | null
+): number | null {
+  if (!completionTokens || completionTokens <= 0 || !durationMs || durationMs <= 0) return null
+  const genTimeMs = ttftMs && ttftMs > 0 && ttftMs < durationMs ? durationMs - ttftMs : durationMs
+  if (genTimeMs <= 0) return null
+  return Number((completionTokens / (genTimeMs / 1000)).toFixed(1))
+}
+
 export function calculateTPS(
   completionTokens?: number | null,
   durationMs?: number | null,
   ttftMs?: number | null
 ): string | null {
-  if (!completionTokens || completionTokens <= 0 || !durationMs || durationMs <= 0) return null
-  const genTimeMs = ttftMs && ttftMs > 0 && ttftMs < durationMs ? durationMs - ttftMs : durationMs
-  if (genTimeMs <= 0) return null
-  const tps = (completionTokens / (genTimeMs / 1000)).toFixed(1)
-  return `${tps} tps`
+  const tps = calculateTPSValue(completionTokens, durationMs, ttftMs)
+  return tps != null ? `${tps.toFixed(1)} tps` : null
 }
 
 export function formatLocalTimestamp(ts?: string | null): string {

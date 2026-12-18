@@ -15,7 +15,7 @@
   import { api, normalizeLastError, type UsageByAPIKeyItem } from '../../api/client'
   import { fmtTokens } from '../../lib/compactNumber'
   import { costIn } from '../../lib/currency.svelte'
-  import { timeAgo, fmt } from './types'
+  import { cacheHitPercent, timeAgo, fmt } from './types'
   import Card from '../../lib/ui/Card.svelte'
   import Badge from '../../lib/ui/Badge.svelte'
 
@@ -138,7 +138,7 @@
             <th class="py-3 px-4 text-right">Requests</th>
             <th class="py-3 px-4 text-right">In Tokens</th>
             <th class="py-3 px-4 text-right">Out Tokens</th>
-            <th class="py-3 px-4 text-right">Cached Tokens</th>
+            <th class="py-3 px-4 text-right" title="Prompt tokens served from cache; already included in In Tokens">Cache Hit Tokens</th>
             <th class="py-3 px-4 text-right">Total Cost</th>
             <th class="py-3 px-4 text-right">Share</th>
             <th class="py-3 px-4 text-right">Last Used</th>
@@ -146,6 +146,7 @@
         </thead>
         <tbody class="divide-y divide-border/60">
           {#each items as item (item.key + item.id)}
+            {@const hitPct = cacheHitPercent(item.cachedTokens, item.promptTokens)}
             <tr class="hover:bg-surface-2/60 transition-colors">
               <td class="py-3 px-4">
                 <div class="flex flex-col gap-0.5 min-w-0">
@@ -173,8 +174,11 @@
               <td class="py-3 px-4 text-right font-mono text-success">
                 {fmtTokens(item.completionTokens || 0)}
               </td>
-              <td class="py-3 px-4 text-right font-mono text-info">
-                {fmtTokens(item.cachedTokens || 0)}
+              <td
+                class="py-3 px-4 text-right font-mono text-info"
+                title={hitPct != null ? `${hitPct}% of this key's input tokens` : 'No input tokens'}
+              >
+                {fmtTokens(item.cachedTokens || 0)}{#if hitPct != null && (item.cachedTokens || 0) > 0}<span class="ml-1 text-[10px] text-text-muted">({hitPct}%)</span>{/if}
               </td>
               <td class="py-3 px-4 text-right font-mono font-bold text-warning">
                 {costIn(item.cost || 0)}

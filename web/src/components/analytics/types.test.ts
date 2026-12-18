@@ -4,8 +4,10 @@ import { resolve } from 'node:path'
 import { __setProviderCatalogForTest } from '../../lib/providers'
 import { parseProviderRegistry } from '../../lib/providers.registry-test'
 import {
+  cacheHitPercent,
   cachedTokensFor,
   calculateTPS,
+  calculateTPSValue,
   extractDetailError,
   fmt,
   formatDetailStatus,
@@ -147,6 +149,18 @@ describe('providerDisplayName', () => {
   })
 })
 
+describe('cacheHitPercent', () => {
+  it('reports cached tokens as a share of input tokens', () => {
+    expect(cacheHitPercent(250, 1000)).toBe(25)
+    expect(cacheHitPercent(1, 3)).toBe(33.3)
+  })
+  it('clamps over-reported cache reads and handles missing input', () => {
+    expect(cacheHitPercent(1200, 1000)).toBe(100)
+    expect(cacheHitPercent(0, 0)).toBeNull()
+    expect(cacheHitPercent(undefined, 100)).toBe(0)
+  })
+})
+
 describe('formatDuration and calculateTPS', () => {
   it('formats ms and seconds', () => {
     expect(formatDuration(null)).toBe('—')
@@ -159,6 +173,7 @@ describe('formatDuration and calculateTPS', () => {
     expect(calculateTPS(null, null, null)).toBeNull()
     expect(calculateTPS(1241, 13300, 1100)).toBe('101.7 tps')
     expect(calculateTPS(1241, 13300, 0)).toBe('93.3 tps')
+    expect(calculateTPSValue(200, 4000, 1000)).toBe(66.7)
   })
 })
 

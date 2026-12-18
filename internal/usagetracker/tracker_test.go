@@ -132,6 +132,39 @@ func TestRecentFromHistoryRow_LegacyCachedTokens(t *testing.T) {
 	}
 }
 
+func TestRecentFromHistoryRow_ReadsStoredLatency(t *testing.T) {
+	row := recentFromHistoryRow(db.UsageHistoryRow{
+		Tokens: `{"prompt_tokens":100,"completion_tokens":200,"cached_tokens":250,"latency_ms":4000,"ttft_ms":1000}`,
+	})
+	if row.LatencyMs != 4000 || row.TtftMs != 1000 {
+		t.Fatalf("latency = %d/%d, want 4000/1000", row.LatencyMs, row.TtftMs)
+	}
+	if row.CachedTokens != 250 || row.PromptTokens != 100 || row.CompletionTokens != 200 {
+		t.Fatalf("tokens = %+v", row)
+	}
+}
+
+func TestTracker_RecentFailureWithoutTokensIsKept(t *testing.T) {
+	tr := NewTracker()
+	tr.PushRecent(RecentRequest{
+		Timestamp: time.Now().Format(time.RFC3339),
+		Model:     "gpt-4o",
+		Provider:  "openai",
+		Status:    "error",
+		Error:     "upstream 503",
+	}, nil)
+	tr.PushRecent(RecentRequest{
+		Timestamp: time.Now().Format(time.RFC3339),
+		Model:     "empty-media",
+		Provider:  "media",
+		Status:    "ok",
+	}, nil)
+	state := tr.GetActiveState(nil)
+	if len(state.RecentRequests) != 1 || state.RecentRequests[0].Status != "error" || state.RecentRequests[0].Error != "upstream 503" {
+		t.Fatalf("recent failures = %+v, want the failed row with its error kept and the empty ok row skipped", state.RecentRequests)
+	}
+}
+
 func TestTracker_ModelWithSpacesAndConcurrentDirectRequests(t *testing.T) {
 	tracker := NewTracker()
 

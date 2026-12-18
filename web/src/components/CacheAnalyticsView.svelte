@@ -321,7 +321,7 @@
 
   {#if activeView === 'prompt'}
     <!-- Hero StatCards -->
-    <div class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+    <div class="grid grid-cols-2 gap-2 sm:grid-cols-2 lg:grid-cols-4">
       <!-- Cache Rate -->
       <div class="rounded-xl border border-border bg-surface px-3 py-2 flex flex-col justify-between">
         <div class="flex items-center justify-between text-text-muted">
@@ -330,54 +330,53 @@
         </div>
         <div class="mt-1">
           <div class="text-lg sm:text-xl font-bold text-text-main tabular-nums">{cacheRate.toFixed(1)}%</div>
-          <p class="text-[10px] text-text-subtle truncate">
-            {pc?.requestsWithCacheControl ?? 0} / {pc?.totalRequests ?? 0} requests
+          <p class="text-[10px] text-text-subtle truncate" title="Requests with a cache hit or cache write ÷ total requests">
+            {pc?.requestsWithCacheControl ?? 0} / {pc?.totalRequests ?? 0} requests used cache
           </p>
         </div>
       </div>
 
-      <!-- Reuse Ratio -->
+      <!-- Cache Hit Rate (tokens) -->
       <div class="rounded-xl border border-border bg-surface px-3 py-2 flex flex-col justify-between">
         <div class="flex items-center justify-between text-text-muted">
-          <span class="text-[10px] font-semibold uppercase tracking-wide">Reuse Ratio</span>
+          <span class="text-[10px] font-semibold uppercase tracking-wide">Cache Hit Rate</span>
           <span class="material-symbols-outlined text-[16px] text-blue-400">savings</span>
         </div>
         <div class="mt-1">
           <div class="text-lg sm:text-xl font-bold text-text-main tabular-nums">{reuseRatio.toFixed(1)}%</div>
-          <p class="text-[10px] text-text-subtle truncate">Cached vs input tokens</p>
+          <p class="text-[10px] text-text-subtle truncate" title="Cached (hit) input tokens ÷ total input tokens">
+            Cached tokens ÷ input tokens
+          </p>
         </div>
       </div>
 
-      <!-- Cached Tokens Read -->
+      <!-- Cache Tokens: read (hit) and write together -->
       <div class="rounded-xl border border-border bg-surface px-3 py-2 flex flex-col justify-between">
         <div class="flex items-center justify-between text-text-muted">
-          <span class="text-[10px] font-semibold uppercase tracking-wide">Cached Tokens</span>
+          <span class="text-[10px] font-semibold uppercase tracking-wide">Cache Tokens</span>
           <span class="material-symbols-outlined text-[16px] text-cyan-400">token</span>
         </div>
-        <div class="mt-1">
-          <div class="text-lg sm:text-xl font-bold text-text-main tabular-nums">
-            {(pc?.totalCachedTokens ?? 0).toLocaleString()}
+        <div class="mt-1 space-y-0.5">
+          <div class="flex items-baseline justify-between gap-1">
+            <span class="text-base sm:text-lg font-bold text-cyan-400 tabular-nums">
+              {(pc?.totalCachedTokens ?? 0).toLocaleString()}
+            </span>
+            <span class="text-[10px] text-text-subtle">hit / read</span>
           </div>
-          <p class="text-[10px] text-text-subtle truncate">Read from prompt cache</p>
-        </div>
-      </div>
-
-      <!-- Cache Creation Tokens -->
-      <div class="rounded-xl border border-border bg-surface px-3 py-2 flex flex-col justify-between">
-        <div class="flex items-center justify-between text-text-muted">
-          <span class="text-[10px] font-semibold uppercase tracking-wide">Creation Tokens</span>
-          <span class="material-symbols-outlined text-[16px] text-purple-400">upload</span>
-        </div>
-        <div class="mt-1">
-          <div class="text-lg sm:text-xl font-bold text-text-main tabular-nums">
-            {(pc?.totalCacheCreationTokens ?? 0).toLocaleString()}
+          <div class="flex items-baseline justify-between gap-1">
+            <span class="text-xs font-bold text-purple-400 tabular-nums">
+              {(pc?.totalCacheCreationTokens ?? 0).toLocaleString()}
+            </span>
+            <span class="text-[10px] text-text-subtle">write / stored</span>
           </div>
-          <p class="text-[10px] text-text-subtle truncate">Written to prompt cache</p>
         </div>
+        <p class="text-[10px] text-text-subtle truncate" title="A cache hit reads input tokens from the prompt cache; a cache write stores them for a later hit.">
+          Hit reads from cache · write stores for reuse
+        </p>
       </div>
 
       <!-- Est Cost Saved -->
-      <div class="rounded-xl border border-border bg-surface px-3 py-2 flex flex-col justify-between col-span-2 sm:col-span-1">
+      <div class="rounded-xl border border-border bg-surface px-3 py-2 flex flex-col justify-between">
         <div class="flex items-center justify-between text-text-muted">
           <span class="text-[10px] font-semibold uppercase tracking-wide">Cost Saved</span>
           <span class="material-symbols-outlined text-[16px] text-emerald-400">attach_money</span>
@@ -489,10 +488,10 @@
             <thead>
               <tr class="border-b border-border text-text-muted">
                 <th class="py-2.5 px-3 font-semibold">Provider</th>
-                <th class="py-2.5 px-3 font-semibold text-right">Cached / Total Req</th>
-                <th class="py-2.5 px-3 font-semibold text-right">Cached Tokens</th>
-                <th class="py-2.5 px-3 font-semibold text-right">Creation Tokens</th>
-                <th class="py-2.5 px-3 font-semibold text-right">Hit Rate</th>
+                <th class="py-2.5 px-3 font-semibold text-right" title="Requests with a cache hit or cache write ÷ total requests">Cache Active / Total Req</th>
+                <th class="py-2.5 px-3 font-semibold text-right" title="Prompt tokens served from cache (hit)">Cache Hit Tokens</th>
+                <th class="py-2.5 px-3 font-semibold text-right" title="Prompt tokens written to cache for a later hit">Cache Write Tokens</th>
+                <th class="py-2.5 px-3 font-semibold text-right" title="Requests with a cache hit or write ÷ total requests">Cache Rate</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-border-subtle">
@@ -553,10 +552,10 @@
             <thead>
               <tr class="border-b border-border text-text-muted">
                 <th class="py-2.5 px-3 font-semibold">Model</th>
-                <th class="py-2.5 px-3 font-semibold text-right">Cached / Total Req</th>
-                <th class="py-2.5 px-3 font-semibold text-right">Cached Tokens</th>
-                <th class="py-2.5 px-3 font-semibold text-right">Creation Tokens</th>
-                <th class="py-2.5 px-3 font-semibold text-right">Hit Rate</th>
+                <th class="py-2.5 px-3 font-semibold text-right" title="Requests with a cache hit or cache write ÷ total requests">Cache Active / Total Req</th>
+                <th class="py-2.5 px-3 font-semibold text-right" title="Prompt tokens served from cache (hit)">Cache Hit Tokens</th>
+                <th class="py-2.5 px-3 font-semibold text-right" title="Prompt tokens written to cache for a later hit">Cache Write Tokens</th>
+                <th class="py-2.5 px-3 font-semibold text-right" title="Requests with a cache hit or write ÷ total requests">Cache Rate</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-border-subtle">

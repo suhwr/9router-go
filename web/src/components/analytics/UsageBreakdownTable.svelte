@@ -3,6 +3,7 @@
   import Card from '../../lib/ui/Card.svelte'
   import ProviderArtwork from '../providers/ProviderArtwork.svelte'
   import {
+    cacheHitPercent,
     fmt,
     timeAgo,
     providerDisplayName,
@@ -279,8 +280,13 @@
                 </button>
               </th>
               <th class="py-2 px-3" aria-sort={sortKey === 'cachedTokens' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
-                <button type="button" class={headerClass('cachedTokens', 'right')} onclick={() => toggleSort('cachedTokens')}>
-                  Cached Tokens
+                <button
+                  type="button"
+                  class={headerClass('cachedTokens', 'right')}
+                  onclick={() => toggleSort('cachedTokens')}
+                  title="Prompt tokens served from cache; already included in In Tokens"
+                >
+                  Cache Hit Tokens
                   <span class="text-[9px]">{arrow('cachedTokens')}</span>
                 </button>
               </th>
@@ -304,6 +310,7 @@
         <tbody class="divide-y divide-border/60">
           {#each pagedRows as row (row.key)}
             {@const resolvedProv = row.provider ? providerDisplayName(row.provider, providerNodes) : 'unknown'}
+            {@const hitPct = cacheHitPercent(row.cachedTokens, row.promptTokens)}
             <tr class="hover:bg-surface-2/60 transition-colors">
               <td class="py-2 px-3 font-mono font-medium text-text-main text-xs max-w-[280px]">
                 <div class="flex min-w-0 items-center gap-2" title={row.label}>
@@ -338,8 +345,11 @@
                 <td class="py-2 px-3 text-right font-mono text-success whitespace-nowrap">
                   {fmt(row.completionTokens)}
                 </td>
-                <td class="py-2 px-3 text-right font-mono text-info whitespace-nowrap">
-                  {fmt(row.cachedTokens)}
+                <td
+                  class="py-2 px-3 text-right font-mono text-info whitespace-nowrap"
+                  title={hitPct != null ? `${hitPct}% of this row's input tokens` : 'No input tokens'}
+                >
+                  {fmt(row.cachedTokens)}{#if hitPct != null && (row.cachedTokens || 0) > 0}<span class="ml-1 text-[10px] text-text-muted">({hitPct}%)</span>{/if}
                 </td>
               {/if}
               {#if tableView === 'model'}
