@@ -907,13 +907,13 @@
               class="flex flex-col items-end font-mono leading-tight tabular-nums"
               title={hitPct != null ? `Cache hit ${hitPct}% of input tokens` : 'Cache hit tokens'}
             >
-              <span class="text-[11px] font-medium text-info">{fmt(req.cachedTokens)}</span>
+              <span class="text-[11px] font-medium text-purple-400">{fmt(req.cachedTokens)}</span>
               {#if hitPct != null}
                 <span class="text-[9px] text-text-subtle">{hitPct}%</span>
               {/if}
             </span>
             <span class="text-right font-mono text-[11px] tabular-nums {tps != null ? 'text-amber-500' : 'text-text-subtle'}" title="Output speed">
-              {tps != null ? tps.toFixed(1) : '—'}
+              {tps != null ? `${tps.toFixed(1)}/s` : '—'}
             </span>
           </div>
         {/each}

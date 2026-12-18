@@ -194,7 +194,7 @@ describe('usage overview regressions', () => {
       const cache = app.page.locator('[title="Cache hit 25% of input tokens"]').first()
       expect(await cache.innerText()).toContain('250')
       expect(await cache.innerText()).toContain('25%')
-      await app.page.getByText('66.7').first().waitFor({ timeout: SLOW })
+      await app.page.getByText('66.7/s').first().waitFor({ timeout: SLOW })
       await app.page.getByText('upstream 503 unavailable').first().waitFor({ timeout: SLOW })
       await app.page.getByText('Error', { exact: true }).first().waitFor({ timeout: SLOW })
     },
