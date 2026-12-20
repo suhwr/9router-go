@@ -277,8 +277,45 @@ func TestWrapForAntigravity_AntigravityIdentity(t *testing.T) {
 	}
 }
 
+// TestWrapForAntigravity_InnerRequestLabels pins the labels placement:
+// the native trajectory labels ride inside the inner generateContent request
+// beside sessionId. The Cloud Code envelope has no top-level "labels" field
+// and rejects it with 400 "Unknown name labels".
+func TestWrapForAntigravity_InnerRequestLabels(t *testing.T) {
+	geminiBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"hola"}]}]}`)
+	wrapped, err := translator.WrapForAntigravity(geminiBody, "proj-1", "gemini-3.8-flash-high")
+	if err != nil {
+		t.Fatalf("WrapForAntigravity failed: %v", err)
+	}
+
+	var envelope map[string]any
+	if err := json.Unmarshal(wrapped, &envelope); err != nil {
+		t.Fatalf("unmarshal envelope: %v", err)
+	}
+	if _, ok := envelope["labels"]; ok {
+		t.Errorf("wrapper must not carry top-level labels, got %v", envelope["labels"])
+	}
+	var req translator.AntigravityRequest
+	if err := json.Unmarshal(wrapped, &req); err != nil {
+		t.Fatalf("unmarshal wrapper: %v", err)
+	}
+	if req.RequestID == "" {
+		t.Error("wrapper requestId empty")
+	}
+
+	inner := unwrapInnerRequest(t, wrapped)
+	labels, ok := inner["labels"].(map[string]any)
+	if !ok {
+		t.Fatalf("inner Gemini request must carry labels, got %v", inner)
+	}
+	for _, k := range []string{"last_step_index", "trajectory_id", "used_claude", "used_claude_conservative"} {
+		if _, ok := labels[k]; !ok {
+			t.Errorf("inner labels missing %q: %v", k, labels)
+		}
+	}
+}
+
 func TestWrapForAntigravity_OmitsAgentRequestType(t *testing.T) {
-	// Port of decolua/9router#3986: requestType="agent" triggers a false
 	// upstream 429 bucket on OMP harness payloads, so it must be omitted.
 	geminiBody := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
 	wrapped, err := translator.WrapForAntigravity(geminiBody, "proj-1", "gemini-3.8-flash-medium")
@@ -818,6 +855,10 @@ var antigravityBackendModels = map[string]bool{
 	"gemini-3.8-flash-high":    true,
 	"gemini-3.8-flash-medium":  true,
 	"gemini-3.8-flash-low":     true,
+	"gemini-helium-xhigh":      true,
+	"gemini-helium-high":       true,
+	"gemini-helium-medium":     true,
+	"gemini-helium-low":        true,
 	"gemini-4-carbon-high":     true,
 	"gemini-4-carbon-medium":   true,
 	"gemini-4-carbon-low":      true,

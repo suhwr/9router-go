@@ -16,6 +16,10 @@
   let errorMessage = $state('')
   let resetHint = $state('')
   let retryAfter = $state(0)
+  // Second factor: revealed when the server answers totpRequired — the
+  // password verified but the login needs a TOTP (or backup) code.
+  let totpCode = $state('')
+  let totpRequired = $state(false)
   let hasPassword = $state<boolean | null>(null)
   let authMode = $state('password')
   let ssoType = $state('oidc')
@@ -175,6 +179,7 @@
     retryAfter?: number
     resetHint?: string
     mustChangePassword?: boolean
+    totpRequired?: boolean
   }
 
   async function handleSubmit(e: SubmitEvent) {
@@ -186,7 +191,7 @@
     resetHint = ''
 
     try {
-      const res = await api.login(password)
+      const res = await api.login(password, undefined, totpCode || undefined)
       if (res.success) {
         if (onSuccess) {
           onSuccess()
@@ -208,6 +213,11 @@
         errorMessage = err instanceof Error ? err.message : 'Invalid password'
         if (typeof failure?.retryAfter === 'number') retryAfter = failure.retryAfter
         if (typeof failure?.resetHint === 'string') resetHint = failure.resetHint
+        if (failure?.totpRequired) {
+          // The password verified; the missing piece is the second factor.
+          totpRequired = true
+          tick().then(() => document.querySelector<HTMLElement>('#login-totp')?.focus())
+        }
       }
     } finally {
       isLoading = false
@@ -223,7 +233,7 @@
     errorMessage = ''
 
     try {
-      const res = await api.login(password, newPassword)
+      const res = await api.login(password, newPassword, totpCode || undefined)
       if (res.success) {
         if (onSuccess) {
           onSuccess()
@@ -626,6 +636,20 @@
                       </span>
                     </button>
                   </div>
+                  {#if totpRequired}
+                    <div class="flex flex-col gap-2 pt-1">
+                      <label for="login-totp" class="text-sm font-medium text-text-main">Two-factor code</label>
+                      <input
+                        id="login-totp"
+                        type="text"
+                        inputmode="numeric"
+                        autocomplete="one-time-code"
+                        placeholder="6-digit code or backup code"
+                        bind:value={totpCode}
+                        class="w-full py-2.5 px-3 text-sm text-text-main bg-surface-2 rounded-[10px] border border-transparent placeholder-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 transition-colors"
+                      />
+                    </div>
+                  {/if}
                   {#if errorMessage}
                     <p class="text-xs text-red-500">{errorMessage}</p>
                   {/if}

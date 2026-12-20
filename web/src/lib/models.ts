@@ -64,6 +64,7 @@ export const PROVIDER_ID_TO_ALIAS: Record<string, string> = {
   "cohere": "cohere",
   "comfyui": "comfyui",
   "commandcode": "cmc",
+  "commandcode-go": "cmc-go",
   "commandcode-goat": "cmc-goat",
   "coqui": "coqui",
   "cursor": "cu",
@@ -227,6 +228,11 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
   // sync with internal/providers/registry_models.go. Models an account cannot
   // select still list here and fail clearly at session/new.
   "agy-acp": [
+    { "id": "gemini-helium-xhigh", "name": "Gemini Helium Xhigh" },
+    { "id": "gemini-helium-high", "name": "Gemini Helium High" },
+    { "id": "gemini-helium-medium", "name": "Gemini Helium Medium" },
+    { "id": "gemini-helium-low", "name": "Gemini Helium Low" },
+    { "id": "gemini-helium", "name": "Gemini Helium" },
     { "id": "gemini-4-carbon-high", "name": "Gemini 4 Carbon High" },
     { "id": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon Medium" },
     { "id": "gemini-4-carbon-low", "name": "Gemini 4 Carbon Low" },
@@ -273,6 +279,11 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
     { "id": "claude-opus", "name": "Claude Opus" },
   ],
   "agcpy": [
+    { "id": "gemini-helium-xhigh", "name": "Gemini Helium Xhigh" },
+    { "id": "gemini-helium-high", "name": "Gemini Helium High" },
+    { "id": "gemini-helium-medium", "name": "Gemini Helium Medium" },
+    { "id": "gemini-helium-low", "name": "Gemini Helium Low" },
+    { "id": "gemini-helium", "name": "Gemini Helium" },
     { "id": "gemini-4-carbon-high", "name": "Gemini 4 Carbon High" },
     { "id": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon Medium" },
     { "id": "gemini-4-carbon-low", "name": "Gemini 4 Carbon Low" },
@@ -483,6 +494,31 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
     {
       "id": "gemini-3.5-flash-lite",
       "name": "Gemini 3.5 Flash Lite"
+    },
+    {
+      "id": "gemini-helium-xhigh",
+      "name": "Gemini Helium (XHigh)",
+      "upstreamModelId": "gemini-helium-xhigh(xhigh)"
+    },
+    {
+      "id": "gemini-helium-high",
+      "name": "Gemini Helium (High)",
+      "upstreamModelId": "gemini-helium-high(high)"
+    },
+    {
+      "id": "gemini-helium-medium",
+      "name": "Gemini Helium (Medium)",
+      "upstreamModelId": "gemini-helium-medium(medium)"
+    },
+    {
+      "id": "gemini-helium-low",
+      "name": "Gemini Helium (Low)",
+      "upstreamModelId": "gemini-helium-low(low)"
+    },
+    {
+      "id": "gemini-helium",
+      "name": "Gemini Helium",
+      "upstreamModelId": "gemini-helium-high(high)"
     },
     {
       "id": "gemini-4-carbon-high",
@@ -1982,6 +2018,105 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
       "name": "Nemotron 3 Ultra"
     },
   ],
+
+  "commandcode-go": [
+    {
+      "id": "deepseek/deepseek-v4-pro",
+      "name": "DeepSeek V4 Pro"
+    },
+    {
+      "id": "deepseek/deepseek-v4-flash",
+      "name": "DeepSeek V4 Flash"
+    },
+    {
+      "id": "moonshotai/Kimi-K3.1-Pro",
+      "name": "Kimi K3.1 Pro"
+    },
+    {
+      "id": "moonshotai/Kimi-K2.7-Code",
+      "name": "Kimi K2.7 Code"
+    },
+    {
+      "id": "moonshotai/Kimi-K2.7-Code-Highspeed",
+      "name": "Kimi K2.7 Code HighSpeed"
+    },
+    {
+      "id": "moonshotai/Kimi-K2.6",
+      "name": "Kimi K2.6"
+    },
+    {
+      "id": "moonshotai/Kimi-K2.5",
+      "name": "Kimi K2.5"
+    },
+    {
+      "id": "zai-org/GLM-5.4",
+      "name": "GLM 5.4"
+    },
+    {
+      "id": "zai-org/GLM-5.2",
+      "name": "GLM 5.2"
+    },
+    {
+      "id": "zai-org/GLM-5.2-Fast",
+      "name": "GLM 5.2 Fast"
+    },
+    {
+      "id": "zai-org/GLM-5.1",
+      "name": "GLM 5.1"
+    },
+    {
+      "id": "zai-org/GLM-5",
+      "name": "GLM 5"
+    },
+    {
+      "id": "MiniMaxAI/MiniMax-M3",
+      "name": "MiniMax M3"
+    },
+    {
+      "id": "MiniMaxAI/MiniMax-M2.7",
+      "name": "MiniMax M2.7"
+    },
+    {
+      "id": "MiniMaxAI/MiniMax-M2.5",
+      "name": "MiniMax M2.5"
+    },
+    {
+      "id": "xiaomi/mimo-v2.5-pro",
+      "name": "MiMo V2.5 Pro"
+    },
+    {
+      "id": "xiaomi/mimo-v2.5",
+      "name": "MiMo V2.5"
+    },
+    {
+      "id": "Qwen/Qwen3.6-Max-Preview",
+      "name": "Qwen 3.6 Max Preview"
+    },
+    {
+      "id": "Qwen/Qwen3.6-Plus",
+      "name": "Qwen 3.6 Plus"
+    },
+    {
+      "id": "Qwen/Qwen3.7-Max",
+      "name": "Qwen 3.7 Max"
+    },
+    {
+      "id": "Qwen/Qwen3.7-Plus",
+      "name": "Qwen 3.7 Plus"
+    },
+    {
+      "id": "stepfun/Step-3.7-Flash",
+      "name": "Step 3.7 Flash"
+    },
+    {
+      "id": "stepfun/Step-3.5-Flash",
+      "name": "Step 3.5 Flash"
+    },
+    {
+      "id": "nvidia/nemotron-3-ultra-550b-a55b",
+      "name": "Nemotron 3 Ultra"
+    },
+  ],
   "commandcode-goat": [
       {
           "id": "claude-sonnet-5-5",
@@ -1998,10 +2133,6 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
       {
           "id": "claude-fable-5-2",
           "name": "Claude Fable 5.2"
-      },
-      {
-          "id": "claude-fable-5-1",
-          "name": "Claude Fable 5.1"
       },
       {
           "id": "claude-fable-5",
@@ -2963,6 +3094,10 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
   ],
   "gemini": [
     {
+      "id": "gemini-helium",
+      "name": "Gemini Helium"
+    },
+    {
       "id": "gemini-4-argon",
       "name": "Gemini 4 Argon"
     },
@@ -3273,10 +3408,6 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
     {
       "id": "claude-fable-5",
       "name": "Claude Fable 5"
-    },
-    {
-      "id": "claude-fable-5.1",
-      "name": "Claude Fable 5.1"
     },
     {
       "id": "claude-haiku-4.5",
@@ -5365,11 +5496,6 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
     {
       "id": "claude-fable-5",
       "name": "Claude Fable 5",
-      "supportedFormats": ["claude"]
-    },
-    {
-      "id": "claude-fable-5-1",
-      "name": "Claude Fable 5.1",
       "supportedFormats": ["claude"]
     },
     {

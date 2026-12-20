@@ -172,7 +172,7 @@ var KnownProviders = map[string]ProviderConfig{
 		DefaultAPIKey: "public",
 		NoAuth:        true,
 		SystemoneURL:  "https://opencode.ai/zen/v1/systemone",
-		StaticHeaders: map[string]string{"x-opencode-client": "cli", "User-Agent": "opencode/latest/2.5.1/cli"},
+		StaticHeaders: map[string]string{"x-opencode-client": "cli", "User-Agent": "opencode/latest/2.6.4/cli"},
 	},
 	// Pay-as-you-go lane (upstream open-sse/providers/registry/opencode-zen.js):
 	// a key is required, and the same key answers /chat/completions, /messages
@@ -632,6 +632,21 @@ var KnownProviders = map[string]ProviderConfig{
 		AuthHeader: "Authorization",
 		AuthScheme: "bearer",
 		Format:     "openai-responses",
+	},
+	"commandcode-go": {
+		// The CLI's own generate lane, reached with the API key the OAuth
+		// sign-in at commandcode.ai/studio issues (user_...). Headers follow
+		// command-code@1.96.2 (cmdcode2api reference, verified on
+		// /v1/generate); the executor adds the per-conversation
+		// x-session-id and x-project-slug/x-taste-learning.
+		BaseURL:    "https://api.commandcode.ai/v1/generate",
+		AuthHeader: "Authorization",
+		AuthScheme: "bearer",
+		StaticHeaders: map[string]string{
+			"User-Agent":             "cli",
+			"x-command-code-version": "1.96.2",
+			"x-cli-environment":      "production",
+		},
 	},
 	"commandcode": {
 		BaseURL:    "https://api.commandcode.ai/alpha/generate",

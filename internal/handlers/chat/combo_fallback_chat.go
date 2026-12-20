@@ -60,6 +60,10 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 	// provider-injected in-band error frame. The chain must stop: no failover
 	// to subsequent models, no retry pass.
 	var inbandError bool
+	// triggers is this combo's effective fallback trigger set: the per-combo
+	// override (Portkey's on_status_codes) when the combo row carries one,
+	// else the global providers.RetryableStatusCodes map.
+	triggers := h.comboFallbackTriggerSet(ctx, comboName)
 	var retry passRetry
 	// flakyRetries counts the anti-flaky guard's retries this pass: a
 	// degenerate 200 re-dispatched to another account of the same model.
@@ -131,6 +135,8 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 			prefixToNode, _ := h.nodePrefixToIDMap()
 			models = prefs.reorder(models, prefixToNode, h.providerSortMetrics(prefs.Sort))
 		}
+		// The order is final: record the routing decision beside the request.
+		recordRouteDecision(ctx, comboName, strategy, comboModels, models)
 	}
 
 	// If every model fails, retry the whole pass once after a bounded
@@ -208,8 +214,11 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 			if settings != nil {
 				seatBudgetMs = settings.SeatAttemptBudgetMs
 				if settings.ProviderOverrides != nil {
-					if ov, ok := settings.ProviderOverrides[modelInfo.Provider]; ok && ov.SeatBudgetMs > 0 {
-						seatBudgetMs = ov.SeatBudgetMs
+					if ov, ok := settings.ProviderOverrides[modelInfo.Provider]; ok {
+						if ov.SeatBudgetMs > 0 {
+							seatBudgetMs = ov.SeatBudgetMs
+						}
+						candidateCtx = attachProviderRetryPolicy(candidateCtx, ov)
 					}
 				}
 			}
@@ -500,7 +509,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 							}
 						}
 						h.recordModelCooldown(ctx, modelInfo.Provider, modelInfo.Model, connID, ue)
-						if providers.RetryableStatusCodes[ue.StatusCode] {
+						if triggers[ue.StatusCode] {
 							h.comboLockRetryableScoped(ctx, &excludeIDs, &entrySkipped, connID, modelInfo.Provider, modelInfo.Model, ue)
 						}
 						retry.note(ue)
@@ -536,7 +545,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 						lastErr = &upstreamError{StatusCode: StatusClientClosedRequest, Body: []byte(clientClosedBody)}
 						break
 					}
-					if isGuardrailBlock(fwdErr) {
+					if isGuardrailBlock(fwdErr) || isHookRejection(fwdErr) {
 						// A policy refusal is final: every other connection and
 						// model in the combo would receive the same prompt and
 						// answer with the same refused content, so continuing
@@ -630,8 +639,8 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 						// advance to the next combo member instead of re-sending
 						// here, and keep the first such refusal as the terminal
 						// error — it is the only one that names what to change.
-						if isRequestScopedComboError(ue) {
-							noteRequestScoped(&firstRequestScoped, ue)
+						if isRequestScopedComboError(ue, triggers) {
+							noteRequestScoped(&firstRequestScoped, ue, triggers)
 							log.Info("combo", "request-scoped rejection, next member",
 								"status", ue.StatusCode, "provider", modelInfo.Provider, "model", modelInfo.Model)
 							retry.note(ue)
@@ -645,7 +654,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 							lastErr = ue
 							break
 						}
-						if providers.RetryableStatusCodes[ue.StatusCode] {
+						if triggers[ue.StatusCode] {
 							if isComboGatewayFault(ue) {
 								// recordModelCooldown above already parked this
 								// model on this connection. Keep the account in
@@ -731,14 +740,14 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 			if entrySuccess || ctx.Err() != nil {
 				return
 			}
-			if noReplay || isGuardrailBlock(lastErr) {
+			if noReplay || isGuardrailBlock(lastErr) || isHookRejection(lastErr) {
 				// A policy refusal ends the whole turn, not just this entry: the
 				// next model would be sent the same prompt and answer with the
 				// same refused content.
 				break
 			}
 		}
-		if noReplay || isGuardrailBlock(lastErr) {
+		if noReplay || isGuardrailBlock(lastErr) || isHookRejection(lastErr) {
 			break
 		}
 

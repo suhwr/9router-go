@@ -411,6 +411,7 @@ var providerCapabilities = map[string]map[string]Capabilities{
 	// measurements for this family); the [1m] codex variants do not exist on
 	// the plan lane, so the plan table carries only base ids.
 	"chatgpt": {
+		"gpt-6.3-astra": codexGpt56Caps(272000),
 		"gpt-6.2-sol":   codexGpt56Caps(272000),
 		"gpt-6.2-astra": codexGpt56Caps(272000),
 		"gpt-6.1-sol":   codexGpt56Caps(272000),
@@ -518,6 +519,11 @@ var providerCapabilities = map[string]map[string]Capabilities{
 	// own 1M-token session window; models an account cannot select still list
 	// here and fail with a clear error at session/new, not silently.
 	"agy-acp": {
+		"gemini-helium-xhigh":      {Vision: true, Reasoning: true, Tools: true, ContextWindow: 1000000},
+		"gemini-helium-high":       {Vision: true, Reasoning: true, Tools: true, ContextWindow: 1000000},
+		"gemini-helium-medium":     {Vision: true, Reasoning: true, Tools: true, ContextWindow: 1000000},
+		"gemini-helium-low":        {Vision: true, Reasoning: true, Tools: true, ContextWindow: 1000000},
+		"gemini-helium":            {Vision: true, Reasoning: true, Tools: true, ContextWindow: 1000000},
 		"gemini-4-carbon-high":     {Vision: true, Reasoning: true, Tools: true, ContextWindow: 1000000},
 		"gemini-4-carbon-medium":   {Vision: true, Reasoning: true, Tools: true, ContextWindow: 1000000},
 		"gemini-4-carbon-low":      {Vision: true, Reasoning: true, Tools: true, ContextWindow: 1000000},

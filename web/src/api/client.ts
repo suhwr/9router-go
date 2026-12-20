@@ -13,6 +13,8 @@ import cliEndpoints from './endpoints/cli.ts'
 import authEndpoints from './endpoints/auth.ts'
 import jailbreakEndpoints from './endpoints/jailbreak.ts'
 import skillsEndpoints from './endpoints/skills.ts'
+import chaosEndpoints from './endpoints/chaos.ts'
+import notificationsEndpoints from './endpoints/notifications.ts'
 
 export type * from './types'
 export * from './runtime'
@@ -33,4 +35,6 @@ export const api = {
   ...authEndpoints,
   ...jailbreakEndpoints,
   ...skillsEndpoints,
+  ...chaosEndpoints,
+  ...notificationsEndpoints,
 }

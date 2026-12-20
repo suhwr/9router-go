@@ -100,10 +100,11 @@ func sseStream(o sseStreamOpts) error {
 			decloaker := NewClaudeStreamDecloaker(toolNameMap)
 			var writeErr error
 			doneSent := false
-			sawTerminal := false // saw message_delta (with stop_reason) or message_stop
+			sawTerminal := false
+			claudeStopped := false
 			var streamUsage *translator.OpenAIUsage
 			err := proxy.ScanStream(upstream, func(chunk []byte) {
-				if writeErr != nil || doneSent {
+				if writeErr != nil || doneSent || claudeStopped {
 					return
 				}
 				events := decloaker.Events(chunk)
@@ -113,9 +114,6 @@ func sseStream(o sseStreamOpts) error {
 					}
 					if liftAliases {
 						ev.Payload = liftReasoningAliasesPayload(ev.Payload)
-					}
-					if bytes.Contains(ev.Payload, []byte(`"message_delta"`)) || bytes.Contains(ev.Payload, []byte(`"message_stop"`)) {
-						sawTerminal = true
 					}
 					if bytes.Equal(bytes.TrimSpace(ev.Payload), []byte("[DONE]")) {
 						line := fmt.Appendf(nil, "data: [DONE]\n\n")
@@ -128,10 +126,7 @@ func sseStream(o sseStreamOpts) error {
 						doneSent = true
 						return
 					}
-					if acc := translator.AccumulateClaudeStreamUsage(streamUsage, ev.Payload); acc != nil && acc != streamUsage {
-						streamUsage = acc
-						translator.SetUsage(ctx, streamUsage)
-					}
+					streamUsage = captureUsageFromSSEPayload(ctx, streamUsage, ev.Payload)
 					markTTFT(&Request{TTFT: ttft, StartTime: startTime}, startTime)
 					if buf != nil {
 						_, _ = buf.Write(ev.Payload)
@@ -151,8 +146,18 @@ func sseStream(o sseStreamOpts) error {
 					if flusher != nil {
 						flusher.Flush()
 					}
+					switch ev.Type {
+					case "message_stop":
+						claudeStopped = true
+						return
+					case "response.completed", "response.incomplete", "response.done":
+						sawTerminal = true
+					}
 				}
 			})
+			if claudeStopped {
+				return nil
+			}
 			if writeErr != nil {
 				return fmt.Errorf("write to client: %w", writeErr)
 			}
@@ -162,7 +167,11 @@ func sseStream(o sseStreamOpts) error {
 			// keeping the truncated text (upstream 93001213).
 			if err != nil || !sawTerminal {
 				code, message := proxy.ClassifyStreamAbort(err)
-				_, _ = hw.Write(proxy.BuildStreamErrorBytes(code, message, proxy.SSEFormatClaude))
+				errFormat := proxy.SSEFormatClaude
+				if translator.IsResponsesClient(ctx) {
+					errFormat = proxy.SSEFormatOpenAI
+				}
+				_, _ = hw.Write(proxy.BuildStreamErrorBytes(code, message, errFormat))
 				if flusher != nil {
 					flusher.Flush()
 				}
@@ -191,14 +200,16 @@ func sseStream(o sseStreamOpts) error {
 			patchers = append(patchers, (&mistralVibeStreamPatcher{}).Process)
 		}
 		patchers = append(patchers, o.ExtraPatchers...)
-		var streamUsage *translator.OpenAIUsage
-		return proxy.SSECopy(hw, upstream, flusher, func(chunk []byte) {
+		var usageAcc sseUsageAccumulator
+		err := proxy.SSECopy(hw, upstream, flusher, func(chunk []byte) {
 			markTTFT(&Request{TTFT: ttft, StartTime: startTime}, startTime)
 			if buf != nil {
 				_, _ = buf.Write(chunk)
 			}
-			streamUsage = captureUsageFromSSEChunk(ctx, streamUsage, chunk)
+			usageAcc.Feed(ctx, chunk)
 		}, patchers...)
+		usageAcc.Flush(ctx)
+		return err
 	}
 
 	sessionKey := translator.NewSessionKey("stream")
@@ -280,46 +291,105 @@ func sseStream(o sseStreamOpts) error {
 	return err
 }
 
-// captureUsageFromSSEChunk accumulates usage from SSE frames across chunks.
-// acc carries the running Claude stream usage (message_start + message_delta)
-// across calls; the caller threads it back in. A Claude event is handled first
-// because a message_delta carries only output_tokens, and the generic parsers
-// would otherwise replace the prompt/cache figures set at message_start.
-func captureUsageFromSSEChunk(ctx context.Context, acc *translator.OpenAIUsage, chunk []byte) *translator.OpenAIUsage {
-	const maxUsageFrame = 1 << 20
-	trimmed := bytes.TrimSpace(chunk)
-	if len(trimmed) > maxUsageFrame {
-		trimmed = trimmed[:maxUsageFrame]
-	}
-	if !bytes.Contains(trimmed, []byte("data:")) {
-		return acc
-	}
-	// Every parser the scan feeds requires the JSON `"usage"` key, so a chunk
-	// without the substring cannot yield usage. The check is what keeps this
-	// cheap: without it, each read pays a fresh ScanStream — a new 64KB
-	// scanner buffer per call — on content chunks that never carry usage.
-	if !bytes.Contains(trimmed, []byte(`"usage"`)) {
-		return acc
-	}
-	_ = proxy.ScanStream(bytes.NewReader(trimmed), func(payload []byte) {
-		if bytes.Equal(bytes.TrimSpace(payload), []byte("[DONE]")) {
+const maxUsageFrame = 1 << 20
+
+// sseUsageAccumulator reassembles complete SSE lines across Read boundaries
+// before extracting usage. Large terminal frames (such as Codex
+// response.completed carrying the full output array) routinely span multiple
+// Read calls; parsing each raw chunk in isolation drops usage and forces the
+// handler onto fallback token estimates.
+type sseUsageAccumulator struct {
+	acc     *translator.OpenAIUsage
+	pending []byte
+	skip    bool
+}
+
+func (a *sseUsageAccumulator) Feed(ctx context.Context, chunk []byte) {
+	data := chunk
+	for len(data) > 0 {
+		nl := bytes.IndexByte(data, '\n')
+		if nl < 0 {
+			if !a.skip {
+				if len(a.pending)+len(data) > maxUsageFrame {
+					a.pending = a.pending[:0]
+					a.skip = true
+				} else {
+					a.pending = append(a.pending, data...)
+				}
+			}
 			return
 		}
-		if next := translator.AccumulateClaudeStreamUsage(acc, payload); next != acc {
-			acc = next
-			translator.SetUsage(ctx, acc)
-			return
+		seg := data[:nl]
+		data = data[nl+1:]
+		if a.skip {
+			a.skip = false
+			continue
 		}
-		usage := translator.ParseResponseUsage(payload)
-		if usage == nil {
-			usage = translator.ParseResponsesUsage(payload)
+		var line []byte
+		if len(a.pending) > 0 {
+			if len(a.pending)+len(seg) <= maxUsageFrame {
+				a.pending = append(a.pending, seg...)
+				line = a.pending
+			}
+		} else {
+			line = seg
 		}
-		if usage != nil {
-			acc = usage
-			translator.SetUsage(ctx, usage)
+		if len(line) > 0 {
+			a.processLine(ctx, line)
 		}
-	})
+		a.pending = a.pending[:0]
+	}
+}
+
+func (a *sseUsageAccumulator) Flush(ctx context.Context) {
+	if !a.skip && len(a.pending) > 0 {
+		a.processLine(ctx, a.pending)
+	}
+	a.pending = a.pending[:0]
+	a.skip = false
+}
+
+func (a *sseUsageAccumulator) processLine(ctx context.Context, line []byte) {
+	line = bytes.TrimSpace(line)
+	if !bytes.HasPrefix(line, []byte("data:")) {
+		return
+	}
+	payload := bytes.TrimSpace(line[len("data:"):])
+	if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
+		return
+	}
+	a.acc = captureUsageFromSSEPayload(ctx, a.acc, payload)
+}
+
+func captureUsageFromSSEPayload(ctx context.Context, acc *translator.OpenAIUsage, payload []byte) *translator.OpenAIUsage {
+	// Every parser below requires the JSON `"usage"` key, so a payload without
+	// it cannot yield usage and skips JSON decoding entirely.
+	if !bytes.Contains(payload, []byte(`"usage"`)) {
+		return acc
+	}
+	if next := translator.AccumulateClaudeStreamUsage(acc, payload); next != nil && next != acc {
+		translator.SetUsage(ctx, next)
+		return next
+	}
+	usage := translator.ParseResponseUsage(payload)
+	if usage == nil {
+		usage = translator.ParseResponsesUsage(payload)
+	}
+	if usage != nil {
+		translator.SetUsage(ctx, usage)
+		return usage
+	}
 	return acc
+}
+
+// captureUsageFromSSEChunk accumulates usage from SSE frames in a single chunk.
+// acc carries the running Claude stream usage (message_start + message_delta)
+// across calls; the caller threads it back in.
+func captureUsageFromSSEChunk(ctx context.Context, acc *translator.OpenAIUsage, chunk []byte) *translator.OpenAIUsage {
+	u := sseUsageAccumulator{acc: acc}
+	u.Feed(ctx, chunk)
+	u.Flush(ctx)
+	return u.acc
 }
 
 // stalledWhileBuffering is the 502 wording for an event stream the watchdog
@@ -379,6 +449,19 @@ func jsonResponse(ctx context.Context, w http.ResponseWriter, upstream io.Reader
 		return guardrailBlockFailure(gerr)
 	}
 	body = filtered
+	// Operator post-call hooks (issue #2715): the same stage the request side
+	// installed before dispatch, run here where the buffered answer is whole
+	// and nothing has been written. A blocking hook failure withholds the
+	// answer; the rejection is terminal in the fallback loops.
+	if hookStage := guardrails.HookStageFromContext(ctx); hookStage != nil {
+		var hooked []byte
+		var herr error
+		hooked, herr = hookStage.RunPost(ctx, body)
+		if herr != nil {
+			return herr
+		}
+		body = hooked
+	}
 	// A model asked for machine-readable JSON may still answer with a ```json
 	// fence. Unwrap it here — after the guardrail has seen the model's own
 	// words, before either write path hands bytes to the client — so the
@@ -400,7 +483,7 @@ func jsonResponse(ctx context.Context, w http.ResponseWriter, upstream io.Reader
 	}
 
 	if translate {
-		translated, usage, err := translator.TranslateOpenAIToClaude(body)
+		translated, usage, err := translator.TranslateOpenAIToClaude(body, translator.PricingSeedFromContext(ctx))
 		if err == nil && usage != nil {
 			if ctx != nil {
 				translator.SetUsage(ctx, usage)

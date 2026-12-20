@@ -1186,6 +1186,28 @@ var ProviderRegistry = map[string]ProviderMeta{
 		ServiceKinds: []string{"image"},
 		Website:      "https://github.com/comfyanonymous/ComfyUI",
 	},
+	// Command Code Go is the OAuth login for the Command Code CLI:
+	// commandcode.ai's studio hands the CLI an API key (user_...) after a
+	// browser sign-in, and that key dials the CLI's own /v1/generate lane.
+	// It is its own provider entry, separate from `commandcode` (API key on
+	// the /alpha/generate envelope) and `commandcode-goat` (the documented
+	// Provider API), because each product surface has its own wire contract
+	// and none may be aliased onto another (AGENTS.md §3).
+	"commandcode-go": {
+		ID:            "commandcode-go",
+		Name:          "Command Code Go",
+		Alias:         "cmc-go",
+		Category:      CategoryOAuth,
+		AuthType:      "oauth",
+		Color:         "#000000",
+		Icon:          "smart_toy",
+		Priority:      85,
+		AuthModes:     []string{"oauth"},
+		ServiceKinds:  []string{"llm"},
+		Website:       "https://commandcode.ai",
+		Notice:        &Notice{SignupURL: "https://commandcode.ai", APIKeyURL: "https://commandcode.ai/studio"},
+		ModelsFetcher: &Fetcher{URL: "https://api.commandcode.ai/provider/v1/models", Type: "commandcode-all"},
+	},
 	"commandcode": {
 		ID:            "commandcode",
 		Name:          "Command Code",
@@ -1704,7 +1726,8 @@ var ProviderRegistry = map[string]ProviderMeta{
 		Icon:          "terminal",
 		ServiceKinds:  []string{"llm", "image", "video", "embedding"},
 		Website:       "https://opencode.ai/auth",
-		Notice:        &Notice{Text: "OpenCode Go subscription: $5/mo (then 10/mo). Access to Kimi, GLM, Qwen, MiMo, MiniMax models.", APIKeyURL: "https://opencode.ai/auth"},
+		AuthModes:     []string{"oauth", "apikey"},
+		Notice:        &Notice{Text: "OpenCode Go subscription: $5/mo (then 10/mo). Sign in with your OpenCode Console account or paste an API key.", APIKeyURL: "https://opencode.ai/auth"},
 		ModelsFetcher: &Fetcher{URL: "https://opencode.ai/inference/go/v1/models", Type: "opencode-go"},
 	},
 	"opencode-zen": {
@@ -1719,7 +1742,8 @@ var ProviderRegistry = map[string]ProviderMeta{
 		PassthroughModels: true,
 		ServiceKinds:      []string{"llm", "systemone"},
 		Website:           "https://opencode.ai/auth",
-		Notice:            &Notice{Text: "OpenCode Zen PAYG: pay-as-you-go, key from https://opencode.ai/auth. Same models as Zen: paid + free tiers on the fast lane.", APIKeyURL: "https://opencode.ai/auth"},
+		AuthModes:         []string{"oauth", "apikey"},
+		Notice:            &Notice{Text: "OpenCode Zen PAYG: pay-as-you-go. Sign in with your OpenCode Console account or paste a key from https://opencode.ai/auth.", APIKeyURL: "https://opencode.ai/auth"},
 		ModelsFetcher:     &Fetcher{URL: "https://opencode.ai/zen/v1/models", Type: "opencode-free"},
 	},
 	// Open Design OpenDesign Cloud (open-design.ai) / AMR:

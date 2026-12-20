@@ -174,7 +174,7 @@ const oauthEndpoints = {
       { method: 'POST', body: JSON.stringify({ provider, ...opts }) }
     ),
   devicePoll: (provider: string, deviceCode: string, session?: Record<string, unknown>) =>
-    request<{ status: string; connectionId?: string; error?: string; interval?: number }>('/api/oauth/device/poll', {
+    request<{ status: string; connectionId?: string; error?: string; interval?: number; name?: string; email?: string }>('/api/oauth/device/poll', {
       method: 'POST',
       body: JSON.stringify({ provider, device_code: deviceCode, session }),
     }),
@@ -304,6 +304,22 @@ const oauthEndpoints = {
     request<{ status: string; connectionId: string; error?: string }>('/api/oauth/xiaomi-mimo/exchange', {
       method: 'POST',
       body: JSON.stringify({ code, codeVerifier }),
+    }),
+  // Command Code Go: the studio sign-in hands the CLI an API key; the
+  // dashboard opens the studio URL and the pasted redirect link is exchanged
+  // for a stored connection.
+  commandCodeGoAuthorize: (redirectUri?: string, state?: string) => {
+    const q = new URLSearchParams()
+    if (redirectUri) q.set('redirect_uri', redirectUri)
+    if (state) q.set('state', state)
+    return request<{ url: string; authUrl: string; state: string; redirectUri: string }>(
+      `/api/oauth/commandcode-go/authorize${q.size ? `?${q.toString()}` : ''}`
+    )
+  },
+  commandCodeGoExchange: (payload: { code: string; state?: string; name?: string }) =>
+    request<{ status: string; connectionId: string; error?: string }>('/api/oauth/commandcode-go/exchange', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   getSystemVersion: () => request<SystemVersionInfo>('/api/version'),
   /**

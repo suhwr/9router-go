@@ -14,6 +14,7 @@ import (
 	"9router/proxy/internal/handlers/chat"
 	"9router/proxy/internal/middleware"
 	"9router/proxy/internal/pricing"
+	"9router/proxy/internal/resilience"
 )
 
 // HandlersModule provides TokenSaverConfig and sets up the server router.
@@ -33,6 +34,7 @@ func ProvideTokenSaverConfig(repo *db.Repo, params CLIParams) *handlers.TokenSav
 	}
 	if settings, err := repo.GetSettings(); err == nil && settings != nil {
 		ts.UpdateFromSettings(settings)
+		resilience.UpdateStreamRecoverySettings(settings.StreamRecoveryEnabled, settings.StreamLengthContinuationEnabled)
 		rtk := settings.RTKEnabled
 		if params.RTKSet {
 			rtk = params.RTK
@@ -107,6 +109,10 @@ func ProvideRouter(repo *db.Repo, ts *handlers.TokenSaverConfig) (*chi.Mux, *cha
 	r.Use(chiMiddleware.Recoverer)
 	r.Use(middleware.RequestLogger)
 	r.Use(middleware.EnforceBlockedIP(repo))
+	// Per-request client attribution (issue #2661): stamps the real client IP
+	// under the same trust rules the blocklist above enforces with, for the
+	// usage recorders to write the spam ranking's capture rows from.
+	r.Use(middleware.CaptureClientIP)
 
 	engineChatH := handlers.SetupServerRouter(r, repo, ts)
 	return r, engineChatH, nil

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"9router/proxy/internal/guardrails"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/headerquota"
 	"9router/proxy/internal/log"
@@ -135,6 +136,21 @@ func (h *ChatHandler) tryForwardWithConnection(f forwardRequestParams) error {
 	if err != nil {
 		return fmt.Errorf("get config for %s/%s: %w", provider, model, err)
 	}
+	// The node's own upstream wait bound (issue #2686), resolved once per
+	// attempt: on a non-streaming request it is the attempt's whole-call
+	// deadline (expiry fails over to the next candidate), and on a stream it
+	// rides the config's stall-watchdog field so every lane bounds each
+	// wait-for-next-chunk by it without cutting a stream that keeps flowing.
+	// The read feeds the per-request limits cache, so the capacity check below
+	// reuses it instead of reading the row again.
+	if upstreamTimeout := h.providerUpstreamTimeout(ctx, provider); upstreamTimeout > 0 {
+		providerCfg = withProviderStallTimeout(providerCfg, upstreamTimeout)
+		if !isStream {
+			var cancelAttempt context.CancelFunc
+			ctx, cancelAttempt = withProviderAttemptDeadline(ctx, upstreamTimeout)
+			defer cancelAttempt()
+		}
+	}
 	// A provider that publishes a second, Messages-shaped endpoint (upstream
 	// registry transports[]) serves this request on it, so a /v1/messages
 	// caller keeps its own wire end to end instead of being converted to Chat
@@ -180,6 +196,10 @@ func (h *ChatHandler) tryForwardWithConnection(f forwardRequestParams) error {
 			providerCfg.BaseURL = appendBetaQuery(providerCfg.BaseURL)
 		}
 	}
+	// The Claude Code wire applies to this lane only when the connection is a
+	// first-party Anthropic Claude OAuth one; the forward step reads the flag
+	// from ctx (upstream decolua/9router@e7b88b3 gates the same lane).
+	ctx = withClaudeCodeWire(ctx, isOAuth && claudeWireOAuthEligible(provider, connData, "") && isOfficialAnthropicBase(providerCfg.BaseURL))
 
 	apiKey := resolveProviderAuthToken(provider, connData, extractAPIKey(connData))
 	if apiKey == "" {
@@ -248,12 +268,30 @@ func (h *ChatHandler) tryForwardWithConnection(f forwardRequestParams) error {
 	// Messages endpoint both answer in Claude, so both take the caller's
 	// anthropic-beta merge below; only Anthropic's own wants the beta query and
 	// the OAuth cloaking, which stay on isAnthropic alone.
-	upstreamClaude := isAnthropic || servesClaudeMessages(provider, providerCfg) || providerCfg.ClaudeMessagesURL != ""
+	// claudeNative already covers a model served on a Messages lane; without it
+	// here a Chat-shaped body from an earlier combo member skipped the
+	// Claude conversion below and reached /messages with role "tool".
+	upstreamClaude := claudeNative || isAnthropic || servesClaudeMessages(provider, providerCfg) || providerCfg.ClaudeMessagesURL != ""
 	compressStart := time.Now()
 	pipedBody, origTokens, savedTokens, savedPct, rtkCategoryCounts := h.applyTokenSavers(ctx, body, claudeNative, provider, model, guardrailKeyIDFromContext(ctx))
 	compressDurMs := int(time.Since(compressStart).Milliseconds())
 	if compressDurMs <= 0 {
 		compressDurMs = 1
+	}
+	// Operator hooks (issue #2715): resolved once per attempt from the
+	// request's settings row. The pre-call stage runs here — the last look at
+	// the body before anything is dialed, per deployment attempt the way
+	// LiteLLM scopes its per-deployment pre-call hooks; a hook verdict (4xx)
+	// or a blocking failure ends the turn with the upstream never exercised.
+	// The stage also rides the context so the executor runs the post-call
+	// stage where it writes the answer.
+	if hookStage := h.hookStageForRequest(ctx, model); hookStage != nil {
+		ctx = guardrails.WithHookStage(ctx, hookStage)
+		var hookErr error
+		pipedBody, hookErr = hookStage.RunPre(ctx, pipedBody)
+		if hookErr != nil {
+			return hookErr
+		}
 	}
 	// The mirror of the conversion below. A /v1/messages combo converts the
 	// client's body once, for its FIRST member: when that member speaks Claude
@@ -305,6 +343,12 @@ func (h *ChatHandler) tryForwardWithConnection(f forwardRequestParams) error {
 		// A prefill is the client's own choice, so it is detected on the
 		// pre-conversion body (upstream ensureTrailingUserTurn, claude.js:345-349).
 		prefill := translator.ClaudeIntentionalPrefill(body)
+		// HandleMessages sanitized the body for the combo's FIRST member. A later
+		// non-Anthropic Messages member (commandcode-goat) must not inherit what
+		// only Anthropic accepts: tool_use.caller and directive system turns.
+		if claudeNative && !isAnthropic && provider != "claude" && provider != "anthropic" {
+			pipedBody = translator.SanitizeClaudePassthroughFor(pipedBody, prefill, provider, model)
+		}
 		pipedBody = translator.EnsureTrailingUserTurnBody(pipedBody, prefill)
 
 		// OAuth connections (or sk-ant-oat tokens) require Claude-Code-shaped requests:
@@ -766,6 +810,10 @@ func (h *ChatHandler) tryForwardWithConnection(f forwardRequestParams) error {
 	if providerSlot != nil {
 		defer providerSlot.Release()
 	}
+	// The attempt was admitted: a node serving while past its spend budget's
+	// alert threshold labels the response it serves with the same warning the
+	// per-key budget sets. A no-op for every unarmed or under-threshold node.
+	writeProviderBudgetAlert(w, ctx, provider)
 
 	// Hand the usage meter a way to reconcile the limiter's TPM reservations —
 	// the caller's own and this provider's — against what the turn actually cost.

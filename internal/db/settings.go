@@ -177,6 +177,20 @@ type PerModelRateLimitOverride struct {
 	WindowMs int   `json:"windowMs,omitempty"`
 }
 
+// HookConfig is one operator-defined HTTP hook — the LiteLLM custom-callback
+// surface adapted to a single Go binary: instead of embedded Python callbacks,
+// the gateway POSTs the request (or response) JSON to a settings-defined URL.
+// Ordering is list order. A hook fails open by default: a timeout, a refused
+// connection or a 5xx is logged and the request proceeds. Blocking turns that
+// failure into a refusal the client sees. A hook's own 4xx on a pre-call
+// stage is a rejection regardless of this flag — it is the hook's verdict,
+// not an infrastructure failure.
+type HookConfig struct {
+	URL       string `json:"url"`
+	TimeoutMs int    `json:"timeoutMs,omitempty"`
+	Blocking  bool   `json:"blocking,omitempty"`
+}
+
 // TotalRequestTimeoutSetting is the settings key for the end-to-end request
 // bound. It lives beside the parser that reads it, so the key is named once
 // instead of in a literal the parser and a caller could drift apart on.
@@ -184,22 +198,34 @@ const TotalRequestTimeoutSetting = "totalRequestTimeoutMs"
 
 // SettingsData represents token saver, combo routing, and general settings stored in the settings table.
 type SettingsData struct {
-	RTKEnabled              bool            `json:"rtkEnabled"`
-	RTKMode                 string          `json:"rtkMode,omitempty"`
-	RTKIntensity            string          `json:"rtkIntensity,omitempty"`
-	RTKMaxLines             int             `json:"rtkMaxLines,omitempty"`
-	RTKMaxChars             int             `json:"rtkMaxChars,omitempty"`
-	RTKDeduplicate          bool            `json:"rtkDeduplicate,omitempty"`
-	RTKCategories           map[string]bool `json:"rtkCategories,omitempty"`
-	RTKFilters              map[string]bool `json:"rtkFilters,omitempty"`
-	RTKRawRetention         string          `json:"rtkRawRetention,omitempty"`
-	CavemanEnabled          bool            `json:"cavemanEnabled"`
-	CavemanMode             string          `json:"cavemanMode,omitempty"`
-	CavemanLevel            string          `json:"cavemanLevel"`
-	CavemanAutoClarity      bool            `json:"cavemanAutoClarity,omitempty"`
-	CavemanLanguage         string          `json:"cavemanLanguage,omitempty"`
-	CavemanInputMode        bool            `json:"cavemanInputMode,omitempty"`
-	CavemanPreserveKeywords string          `json:"cavemanPreserveKeywords,omitempty"`
+	RTKEnabled      bool            `json:"rtkEnabled"`
+	RTKMode         string          `json:"rtkMode,omitempty"`
+	RTKIntensity    string          `json:"rtkIntensity,omitempty"`
+	RTKMaxLines     int             `json:"rtkMaxLines,omitempty"`
+	RTKMaxChars     int             `json:"rtkMaxChars,omitempty"`
+	RTKDeduplicate  bool            `json:"rtkDeduplicate,omitempty"`
+	RTKCategories   map[string]bool `json:"rtkCategories,omitempty"`
+	RTKFilters      map[string]bool `json:"rtkFilters,omitempty"`
+	RTKRawRetention string          `json:"rtkRawRetention,omitempty"`
+	// TagBudgets caps spend per tag (issue #2716): a request's metadata.tags
+	// (plus the key's defaultTag) are matched against these normalized tag
+	// keys, and a tag whose measured spend has reached its ceiling refuses
+	// the request with the key budget's 402. Nil means no tag budget is
+	// configured, which is the default and leaves every request untouched.
+	TagBudgets map[string]TagBudgetConfig `json:"tagBudgets,omitempty"`
+	// ModelBudgets caps spend per model (issue #2718), the same shape the tag
+	// budget's entry carries: one USD-micros ceiling over one budgetPeriod
+	// window per entry, whose key names a model exactly or as a glob. Nil
+	// means no model budget is configured, which is the default and leaves
+	// every request untouched.
+	ModelBudgets            map[string]TagBudgetConfig `json:"modelBudgets,omitempty"`
+	CavemanEnabled          bool                       `json:"cavemanEnabled"`
+	CavemanMode             string                     `json:"cavemanMode,omitempty"`
+	CavemanLevel            string                     `json:"cavemanLevel"`
+	CavemanAutoClarity      bool                       `json:"cavemanAutoClarity,omitempty"`
+	CavemanLanguage         string                     `json:"cavemanLanguage,omitempty"`
+	CavemanInputMode        bool                       `json:"cavemanInputMode,omitempty"`
+	CavemanPreserveKeywords string                     `json:"cavemanPreserveKeywords,omitempty"`
 	// CavemanScopes scopes the Caveman switch and level to one API key or one
 	// model. Keys "key:<api key id>" and plain model ids (with an optional
 	// trailing "*") read as their own Caveman setting; an unset field falls
@@ -256,7 +282,13 @@ type SettingsData struct {
 	// made the safest cache layer hostage to the riskiest one; every reference
 	// router (OpenRouter, Cloudflare AI Gateway, LiteLLM) ships exact matching
 	// as its own setting. Off by default, like the semantic cache.
-	PromptCacheEnabled      bool `json:"promptCacheEnabled"`
+	PromptCacheEnabled bool `json:"promptCacheEnabled"`
+	// PromptTemplatesEnabled turns on the template://<slug> message expansion
+	// (issue #2706). Off by default: like every stage that rewrites request
+	// content, the operator turns it on. The 9ROUTER_PROMPT_TEMPLATES (or
+	// upstream-compatible OMNIROUTE_PROMPT_TEMPLATES) environment variable
+	// overrides this flag in both directions when it is set.
+	PromptTemplatesEnabled  bool `json:"promptTemplatesEnabled"`
 	SemanticCacheEnabled    bool `json:"semanticCacheEnabled"`
 	SemanticCacheTTL        int  `json:"semanticCacheTTL,omitempty"`
 	SemanticCacheMaxEntries int  `json:"semanticCacheMaxEntries,omitempty"`
@@ -307,8 +339,19 @@ type SettingsData struct {
 	UserModelPricing    map[string]map[string]pricing.ModelPricing `json:"userModelPricing,omitempty"`
 	EnableObservability bool                                       `json:"enableObservability"`
 	ObservabilityMode   string                                     `json:"observabilityMode,omitempty"`
-	RetentionDays       int                                        `json:"retentionDays,omitempty"`
-	MaxRequestRecords   int                                        `json:"maxRequestRecords,omitempty"`
+	// Tail sampling for requestDetails traces (Langfuse-style): when enabled,
+	// an ERROR trace is always kept, a SUCCESS trace slower than
+	// TraceTailSlowMs is always kept, and every other success trace survives
+	// with probability TraceTailSampleRate. Off by default: an operator who
+	// never asked for sampling keeps every row the observability mode wrote
+	// before it.
+	TraceTailSamplingEnabled bool `json:"traceTailSamplingEnabled,omitempty"`
+	// Pointer, not value: an explicit 0% rate ("drop every fast trace") must
+	// stay distinct from an unset one, which reads as the default 10%.
+	TraceTailSampleRate *float64 `json:"traceTailSampleRate,omitempty"`
+	TraceTailSlowMs     int      `json:"traceTailSlowMs,omitempty"`
+	RetentionDays       int      `json:"retentionDays,omitempty"`
+	MaxRequestRecords   int      `json:"maxRequestRecords,omitempty"`
 	// UsageHistoryRetentionDays bounds how far back the usage ledger is kept.
 	// It is a separate knob from RetentionDays on purpose: that one governs
 	// requestDetails, which is diagnostics nothing bills from, while this one
@@ -327,6 +370,35 @@ type SettingsData struct {
 	UptimeKumaEnabled  bool   `json:"uptimeKumaEnabled,omitempty"`
 	UptimeKumaPushURL  string `json:"uptimeKumaPushUrl,omitempty"`
 	UptimeKumaInterval int    `json:"uptimeKumaInterval,omitempty"`
+	// Operator-configured outbound webhook notifications (issues #2665,
+	// #2684): one generic URL plus per-event flags, everything off by
+	// default. The secret rides secretSettingKeys, so GET /api/settings and
+	// backups never carry it; the flags-only endpoints live in
+	// internal/handlers/dashboard/settings_webhook.go.
+	WebhookEnabled bool                `json:"webhookEnabled,omitempty"`
+	WebhookUrl     string              `json:"webhookUrl,omitempty"`
+	WebhookSecret  string              `json:"webhookSecret,omitempty"`
+	WebhookEvents  WebhookEventsConfig `json:"webhookEvents,omitempty"`
+	// StreamRecoveryEnabled opts into the transparent holdback retry of
+	// truncated upstream streams (issue #2713): the opening SSE window is
+	// held briefly, so an upstream truncation that happens before any byte
+	// reaches the client is retried invisibly. Off by default — holding the
+	// opening window costs time-to-first-token on every streaming request.
+	// STREAM_RECOVERY_ENABLED wins over this field in either direction.
+	StreamRecoveryEnabled bool `json:"streamRecoveryEnabled,omitempty"`
+	// BudgetReservationDisabled turns the in-flight reservation hold off
+	// (issue #2720, the analog of LiteLLM's disable_budget_reservation).
+	// Default on: the hold is what keeps concurrent requests from jointly
+	// overshooting a budget ceiling between two ledger reads. The flag is
+	// read fresh per request, so flipping it takes effect without a restart.
+	BudgetReservationDisabled bool `json:"budgetReservationDisabled,omitempty"`
+	// StreamLengthContinuationEnabled opts into the bounded continuation
+	// after a genuine upstream finish_reason "length" (issue #2713): the
+	// terminal frames are held back and ONE extra request goes to the same
+	// connection, prefilled with the delivered text, under token, deadline
+	// and held-byte caps. A limit the client set itself is never extended.
+	// STREAM_LENGTH_CONTINUATION_ENABLED wins over this field.
+	StreamLengthContinuationEnabled bool `json:"streamLengthContinuationEnabled,omitempty"`
 	// White-label branding (Settings > White-label branding card). Empty means
 	// the project default: the sidebar and login screen fall back to the
 	// built-in name and favicon. LoginLogo and TrayIcon stay separate from
@@ -354,11 +426,27 @@ type SettingsData struct {
 	// first. Entries outside codexplan.KnownTiers are dropped on write, so the
 	// stored list can only hold tiers the resolver knows how to rank.
 	CodexPlanOrderTiers []string `json:"codexPlanOrderTiers,omitempty"`
-
 	// ComboGroups organizes combos into operator-defined groups and preserves
 	// both group order and per-group combo order on /dashboard/combos.
 	ComboGroups         []ComboGroup `json:"comboGroups,omitempty"`
 	ComboUngroupedOrder []string     `json:"comboUngroupedOrder,omitempty"`
+	// PreCallHooks and PostCallHooks are the operator's HTTP hooks around the
+	// request/response lifecycle (issue #2715, LiteLLM async_pre_call_hook /
+	// async_post_call_success_hook adapted to HTTP callouts). Both nil is the
+	// default: zero hooks configured makes zero network calls and the
+	// request path is byte-identical to the pre-hook behaviour.
+	PreCallHooks  []HookConfig `json:"preCallHooks,omitempty"`
+	PostCallHooks []HookConfig `json:"postCallHooks,omitempty"`
+	// DefaultKeyBudgetMicros and DefaultKeyBudgetPeriod are the copy-on-create
+	// budget pair (issue #2724, LiteLLM's default_key_generate_params): a key
+	// whose create request sets no budget is stored with this ceiling, while an
+	// explicit create-request budget — including an explicit 0, "no budget" —
+	// always wins. Editing the pair later never touches existing keys. Period
+	// uses the same daily|weekly|monthly|total vocabulary the apiKeys
+	// budgetPeriod column does; zero micros means no default, which is the
+	// default state and fully backward compatible.
+	DefaultKeyBudgetMicros int64  `json:"defaultKeyBudgetMicros,omitempty"`
+	DefaultKeyBudgetPeriod string `json:"defaultKeyBudgetPeriod,omitempty"`
 }
 
 // ComboGroup defines one custom dashboard group of combos and their display order.
@@ -421,12 +509,21 @@ func DefaultSettings() *SettingsData {
 		SemanticCacheEnabled:    false,
 		SemanticCacheTTL:        1440,
 		SemanticCacheMaxEntries: 1000,
-		CompactEnabled:          false,
-		PromptCacheEnabled:      false,
-		ConversationAffinity:    true,
-		AutoUpdate:              false,
-		AutoBackupEnabled:       true,
-		AutoBackupKeep:          7,
+		// Stream recovery rides opt-in flags (issue #2713): the holdback
+		// costs TTFT, so both default off.
+		StreamRecoveryEnabled:           false,
+		StreamLengthContinuationEnabled: false,
+		// The reservation hold defaults on (issue #2720): it costs one map
+		// entry per in-flight request and closes the window two concurrent
+		// requests otherwise both slip through.
+		BudgetReservationDisabled: false,
+		CompactEnabled:            false,
+		PromptCacheEnabled:        false,
+		PromptTemplatesEnabled:    false,
+		ConversationAffinity:      true,
+		AutoUpdate:                false,
+		AutoBackupEnabled:         true,
+		AutoBackupKeep:            7,
 		CapacityAdapter: map[string]CapacityAdapterEntry{
 			"vision":     {Enabled: true, RoundRobin: false, Models: []string{}},
 			"pdf":        {Enabled: false, RoundRobin: false, Models: []string{}},
@@ -480,6 +577,8 @@ func cloneSettings(s *SettingsData) *SettingsData {
 	out := *s
 	out.RTKCategories = cloneBoolMap(s.RTKCategories)
 	out.RTKFilters = cloneBoolMap(s.RTKFilters)
+	out.TagBudgets = cloneTagBudgets(s.TagBudgets)
+	out.ModelBudgets = cloneTagBudgets(s.ModelBudgets)
 	out.ComboStrategies = cloneComboStrategies(s.ComboStrategies)
 	out.ProviderStrategies = cloneProviderStrategies(s.ProviderStrategies)
 	out.CapacityAdapter = cloneCapacityAdapters(s.CapacityAdapter)
@@ -490,6 +589,8 @@ func cloneSettings(s *SettingsData) *SettingsData {
 	out.CodexPlanOrderTiers = slices.Clone(s.CodexPlanOrderTiers)
 	out.ComboGroups = cloneComboGroups(s.ComboGroups)
 	out.ComboUngroupedOrder = slices.Clone(s.ComboUngroupedOrder)
+	out.PreCallHooks = slices.Clone(s.PreCallHooks)
+	out.PostCallHooks = slices.Clone(s.PostCallHooks)
 	return &out
 }
 
@@ -610,6 +711,44 @@ func cloneBoolMap(m map[string]bool) map[string]bool {
 		return nil
 	}
 	out := make(map[string]bool, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+// TagBudgetConfig is one tag's spend ceiling (#2716). LimitMicros is USD
+// micros in the budgetPeriod window; Period uses the same daily|weekly|
+// monthly|total vocabulary the key budget's budgetPeriod column does, and an
+// empty or unknown period resolves to monthly the same way.
+type TagBudgetConfig struct {
+	LimitMicros int64  `json:"limitMicros,omitempty"`
+	Period      string `json:"period,omitempty"`
+}
+
+// WebhookEventsConfig selects which events fire to the operator webhook.
+// Every event defaults off. MaskCredentials defaults ON: the field is a
+// pointer so a stored row that never named it reads as "mask", not "send
+// everything" — a payload must not start disclosing credentials because a
+// newer build added the field.
+type WebhookEventsConfig struct {
+	Usage           bool  `json:"usage,omitempty"`
+	Quota           bool  `json:"quota,omitempty"`
+	Error           bool  `json:"error,omitempty"`
+	MaskCredentials *bool `json:"maskCredentials,omitempty"`
+}
+
+// MaskingEnabled reports whether credential masking is on; the zero value
+// (no stored maskCredentials member) means ON.
+func (e WebhookEventsConfig) MaskingEnabled() bool {
+	return e.MaskCredentials == nil || *e.MaskCredentials
+}
+
+func cloneTagBudgets(m map[string]TagBudgetConfig) map[string]TagBudgetConfig {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]TagBudgetConfig, len(m))
 	for k, v := range m {
 		out[k] = v
 	}

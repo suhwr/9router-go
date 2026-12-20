@@ -1,6 +1,8 @@
 package dashboard
 
 import (
+	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 )
@@ -17,7 +19,7 @@ import (
 var backupSectionKeys = map[string][]string{
 	"settings":   {"settings", "modelAliases", "customModels", "mitmAlias", "pricing"},
 	"providers":  {"providerConnections", "providerNodes"},
-	"apiKeys":    {"apiKeys"},
+	"apiKeys":    {"apiKeys", "modelGroups"},
 	"combos":     {"combos"},
 	"proxyPools": {"proxyPools"},
 }
@@ -40,6 +42,9 @@ var fullImportWipes = []importWipe{
 	// Without this the access rows outlive their key and accumulate as
 	// orphans after every import.
 	{stmt: `DELETE FROM api_key_model_access`},
+	// Same for the group definitions (#2717): a stale group beside a restored
+	// key set is a policy the backup never described.
+	{stmt: `DELETE FROM model_access_groups`},
 	{stmt: `DELETE FROM combos`},
 	{stmt: `DELETE FROM kv WHERE scope IN ('modelAliases', 'customModels', 'mitmAlias', 'pricing')`},
 }
@@ -59,7 +64,7 @@ var sectionWipes = map[string][]importWipe{
 	},
 	"providers":  {{stmt: `DELETE FROM providerConnections`}, {stmt: `DELETE FROM providerNodes`}},
 	"proxyPools": {{stmt: `DELETE FROM proxyPools`}},
-	"apiKeys":    {{stmt: `DELETE FROM apiKeys`}, {stmt: `DELETE FROM api_key_model_access`}},
+	"apiKeys":    {{stmt: `DELETE FROM apiKeys`}, {stmt: `DELETE FROM api_key_model_access`}, {stmt: `DELETE FROM model_access_groups`}},
 	"combos":     {{stmt: `DELETE FROM combos`}},
 }
 
@@ -72,9 +77,8 @@ var importSectionOrder = []string{"settings", "providers", "proxyPools", "apiKey
 // connections of providers not named, are dropped from the backup rather
 // than from the import: a scoped download must not carry data its restore
 // would then have to ignore.
-func applyExportScope(out *databaseExport, q url.Values) {
-	sections := csvList(q.Get("scope"))
-	providers := csvList(q.Get("provider"))
+func applyExportScope(out *databaseExport, scope backupScope) {
+	sections, providers := scope.Sections, scope.Providers
 
 	if len(sections) > 0 {
 		scoped := make(map[string]bool, len(sections))
@@ -88,12 +92,16 @@ func applyExportScope(out *databaseExport, q url.Values) {
 			out.MitmAlias = nil
 			out.Pricing = nil
 		}
+		if scoped["settings"] && out.Settings == nil {
+			out.Settings = map[string]any{}
+		}
 		if !scoped["providers"] {
 			out.ProviderConnections = nil
 			out.ProviderNodes = nil
 		}
 		if !scoped["apiKeys"] {
 			out.APIKeys = nil
+			out.ModelGroups = nil
 		}
 		if !scoped["combos"] {
 			out.Combos = nil
@@ -120,26 +128,66 @@ func applyExportScope(out *databaseExport, q url.Values) {
 		})
 	}
 
-	if len(sections) > 0 || len(providers) > 0 {
-		out.Scope = &backupScope{Sections: sections, Providers: providers}
+	if len(sections) > 0 {
+		out.Scope = &scope
 	}
 }
 
-// scopeFromPayload reads the scope block a scoped export wrote. A payload
-// with no block is a full backup and imports the way it always has.
-func scopeFromPayload(payload map[string]any) backupScope {
-	raw, ok := payload["scope"].(map[string]any)
-	if !ok {
-		return backupScope{}
+// A malformed query must not silently become an unrestricted download.
+func scopeFromQuery(raw string) (backupScope, error) {
+	q, err := url.ParseQuery(raw)
+	if err != nil || len(q["scope"]) > 1 || len(q["provider"]) > 1 {
+		return backupScope{}, errors.New("invalid backup scope query")
+	}
+	return checkedScope(backupScope{Sections: csvList(q["scope"]), Providers: csvList(q["provider"])})
+}
+
+// Only an absent scope denotes a legacy full backup. Never discard a bad
+// selector: doing so broadens the set of rows the restore deletes.
+func scopeFromPayload(payload map[string]any) (backupScope, error) {
+	value, present := payload["scope"]
+	if !present {
+		return backupScope{}, nil
+	}
+	raw, ok := value.(map[string]any)
+	if !ok || len(raw) == 0 {
+		return backupScope{}, errors.New("invalid backup scope")
 	}
 	var scope backupScope
-	for _, s := range toStringList(raw["sections"]) {
-		if _, known := backupSectionKeys[s]; known {
-			scope.Sections = append(scope.Sections, s)
+	for key, value := range raw {
+		items, err := scopeList(value)
+		if err != nil {
+			return backupScope{}, err
+		}
+		switch key {
+		case "sections":
+			scope.Sections = items
+		case "providers":
+			scope.Providers = items
+		default:
+			return backupScope{}, errors.New("unknown backup scope field")
 		}
 	}
-	scope.Providers = toStringList(raw["providers"])
-	return scope
+	return checkedScope(scope)
+}
+
+func checkedScope(scope backupScope) (backupScope, error) {
+	for _, provider := range scope.Providers {
+		if strings.TrimSpace(provider) == "" {
+			return backupScope{}, errors.New("invalid backup provider")
+		}
+	}
+	// Older ?provider= downloads omitted sections and included unrelated
+	// tables. Narrow both their restore and new downloads to providers.
+	if len(scope.Providers) > 0 && len(scope.Sections) == 0 {
+		scope.Sections = []string{"providers"}
+	}
+	for _, section := range scope.Sections {
+		if _, known := backupSectionKeys[section]; !known {
+			return backupScope{}, fmt.Errorf("unknown backup section: %s", section)
+		}
+	}
+	return scope, nil
 }
 
 // importWipes lists the DELETE statements one import runs. A scoped payload
@@ -188,13 +236,25 @@ func providerScopedWipes(providers []string) []importWipe {
 // payloadKeysInScope drops every payload key the scope does not own, so a
 // hand-edited file that claims one scope while carrying another section's
 // rows cannot write tables the scoped restore deliberately left alone.
-func payloadKeysInScope(payload map[string]any, scope backupScope) {
+func payloadKeysInScope(payload map[string]any, scope backupScope) error {
 	if len(scope.Sections) == 0 {
-		return
+		return nil
 	}
 	owned := make(map[string]bool)
 	for _, section := range scope.Sections {
 		for _, key := range backupSectionKeys[section] {
+			// A backup that predates groups carries no `modelGroups` key: it
+			// describes nothing about that table, so absence is tolerated
+			// (and the restore leaves the target's groups alone). A key that
+			// IS present must still be a valid collection.
+			value, present := payload[key]
+			if !present && key == "modelGroups" {
+				continue
+			}
+			// Only an explicit empty collection authorizes clearing a table.
+			if !validScopedCollection(key, value) {
+				return fmt.Errorf("missing or invalid %s in scoped backup", key)
+			}
 			owned[key] = true
 		}
 	}
@@ -203,6 +263,52 @@ func payloadKeysInScope(payload map[string]any, scope backupScope) {
 			delete(payload, key)
 		}
 	}
+	if owned["providerConnections"] && len(scope.Providers) > 0 {
+		return validateProviderRows(payload, scope.Providers)
+	}
+	return nil
+}
+
+func validScopedCollection(key string, value any) bool {
+	switch key {
+	case "settings", "modelAliases", "mitmAlias", "pricing":
+		_, ok := value.(map[string]any)
+		return ok
+	default:
+		rows, ok := value.([]any)
+		// Every scoped list uses the row ID. A skipped row after the wipe is data loss.
+		for _, item := range rows {
+			row, _ := item.(map[string]any)
+			id, _ := row["id"].(string)
+			if strings.TrimSpace(id) == "" {
+				return false
+			}
+		}
+		return ok
+	}
+}
+
+// Deletes and inserts must agree on provider ownership: connections belong
+// to their provider column, nodes to their own ID.
+func validateProviderRows(payload map[string]any, providers []string) error {
+	allowed := make(map[string]bool, len(providers))
+	for _, provider := range providers {
+		allowed[provider] = true
+	}
+	for _, key := range backupSectionKeys["providers"] {
+		rows, _ := payload[key].([]any)
+		for _, item := range rows {
+			row, _ := item.(map[string]any)
+			owner, _ := row["id"].(string)
+			if key == "providerConnections" {
+				owner, _ = row["provider"].(string)
+			}
+			if !allowed[owner] {
+				return fmt.Errorf("invalid or out-of-scope %s row", key)
+			}
+		}
+	}
+	return nil
 }
 
 func filterRows(rows []map[string]any, keep func(map[string]any) bool) []map[string]any {
@@ -215,26 +321,29 @@ func filterRows(rows []map[string]any, keep func(map[string]any) bool) []map[str
 	return out
 }
 
-func csvList(raw string) []string {
-	var out []string
-	for _, part := range strings.Split(raw, ",") {
-		if v := strings.TrimSpace(part); v != "" {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
-func toStringList(v any) []string {
-	items, ok := v.([]any)
-	if !ok {
+func csvList(values []string) []string {
+	if len(values) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(items))
-	for _, item := range items {
-		if s, ok := item.(string); ok && s != "" {
-			out = append(out, s)
-		}
+	items := strings.Split(values[0], ",")
+	for i, item := range items {
+		items[i] = strings.TrimSpace(item)
 	}
-	return out
+	return items
+}
+
+func scopeList(v any) ([]string, error) {
+	items, ok := v.([]any)
+	if !ok || len(items) == 0 {
+		return nil, errors.New("expected a nonempty backup scope list")
+	}
+	out := make([]string, len(items))
+	for i, item := range items {
+		s, ok := item.(string)
+		if !ok {
+			return nil, errors.New("invalid backup scope entry")
+		}
+		out[i] = s
+	}
+	return out, nil
 }

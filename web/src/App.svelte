@@ -22,6 +22,7 @@
   import OAuthCallbackView from './components/connections/OAuthCallbackView.svelte'
   import EndpointView from './components/EndpointView.svelte'
   import PlaygroundView from './components/PlaygroundView.svelte'
+  import ChaosView from './components/ChaosView.svelte'
   import LoginView from './components/LoginView.svelte'
   import ModelBreakerView from './components/ModelBreakerView.svelte'
   import MediaKindView from './components/media/MediaKindView.svelte'
@@ -475,6 +476,7 @@
     login: { title: 'Login', description: 'Authenticate to access the dashboard' },
     endpoint: { title: 'Endpoint & Key', description: 'API endpoint and key configuration' },
     playground: { title: 'Playground', description: 'One chat turn through the gateway, no key needed' },
+    chaos: { title: 'Chaos Mode', description: 'Send one task to many providers and compare the answers' },
     connections: { title: 'Providers & Endpoints', description: 'Manage your AI provider connections' },
     models: { title: 'Models', description: 'Choose which models /v1/models publishes' },
     combos: { title: 'Combo & Routing', description: 'Model combos and failover strategies' },
@@ -682,7 +684,9 @@
             {#if activeTab === 'endpoint'}
               <EndpointView {apiKeys} {settings} onRefresh={loadData} navigate={(tab) => navigate(tab)} />
             {:else if activeTab === 'playground'}
-              <PlaygroundView {connections} {providerNodes} />
+            <PlaygroundView {connections} {providerNodes} />
+            {:else if activeTab === 'chaos'}
+              <ChaosView />
             {:else if activeTab === 'connections'}
               <ConnectionsView
                 {connections}

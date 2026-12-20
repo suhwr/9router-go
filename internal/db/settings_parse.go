@@ -24,6 +24,9 @@ func parseSettings(rawData string) (*SettingsData, bool) {
 
 	s := DefaultSettings()
 	applyRTKSettings(s, raw)
+	applyTagBudgetSettings(s, raw)
+	applyModelBudgetSettings(s, raw)
+	applyBudgetReservationSettings(s, raw)
 	applyPromptSettings(s, raw)
 	applyHeadroomSettings(s, raw)
 	applyCacheSettings(s, raw)
@@ -42,7 +45,112 @@ func parseSettings(rawData string) (*SettingsData, bool) {
 	applyComboGroups(s, raw)
 	applyUserModelPricing(s, raw)
 	applyAutoBackup(s, raw)
+	applyHooks(s, raw)
+	applyWebhookSettings(s, raw)
+	applyStreamRecoverySettings(s, raw)
+	applyDefaultKeyBudgetSettings(s, raw)
 	return s, true
+}
+
+// applyHooks reads the operator's pre-call and post-call hook lists
+// (issue #2715). A stored entry without a URL is dropped: it could only ever
+// fail its dial, and a hook that does nothing while sitting on the settings
+// page is a silent lie.
+func applyHooks(s *SettingsData, raw map[string]any) {
+	s.PreCallHooks = readHookList(raw["preCallHooks"])
+	s.PostCallHooks = readHookList(raw["postCallHooks"])
+}
+
+func readHookList(v any) []HookConfig {
+	items, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]HookConfig, 0, len(items))
+	for _, item := range items {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		url, _ := entry["url"].(string)
+		if url == "" {
+			continue
+		}
+		hook := HookConfig{URL: url}
+		// json/v2 decodes every JSON number as float64 here, so the numeric
+		// reads are float64 assertions, not int.
+		if ms, ok := entry["timeoutMs"].(float64); ok && ms > 0 {
+			hook.TimeoutMs = int(ms)
+		}
+		if blocking, ok := entry["blocking"].(bool); ok {
+			hook.Blocking = blocking
+		}
+		out = append(out, hook)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// applyStreamRecoverySettings reads the transparent stream-recovery switches
+// (issue #2713). Both are opt-in: the holdback costs TTFT, so a settings row
+// that never named them keeps them off.
+func applyStreamRecoverySettings(s *SettingsData, raw map[string]any) {
+	if v, ok := raw["streamRecoveryEnabled"].(bool); ok {
+		s.StreamRecoveryEnabled = v
+	}
+	if v, ok := raw["streamLengthContinuationEnabled"].(bool); ok {
+		s.StreamLengthContinuationEnabled = v
+	}
+}
+
+// applyDefaultKeyBudgetSettings reads the copy-on-create budget pair
+// (issue #2724). The parse is the pair's only read path — the settings API
+// writes the raw JSON and a backup import can too — so the period vocabulary
+// is enforced here: a stored value outside daily|weekly|monthly|total reads as
+// absent, and the engine's monthly fallback never has to guess what a typo
+// meant.
+func applyDefaultKeyBudgetSettings(s *SettingsData, raw map[string]any) {
+	if n, ok := raw["defaultKeyBudgetMicros"].(float64); ok && n > 0 {
+		s.DefaultKeyBudgetMicros = int64(n)
+	}
+	if p, ok := raw["defaultKeyBudgetPeriod"].(string); ok {
+		p = strings.ToLower(strings.TrimSpace(p))
+		if IsValidPlanPeriod(p) {
+			s.DefaultKeyBudgetPeriod = p
+		}
+	}
+}
+
+// applyWebhookSettings reads the outbound webhook notification block
+// (issues #2665, #2684). The events object merges member by member, so a
+// payload that names only one flag keeps the stored flags beside it; a
+// stored row that never named maskCredentials keeps the default (masking on).
+func applyWebhookSettings(s *SettingsData, raw map[string]any) {
+	if v, ok := raw["webhookEnabled"].(bool); ok {
+		s.WebhookEnabled = v
+	}
+	if v, ok := raw["webhookUrl"].(string); ok {
+		s.WebhookUrl = v
+	}
+	if v, ok := raw["webhookSecret"].(string); ok {
+		s.WebhookSecret = v
+	}
+	if vm, ok := raw["webhookEvents"].(map[string]any); ok {
+		if v, ok := vm["usage"].(bool); ok {
+			s.WebhookEvents.Usage = v
+		}
+		if v, ok := vm["quota"].(bool); ok {
+			s.WebhookEvents.Quota = v
+		}
+		if v, ok := vm["error"].(bool); ok {
+			s.WebhookEvents.Error = v
+		}
+		if v, ok := vm["maskCredentials"].(bool); ok {
+			s.WebhookEvents.MaskCredentials = &v
+		}
+	}
 }
 
 // applySystemPromptPresets reads the named custom-prompt presets (upstream
@@ -320,6 +428,88 @@ func applyRTKSettings(s *SettingsData, raw map[string]any) {
 	}
 }
 
+// applyBudgetReservationSettings reads the in-flight reservation toggle
+// (issue #2720). Default on, so only a stored true disables it; the read is
+// per request, which is what makes an operator's flip take effect live.
+func applyBudgetReservationSettings(s *SettingsData, raw map[string]any) {
+	if v, ok := raw["budgetReservationDisabled"].(bool); ok {
+		s.BudgetReservationDisabled = v
+	}
+}
+
+// applyTagBudgetSettings parses the per-tag spend ceilings (#2716). A tag
+// key is stored normalized (trimmed, lowercased) to match the ledger column's
+// members; an entry that arms no ceiling is dropped so a typo reads as absent
+// rather than as a budget that never fires.
+func applyTagBudgetSettings(s *SettingsData, raw map[string]any) {
+	m, ok := raw["tagBudgets"].(map[string]any)
+	if !ok || len(m) == 0 {
+		return
+	}
+	out := make(map[string]TagBudgetConfig, len(m))
+	for k, v := range m {
+		tag := strings.ToLower(strings.TrimSpace(k))
+		if tag == "" {
+			continue
+		}
+		entry, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		cfg := TagBudgetConfig{}
+		if n, ok := entry["limitMicros"].(float64); ok && n > 0 {
+			cfg.LimitMicros = int64(n)
+		}
+		if p, ok := entry["period"].(string); ok {
+			cfg.Period = strings.ToLower(strings.TrimSpace(p))
+		}
+		if cfg.LimitMicros <= 0 {
+			continue
+		}
+		out[tag] = cfg
+	}
+	if len(out) > 0 {
+		s.TagBudgets = out
+	}
+}
+
+// applyModelBudgetSettings parses the per-model spend ceilings (issue #2718).
+// An entry key names a model exactly or as a glob in the same spelling the
+// operator wrote — matching is case-insensitive at the gate, so the key is
+// only trimmed here. An entry that arms no ceiling is dropped so a typo reads
+// as absent rather than as a budget that never fires.
+func applyModelBudgetSettings(s *SettingsData, raw map[string]any) {
+	m, ok := raw["modelBudgets"].(map[string]any)
+	if !ok || len(m) == 0 {
+		return
+	}
+	out := make(map[string]TagBudgetConfig, len(m))
+	for k, v := range m {
+		model := strings.TrimSpace(k)
+		if model == "" {
+			continue
+		}
+		entry, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		cfg := TagBudgetConfig{}
+		if n, ok := entry["limitMicros"].(float64); ok && n > 0 {
+			cfg.LimitMicros = int64(n)
+		}
+		if p, ok := entry["period"].(string); ok {
+			cfg.Period = strings.ToLower(strings.TrimSpace(p))
+		}
+		if cfg.LimitMicros <= 0 {
+			continue
+		}
+		out[model] = cfg
+	}
+	if len(out) > 0 {
+		s.ModelBudgets = out
+	}
+}
+
 func applyPromptSettings(s *SettingsData, raw map[string]any) {
 	if v, ok := raw["cavemanEnabled"].(bool); ok {
 		s.CavemanEnabled = v
@@ -410,6 +600,9 @@ func applyCacheSettings(s *SettingsData, raw map[string]any) {
 	if v, ok := raw["promptCacheEnabled"].(bool); ok {
 		s.PromptCacheEnabled = v
 	}
+	if v, ok := raw["promptTemplatesEnabled"].(bool); ok {
+		s.PromptTemplatesEnabled = v
+	}
 	if v, ok := raw["semanticCacheEnabled"].(bool); ok {
 		s.SemanticCacheEnabled = v
 	}
@@ -441,6 +634,17 @@ func applyObservabilitySettings(s *SettingsData, raw map[string]any) {
 	}
 	if v := handlerutil.GetString(raw, "observabilityMode"); v != "" {
 		s.ObservabilityMode = v
+	}
+	if v, ok := raw["traceTailSamplingEnabled"].(bool); ok {
+		s.TraceTailSamplingEnabled = v
+	}
+	// Only a real JSON number arms the rate; a string payload must read as
+	// unset rather than panic the type assert.
+	if v, ok := raw["traceTailSampleRate"].(float64); ok {
+		s.TraceTailSampleRate = &v
+	}
+	if v := settingsInt(raw["traceTailSlowMs"]); v > 0 {
+		s.TraceTailSlowMs = v
 	}
 	if v := settingsInt(raw["retentionDays"]); v >= 0 && raw["retentionDays"] != nil {
 		s.RetentionDays = v

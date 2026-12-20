@@ -51,6 +51,8 @@ var postgresAdditiveColumns = []pgAdditiveColumn{
 	{"apiKeys", "contextLimit", "INTEGER DEFAULT 0"},
 	{"apiKeys", "quotaResetId", "INTEGER DEFAULT 0"},
 	{"usageHistory", "clientKey", "TEXT DEFAULT ''"},
+	// #2712 Per-run cost allocation: mirror of the SQLite goOnlyColumns entry.
+	{"usageHistory", "sessionTag", "TEXT DEFAULT ''"},
 	{"apiKeys", "planId", "TEXT DEFAULT ''"},
 	{"apiKeys", "limitMicros", "INTEGER DEFAULT 0"},
 	{"apiKeys", "limitTokens", "INTEGER DEFAULT 0"},
@@ -62,8 +64,44 @@ var postgresAdditiveColumns = []pgAdditiveColumn{
 	{"providerNodes", "concurrencyLimit", "INTEGER DEFAULT 0"},
 	{"providerNodes", "tokenQuota", "INTEGER DEFAULT 0"},
 	{"providerNodes", "queueTimeoutMs", "INTEGER DEFAULT 0"},
+	// Per-provider upstream wait bound (issue #2686); mirrors SQLite's
+	// goOnlyColumns entry.
+	{"providerNodes", "upstreamTimeoutMs", "INTEGER DEFAULT 0"},
 	{"providerNodes", "quotaResetId", "INTEGER DEFAULT 0"},
 	{"providerNodes", "contractExpiresAt", "TEXT DEFAULT ''"},
+	// Per-provider spend budget (issue #2689); mirrors SQLite's goOnlyColumns.
+	{"providerNodes", "costLimitMicros", "INTEGER DEFAULT 0"},
+	{"providerNodes", "costPeriod", "TEXT DEFAULT ''"},
+	{"providerNodes", "costAlertPct", "INTEGER DEFAULT 0"},
+	{"providerNodes", "costHardCutoff", "INTEGER DEFAULT 0"},
+	// Combos custom system prompt: mirrors SQLite's goOnlyColumns entry. Its
+	// absence failed every CreateCombo/UpdateCombo on PG with "column
+	// customprompt of relation combos does not exist" (caught by
+	// TestAdditiveColumnParityBetweenEngines).
+	{"combos", "customPrompt", "TEXT DEFAULT ''"},
+	// Per-combo fallback trigger status codes (issue #2690); mirrors SQLite's
+	// goOnlyColumns entry.
+	{"combos", "fallbackStatusCodes", "TEXT DEFAULT ''"},
+	// Credential expiration registry on a connection (issue #2679); mirrors
+	// SQLite's goOnlyColumns entries.
+	{"providerConnections", "expiresAt", "TEXT DEFAULT ''"},
+	{"providerConnections", "expiryType", "TEXT DEFAULT ''"},
+	{"providerConnections", "alertDays", "INTEGER DEFAULT 7"},
+	{"providerConnections", "lastChecked", "TEXT DEFAULT ''"},
+	{"providerConnections", "note", "TEXT DEFAULT ''"},
+	// #2716 Tag-based spend budgets; mirrors SQLite's goOnlyColumns entries.
+	{"usageHistory", "tags", "TEXT DEFAULT ''"},
+	{"apiKeys", "defaultTag", "TEXT DEFAULT ''"},
+	// #2721 Per-session budget and iteration caps (LiteLLM's
+	// max_budget_per_session / max_iterations); mirrors SQLite's goOnlyColumns
+	// entries.
+	{"apiKeys", "maxBudgetPerSession", "INTEGER DEFAULT 0"},
+	{"apiKeys", "maxIterations", "INTEGER DEFAULT 0"},
+	{"apiKeys", "requireSessionID", "INTEGER DEFAULT 0"},
+	// #2723 Temporary budget top-up (LiteLLM's temp_budget_increase /
+	// temp_budget_expiry); mirrors SQLite's goOnlyColumns entries.
+	{"apiKeys", "tempBudgetIncreaseMicros", "INTEGER DEFAULT 0"},
+	{"apiKeys", "tempBudgetExpiry", "TEXT DEFAULT ''"},
 }
 
 type pgColumn struct {

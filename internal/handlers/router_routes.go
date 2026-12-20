@@ -29,6 +29,9 @@ func SetupRoutes(r interface {
 	HandleFunc(pattern string, handlerFn http.HandlerFunc)
 }, repo *db.Repo, ts *TokenSaverConfig) *chat.ChatHandler {
 	chatH := chat.NewChatHandler(repo, ts)
+	// The process-lives-here handler owns the cache janitor: exactly one sweep
+	// goroutine per boot (see PersistentLRUStore.StartJanitor).
+	chatH.StartCacheJanitor()
 	mediaH := media.NewMediaHandler(repo, ts, chatH)
 	if chatH != nil {
 		chatH.WebTools = mediaH

@@ -63,6 +63,10 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 	// provider-injected in-band error frame. The chain must stop: no failover
 	// to subsequent models, no retry pass.
 	var inbandError bool
+	// triggers is this combo's effective fallback trigger set: the per-combo
+	// override (Portkey's on_status_codes) when the combo row carries one,
+	// else the global providers.RetryableStatusCodes map.
+	triggers := h.comboFallbackTriggerSet(ctx, comboName)
 	var retry passRetry
 	// flakyRetries counts the anti-flaky guard's retries this pass: a
 	// degenerate 200 re-dispatched to another account of the same model.
@@ -122,6 +126,8 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 			prefixToNode, _ := h.nodePrefixToIDMap()
 			models = prefs.reorder(models, prefixToNode, h.providerSortMetrics(prefs.Sort))
 		}
+		// The order is final: record the routing decision beside the request.
+		recordRouteDecision(ctx, comboName, strategy, comboModels, models)
 	}
 
 	// If every model fails, retry the whole pass once after a bounded
@@ -304,9 +310,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 				if cfg, err := h.getProviderConfigCtx(candidateCtx, modelInfo.Provider, nil); err == nil {
 					providerCfg = cfg
 				}
-				upstreamClaude := modelInfo.Provider == "claude" || modelInfo.Provider == "anthropic" ||
-					servesClaudeMessages(modelInfo.Provider, providerCfg) ||
-					(providerCfg != nil && providerCfg.ClaudeMessagesURL != "")
+				upstreamClaude := memberSpeaksMessages(modelInfo.Provider, modelInfo.Model, providerCfg)
 				translateResp := !upstreamClaude && !translator.IsResponsesClient(ctx)
 
 				attemptStart := time.Now()
@@ -397,7 +401,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 							}
 						}
 						h.recordModelCooldown(ctx, modelInfo.Provider, modelInfo.Model, connID, ue)
-						if providers.RetryableStatusCodes[ue.StatusCode] {
+						if triggers[ue.StatusCode] {
 							h.comboLockRetryableScoped(ctx, &excludeIDs, &entrySkipped, connID, modelInfo.Provider, modelInfo.Model, ue)
 						}
 						retry.note(ue)
@@ -433,7 +437,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 						lastErr = &upstreamError{StatusCode: StatusClientClosedRequest, Body: []byte(clientClosedBody)}
 						break
 					}
-					if isGuardrailBlock(fwdErr) {
+					if isGuardrailBlock(fwdErr) || isHookRejection(fwdErr) {
 						// See the chat branch above: a policy refusal stops the
 						// turn instead of being replayed against the next model.
 						log.Warn("combo", "guardrail block, stopping turn", "provider", modelInfo.Provider, "conn", connID)
@@ -519,8 +523,8 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 						// combo member and keep the first such refusal as the
 						// terminal error — it is the only one that names what
 						// to change (#5057).
-						if isRequestScopedComboError(ue) {
-							noteRequestScoped(&firstRequestScoped, ue)
+						if isRequestScopedComboError(ue, triggers) {
+							noteRequestScoped(&firstRequestScoped, ue, triggers)
 							log.Info("combo", "request-scoped rejection, next member",
 								"status", ue.StatusCode, "provider", modelInfo.Provider, "model", modelInfo.Model)
 							retry.note(ue)
@@ -534,7 +538,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 							lastErr = ue
 							break
 						}
-						if providers.RetryableStatusCodes[ue.StatusCode] {
+						if triggers[ue.StatusCode] {
 							if isComboGatewayFault(ue) {
 								// recordModelCooldown above already parked this
 								// model on this connection. Keep the account in
@@ -609,12 +613,12 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 			if entrySuccess || ctx.Err() != nil {
 				return
 			}
-			if noReplay || isGuardrailBlock(lastErr) {
+			if noReplay || isGuardrailBlock(lastErr) || isHookRejection(lastErr) {
 				// See handleComboFallback: a policy refusal ends the turn.
 				break
 			}
 		}
-		if noReplay || isGuardrailBlock(lastErr) {
+		if noReplay || isGuardrailBlock(lastErr) || isHookRejection(lastErr) {
 			break
 		}
 

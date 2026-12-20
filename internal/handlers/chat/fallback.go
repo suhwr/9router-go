@@ -102,6 +102,21 @@ func (h *ChatHandler) borrowZenKeyForGo(ctx context.Context, model string) (conn
 	return "", "", "", "", fmt.Errorf("no active opencode-zen connection with an API key")
 }
 
+// attachProviderRetryPolicy lifts the provider's configured retry policy
+// (issue #2685) onto ctx, the same ride the seat budget takes from settings
+// to the send call. A provider without a policy leaves ctx untouched.
+func attachProviderRetryPolicy(ctx context.Context, ov db.ProviderOverrides) context.Context {
+	if ov.RetryPolicy == nil {
+		return ctx
+	}
+	return internalproxy.WithRetryPolicy(ctx, internalproxy.RetryPolicyOverride{
+		Attempts: ov.RetryPolicy.Attempts,
+		Delay:    time.Duration(ov.RetryPolicy.DelayMs) * time.Millisecond,
+		Backoff:  ov.RetryPolicy.Backoff,
+		Jitter:   ov.RetryPolicy.Jitter,
+	})
+}
+
 // handleAccountFallback attempts to forward a request with automatic account fallback.
 func (h *ChatHandler) handleAccountFallback(
 	ctx context.Context,
@@ -117,6 +132,9 @@ func (h *ChatHandler) handleAccountFallback(
 	if FallbackAttemptRecorderFrom(ctx) == nil {
 		ctx = WithFallbackAttemptRecorder(ctx, NewFallbackAttemptRecorder())
 	}
+	// A direct dispatch is its own routing decision: record the target beside
+	// the request so the explain API can answer for non-combo traffic too.
+	recordDirectRouteDecision(ctx, provider, model)
 	// Per-model admission moved into tryForwardWithConnection, which every
 	// dispatch path (this one, the combo loops, fusion) calls: one choke
 	// point instead of one per path.
@@ -266,8 +284,11 @@ func (h *ChatHandler) handleAccountFallback(
 	if settings := h.settingsForRequest(ctx); settings != nil {
 		seatBudgetMs = settings.SeatAttemptBudgetMs
 		if settings.ProviderOverrides != nil {
-			if ov, ok := settings.ProviderOverrides[provider]; ok && ov.SeatBudgetMs > 0 {
-				seatBudgetMs = ov.SeatBudgetMs
+			if ov, ok := settings.ProviderOverrides[provider]; ok {
+				if ov.SeatBudgetMs > 0 {
+					seatBudgetMs = ov.SeatBudgetMs
+				}
+				ctx = attachProviderRetryPolicy(ctx, ov)
 			}
 		}
 	}
@@ -587,7 +608,7 @@ func (h *ChatHandler) handleAccountFallback(
 				// escalating lockout ladder keyed on the connection's consecutive
 				// failure streak instead of a flat 24h cooldown.
 				if providers.LooksLikeAccountDeactivated(errorText) {
-					if until, _, lockErr := h.Repo.RecordConnectionAccountBanFailure(connObj.ID); lockErr != nil {
+					if until, _, lockErr := h.Repo.RecordConnectionAccountBanFailure(ctx, connObj.ID); lockErr != nil {
 						log.Warn("fallback", "account ban lock failed", "conn", connObj.ID, "error", lockErr)
 					} else {
 						cooldownSec = int(until.Sub(time.Now().UTC()).Seconds())
@@ -653,7 +674,7 @@ func isProxyEgressRefusal(err error) bool {
 // failed — but it never cools an account, since the next account may be the
 // one that proves the provider itself is down.
 func failoverWithoutPark(ctx context.Context, w http.ResponseWriter, err error) bool {
-	if err == nil || writerCommitted(w) || isClientCanceled(ctx, err) || isGuardrailBlock(err) {
+	if err == nil || writerCommitted(w) || isClientCanceled(ctx, err) || isGuardrailBlock(err) || isHookRejection(err) {
 		return false
 	}
 	if isRequestDeadline(ctx) && errors.Is(ctx.Err(), context.DeadlineExceeded) {

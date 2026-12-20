@@ -131,6 +131,12 @@ func mountOAuthRoutes(r interface {
 	r.Post("/api/oauth/iflow/cookie", oauthH.HandleIflowCookie)
 	r.Get("/api/oauth/xiaomi-mimo/authorize", oauthH.HandleMimoAuthorize)
 	r.Post("/api/oauth/xiaomi-mimo/exchange", oauthH.HandleMimoExchange)
+	r.Get("/api/oauth/commandcode-go/authorize", oauthH.HandleCommandCodeGoAuthorize)
+	r.Post("/api/oauth/commandcode-go/exchange", oauthH.HandleCommandCodeGoExchange)
+	// Google AI Ultra plan: authorization code + PKCE with a DPoP-bound
+	// refresh token (see internal/handlers/oauth/google_ai_plan.go).
+	r.Get("/api/oauth/google-ai-plan/authorize", oauthH.HandleGoogleAiPlanAuthorize)
+	r.Post("/api/oauth/google-ai-plan/exchange", oauthH.HandleGoogleAiPlanExchange)
 }
 
 // SetupServerRouter mounts public endpoints (/health, /api/hello) and
@@ -259,6 +265,13 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 			w.Write([]byte(`{"status":"ok","message":"hello"}`))
 		}
 	})
+	// Video modality bridge broker (issue #2711, OmniRoute
+	// src/app/api/modality-bridge/video/extract/route.ts). Public here, but
+	// the handler itself admits only a loopback peer carrying the process
+	// broker token — an engine key would be the wrong gate for a broker the
+	// gateway's own media lane calls, and a session cookie one a local
+	// pipeline calls.
+	r.Post(media.VideoBridgeExtractPath, media.NewVideoBridgeHandler().HandleVideoExtract)
 	// Dashboard login session. status/login/logout/require-login are public so
 	// the login page can load before a cookie exists (upstream PUBLIC_API_PATHS).
 	dashH := dashboard.NewDashboardHandler(repo, ts)
@@ -315,6 +328,7 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 		})
 
 		chatH := chat.NewChatHandler(repo, ts)
+		chatH.StartCacheJanitor()
 		r.Post("/api/version/update", chatH.HandleTriggerUpdate)
 		r.Post("/api/version/auto-update", chatH.HandleToggleAutoUpdate)
 		r.Post("/api/version/shutdown", HandleShutdown)
