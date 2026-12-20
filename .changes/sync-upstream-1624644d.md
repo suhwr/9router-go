@@ -1,0 +1,6 @@
+### Changed
+- Synced merged `upstream/main` through `1624644d` (v1.9.20-exp.8, 117 commits). Conflicts were resolved to keep the fork's SDK transport, per-account cooldown scoping, Gemini composition, custom provider-node responses, QuotaTracker offline snapshots and App playground props while adding upstream's route-tag/cache-control/budget gates, per-combo fallback triggers, post-200 stream recovery/length continuation, Claude Code wire, provider-node budget assessments, TOTP 2FA and chaos/webhook/tracing/team-budget features.
+- Restored the fork's OpenAI/Anthropic SDK header path (`ForwardOpenAIHeaders`) alongside upstream's `SendGzipAware`/`ForwardOpenAI` changes, and re-tidied `go.sum`.
+- Adjusted two fork tests to the merged contracts: the SSE content peeker now relays held preamble before the first content frame (upstream `24f20d11`, #2787), and a stalled stream is asserted to carry the in-band `gateway_timeout` error frame without a fabricated `finish_reason` (upstream #2686).
+- Restored the `compact` prop binding in `QuotaTable.svelte` after the fork's layout-mode merge dropped it, fixing the unresolved identifier found by `make vet-svelte`.
+- Added a `.changes` note for the sync; two pre-existing failures on `main` (`TestConversationAffinity_AccountStaysAcrossTurns`, `TestResolveModel_KovAPIImageModels`) remain unrelated to this sync.

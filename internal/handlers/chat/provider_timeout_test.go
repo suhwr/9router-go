@@ -80,8 +80,16 @@ func TestProviderNodeUpstreamTimeoutBoundsStalledStream(t *testing.T) {
 		if code != http.StatusOK {
 			t.Fatalf("stalled stream status = %d, want the already-started 200: %s", code, rec.Body.String())
 		}
-		if strings.Contains(rec.Body.String(), "[DONE]") {
-			t.Fatalf("the stalled stream completed instead of being cut: %s", rec.Body.String())
+		// The fork reports a post-200 stall as an in-band error frame plus a
+		// closing [DONE] (commit 24c778b6, #62), never a fabricated
+		// finish_reason; upstream's assertion here predates that choice, so it
+		// pins "no completing terminal" rather than "no [DONE] at all".
+		body := rec.Body.String()
+		if !strings.Contains(body, `"code":"gateway_timeout"`) {
+			t.Fatalf("stalled stream did not close with an in-band gateway_timeout frame: %s", body)
+		}
+		if strings.Contains(body, "finish_reason") {
+			t.Fatalf("the stalled stream fabricated a finish_reason instead of being cut: %s", body)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatalf("streamed reply never returned after the node's upstream timeout: the client hangs")

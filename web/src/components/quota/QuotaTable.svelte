@@ -19,6 +19,7 @@
 
   let {
     quotas = [],
+    compact = false,
     layoutMode = 'circle',
     sortMode = 'default',
     showSortLabel = false,

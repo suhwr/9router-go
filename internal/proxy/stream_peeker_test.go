@@ -238,16 +238,19 @@ func TestStreamContentPeeker_SpacedJSONContentAndToolCallsCommit(t *testing.T) {
 		peeker.Header().Set("Content-Type", "text/event-stream")
 
 		// Role preamble with empty content should not commit yet
-		_, _ = peeker.Write([]byte(`data: {"id": "chatcmpl-1", "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": null}]}` + "\n\n"))
+		preamble := `data: {"id": "chatcmpl-1", "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": null}]}` + "\n\n"
+		_, _ = peeker.Write([]byte(preamble))
 		if rec.Body.Len() != 0 {
 			t.Fatalf("expected empty preamble not to commit, got %q", rec.Body.String())
 		}
 
-		// First real content chunk with spaced JSON (`"content": "Tombol pinta"`) MUST commit immediately
+		// First real content chunk with spaced JSON (`"content": "Tombol pinta"`) MUST commit immediately.
+		// Upstream 24f20d11 (#2787) now relays the held preamble ahead of the
+		// first content frame, so the commit carries both in order.
 		firstChunk := `data: {"id": "chatcmpl-1", "choices": [{"index": 0, "delta": {"content": "Tombol pinta"}, "finish_reason": null}]}` + "\n\n"
 		_, _ = peeker.Write([]byte(firstChunk))
-		if rec.Body.String() != firstChunk {
-			t.Fatalf("expected first spaced-JSON content chunk to commit intact, got %q", rec.Body.String())
+		if rec.Body.String() != preamble+firstChunk {
+			t.Fatalf("expected preamble and first spaced-JSON content chunk to commit intact, got %q", rec.Body.String())
 		}
 
 		if err := peeker.Finish(); err != nil {
