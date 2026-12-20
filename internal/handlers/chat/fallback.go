@@ -454,6 +454,17 @@ func (h *ChatHandler) handleAccountFallback(
 		if errors.As(lastErr, &ue) {
 			h.recordModelCooldown(ctx, provider, model, connObj.ID, ue)
 		}
+		// A model-wide pause/overload (e.g. model_temporarily_paused, or
+		// Gemini's "experiencing high demand" 503) answers the same way on
+		// every connection of the provider. Walking the whole pool only burns
+		// the client's deadline before returning the same refusal, so park the
+		// provider's keys on this model for the short pause window and stop.
+		if errors.As(lastErr, &ue) && providers.IsModelUnavailableError(ue.StatusCode, ue.Body) {
+			log.Warn("fallback", "model temporarily unavailable across provider, skipping remaining accounts",
+				"provider", provider, "model", model, "status", ue.StatusCode)
+			h.lockProviderModelAllConnections(ctx, provider, model, providers.ModelPausedCooldownSec)
+			return ue
+		}
 		modelScoped := errors.As(lastErr, &ue) && providers.RetryModelScopedError(ue.StatusCode, extractErrorText(ue.Body), provider)
 		if modelScoped || (errors.As(lastErr, &ue) && providers.RetryableStatusCodes[ue.StatusCode]) {
 			if handlerutil.IsProbeContext(ctx) {

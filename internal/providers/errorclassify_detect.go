@@ -332,6 +332,11 @@ var ModelUnavailablePatterns = []string{
 	"model is temporarily unavailable",
 	"model_disabled",
 	"model is temporarily disabled",
+	// Google Gemini answers an overloaded model with this 503 instead of a
+	// tiered quota signal. The refusal is model-wide (every key sees it), so
+	// fail over fast instead of sleeping through per-account retries.
+	"experiencing high demand",
+	"spikes in demand",
 }
 
 // IsModelUnavailableError reports whether an upstream error explicitly signals
