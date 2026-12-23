@@ -80,9 +80,10 @@ func (t *cacheWarmTracker) isWarm(connID, model string, now time.Time) bool {
 	return !last.IsZero() && now.Sub(last) <= cacheWarmWindow && perMinute < cacheWarmPerMinute
 }
 
-// order puts the most recently used key with spare capacity first. Keys that
-// never served keep their priority order behind it, and full keys go last with
-// the least loaded leading.
+// order puts the busiest key with spare capacity first, then the most recently
+// used. Load leads so that one retry on another key does not move the traffic
+// there. Unused keys keep their priority order behind, and full keys go last
+// with the least loaded leading.
 func (t *cacheWarmTracker) order(conns []*models.ProviderConnection, model string, now time.Time) []*models.ProviderConnection {
 	type ranked struct {
 		conn *models.ProviderConnection
@@ -106,6 +107,8 @@ func (t *cacheWarmTracker) order(conns []*models.ProviderConnection, model strin
 			return 1
 		case bFull:
 			return -1
+		case a.load != b.load:
+			return b.load - a.load
 		default:
 			return b.last.Compare(a.last)
 		}

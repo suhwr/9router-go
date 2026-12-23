@@ -173,6 +173,12 @@ func TestCacheWarmOrder(t *testing.T) {
 	if got := ids(); got != "bac" {
 		t.Fatalf("after one use = %s, want the warm key first", got)
 	}
+	tr.note("b", "m", now)
+	tr.note("c", "m", now.Add(time.Millisecond))
+	if got := ids(); got != "bca" {
+		t.Fatalf("after one retry on c = %s, want traffic to stay on b", got)
+	}
+	tr.uses = map[string][]time.Time{}
 	for range cacheWarmPerMinute {
 		tr.note("b", "m", now)
 	}
