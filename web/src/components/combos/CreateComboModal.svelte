@@ -8,9 +8,16 @@
     Plus,
     X
   } from 'lucide-svelte'
-  import type { Combo, ComboRulesPreview, SmartRule } from '../../api/client'
+  import type { Combo, ComboRulesPreview, ModelCaps, SmartRule } from '../../api/client'
   import { api } from '../../api/client'
   import ModelModalityIcons from '../shared/ModelModalityIcons.svelte'
+  import {
+    applyComboModelThinking,
+    canEditComboThinking,
+    comboThinkingLevels,
+    hasComboModelTier,
+    parseComboModelThinking,
+  } from './comboThinking'
   import Button from '../../lib/ui/Button.svelte'
   import Input from '../../lib/ui/Input.svelte'
   import Modal from '../../lib/ui/Modal.svelte'
@@ -186,6 +193,57 @@
   let sortKey = $state<ComboSortKey>('manual')
   let sortNote = $state('')
   let modelMeta = $state<ModelMetaMap | null>(null)
+  type CapsState =
+    | { status: 'loading' }
+    | { status: 'error' }
+    | { status: 'ready'; caps: Record<string, ModelCaps> }
+  let thinkingCaps = $state<Record<string, CapsState>>({})
+
+  function modelParts(model: string): { provider: string; id: string } | null {
+    const base = parseComboModelThinking(model).base
+    const slash = base.indexOf('/')
+    return slash > 0 ? { provider: base.slice(0, slash), id: base.slice(slash + 1) } : null
+  }
+
+  async function loadThinkingCaps(provider: string) {
+    thinkingCaps[provider] = { status: 'loading' }
+    try {
+      const result = await api.getModelCaps(provider)
+      thinkingCaps[provider] = { status: 'ready', caps: result.caps }
+    } catch {
+      thinkingCaps[provider] = { status: 'error' }
+    }
+  }
+
+  $effect(() => {
+    if (!isOpen) return
+    for (const model of models) {
+      const parts = modelParts(model)
+      if (parts && !(parts.provider in thinkingCaps)) void loadThinkingCaps(parts.provider)
+    }
+  })
+
+  function capsForModel(model: string): ModelCaps | undefined {
+    const parts = modelParts(model)
+    if (!parts) return undefined
+    const state = thinkingCaps[parts.provider]
+    return state?.status === 'ready' ? state.caps[parts.id] : undefined
+  }
+
+  function capsStatus(model: string): 'loading' | 'error' | 'unavailable' | 'ready' {
+    const parts = modelParts(model)
+    if (!parts) return 'unavailable'
+    const state = thinkingCaps[parts.provider]
+    if (!state || state.status === 'loading') return 'loading'
+    if (state.status === 'error') return 'error'
+    return state.caps[parts.id] ? 'ready' : 'unavailable'
+  }
+
+  function updateThinking(idx: number, model: string, level: string) {
+    const updated = [...models]
+    updated[idx] = applyComboModelThinking(model, level)
+    onUpdateModels(updated)
+  }
 
   // Draft model testing state
   let isTestingDraft = $state(false)
@@ -592,6 +650,8 @@
             {#each models as model, idx}
               {@const res = draftTestResults[model]}
               {@const isModelActive = isTestingDraft && draftActiveModel === model}
+              {@const levels = comboThinkingLevels(capsForModel(model)?.thinkingLevels)}
+              {@const parsedThinking = parseComboModelThinking(model)}
               <div
                 data-model-row-idx={idx}
                 class="group flex min-w-0 items-center gap-2 rounded-xl border border-border/60 bg-surface px-2.5 py-1.5 shadow-[var(--shadow-soft)] transition-all hover:border-brand-500/40 {draggedIdx === idx ? 'opacity-40 bg-brand-500/10' : dragOverIdx === idx ? 'border-2 border-brand-500 bg-brand-500/5' : ''}"
@@ -658,6 +718,28 @@
                 <div class="flex items-center shrink-0">
                   <ModelModalityIcons modelId={model} size="xs" />
                 </div>
+
+                {#if levels.length > 0 && canEditComboThinking(model)}
+                  <select
+                    aria-label="Thinking level for {model}"
+                    value={parsedThinking.level}
+                    onchange={(e) => updateThinking(idx, model, e.currentTarget.value)}
+                    class="max-w-[40%] shrink-0 rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] text-text-main focus:border-brand-500 focus:outline-none cursor-pointer"
+                  >
+                    {#if hasComboModelTier(model)}
+                      <option value="">Tier only (client thinking not inherited)</option>
+                    {:else}
+                      <option value="">Thinking: Inherit</option>
+                    {/if}
+                    <option value="auto">Thinking: Auto</option>
+                    {#if parsedThinking.level && parsedThinking.level !== 'auto' && !levels.includes(parsedThinking.level)}
+                      <option value={parsedThinking.level} disabled>Current: {parsedThinking.level}</option>
+                    {/if}
+                    {#each levels as level (level)}
+                      <option value={level}>Thinking: {level}</option>
+                    {/each}
+                  </select>
+                {/if}
 
                 <!-- Reorder buttons -->
                 <div class="flex shrink-0 items-center gap-0.5">

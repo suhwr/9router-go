@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"9router/proxy/internal/db"
+	"9router/proxy/internal/errclass"
 	"9router/proxy/internal/promptcache"
 	"9router/proxy/internal/providers"
 	internalproxy "9router/proxy/internal/proxy"
@@ -114,7 +115,6 @@ func TestResilienceIgnoresAccountAndRequestFailures(t *testing.T) {
 	// sharing the provider — the opposite of what the layer is for.
 	for _, status := range []int{
 		http.StatusUnauthorized,
-		http.StatusTooManyRequests,
 		http.StatusBadRequest,
 		http.StatusForbidden,
 		http.StatusNotFound,
@@ -345,7 +345,7 @@ func TestPromptCacheServesIdenticalRequest(t *testing.T) {
 	h.PromptCache = promptcache.New(10, time.Minute)
 
 	body := []byte(`{"model":"gpt-5","messages":[{"role":"user","content":"hello"}],"stream":false}`)
-	key, ok := promptcache.HashRequest("gpt-5", body, nil)
+	key, ok := promptcache.HashRequest("gpt-5", body, nil, "")
 	if !ok {
 		t.Fatal("HashRequest rejected a valid body")
 	}
@@ -372,7 +372,7 @@ func TestPromptCacheRejectsUnhashable(t *testing.T) {
 		`{"messages":[]}`,
 		`{not json`,
 	} {
-		if _, ok := promptcache.HashRequest("m", []byte(body), nil); ok {
+		if _, ok := promptcache.HashRequest("m", []byte(body), nil, ""); ok {
 			t.Errorf("HashRequest(%s) = true, want false", body)
 		}
 	}
@@ -448,7 +448,7 @@ func TestForwardRequest_Non5xxAndModelPauseDoNotTripProviderBreaker(t *testing.T
 	}
 }
 
-func TestCombo_RegularPausedFailsOverAndAllCooldownReturns503(t *testing.T) {
+func TestCombo_RegularPausedFailsOverAndAllCooldownReturns429(t *testing.T) {
 	var pausedHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
@@ -549,7 +549,7 @@ func TestCombo_RegularPausedFailsOverAndAllCooldownReturns503(t *testing.T) {
 		t.Errorf("unexpected 502 no valid entries message: %s", recCooldown.Body.String())
 	}
 
-	// 4. Same all-in-cooldown check with no modelLock set must return 503 directly.
+	// 4. Same all-in-cooldown check with no modelLock set must answer directly.
 	if err := repo.ResetProviderHealth(t.Context(), nodeID, ""); err != nil {
 		t.Fatalf("ResetProviderHealth: %v", err)
 	}
@@ -563,8 +563,10 @@ func TestCombo_RegularPausedFailsOverAndAllCooldownReturns503(t *testing.T) {
 	recCooldownOnly := httptest.NewRecorder()
 	h.HandleChatCompletions(recCooldownOnly, httptest.NewRequest("POST", "/v1/chat/completions",
 		strings.NewReader(`{"model":"combo-weize-tier","messages":[{"role":"user","content":"hi"}],"stream":false}`)))
-	if recCooldownOnly.Code != http.StatusServiceUnavailable {
-		t.Fatalf("cooldown-only status = %d, want 503; body=%s", recCooldownOnly.Code, recCooldownOnly.Body.String())
+	// An account parked by rateLimitedUntil answers 429 with the wait, so the
+	// client knows when to come back (upstream connectionsInCooldownError).
+	if recCooldownOnly.Code != http.StatusTooManyRequests || recCooldownOnly.Header().Get("Retry-After") == "" {
+		t.Fatalf("cooldown-only status = %d Retry-After=%q, want 429 with a wait; body=%s", recCooldownOnly.Code, recCooldownOnly.Header().Get("Retry-After"), recCooldownOnly.Body.String())
 	}
 }
 
@@ -825,5 +827,103 @@ func TestCombo_SiblingModelUsesSameConnectionAfterTransientBusyAndModelLock(t *t
 	}
 	if len(entryExcl) != 1 || entryExcl[0] != "sole-conn" {
 		t.Errorf("local refusal entryExcludeIDs = %v, want [sole-conn]", entryExcl)
+	}
+}
+
+// TestResilience429HoldsAccountGate pins the wiring the audit found missing:
+// a 429 from the upstream must hold THIS account's semaphore gate so queued
+// and future requests wait instead of piling onto the throttled account,
+// without charging the provider breaker. BlockAccount existed with no
+// request-path caller, so every 429 was dropped and the account kept taking
+// traffic until its own concurrency cap filled.
+//
+// No Retry-After header is reported here, so the hold is the fallback window.
+func TestResilience429HoldsAccountGate(t *testing.T) {
+	h, provider := newResilienceTestHandler(t)
+	h.Resilience = resilience.NewController(
+		resilience.BreakerOptions{FailureThreshold: 1, ResetTimeout: time.Minute},
+		resilience.SemaphoreOptions{MaxConcurrency: 4, Timeout: 2 * time.Second},
+	)
+	cfg := resilienceTestConfig()
+	alias := providers.ResolveAlias(provider)
+	key := resilience.SemaphoreKey(alias,
+		resilienceAccountKey(cfg, h.apiKeyForResilience(cfg)), resilienceProxyKey(cfg))
+
+	h.resilienceReport(provider, cfg, http.StatusTooManyRequests)
+
+	var blockedUntil string
+	_, gates := h.Resilience.Statuses()
+	for _, s := range gates {
+		if s.Key == key {
+			blockedUntil = s.BlockedUntil
+		}
+	}
+	if blockedUntil == "" {
+		t.Fatalf("SemaphoreStats is missing a blocked gate for %q after a 429", key)
+	}
+	until, err := time.Parse(time.RFC3339, blockedUntil)
+	if err != nil {
+		t.Fatalf("BlockedUntil = %q: %v", blockedUntil, err)
+	}
+	if wait := time.Until(until); wait > 32*time.Second || wait < 25*time.Second {
+		t.Errorf("block waits %v, want the ~30s fallback window", wait)
+	}
+
+	// A 429 says something about the account, not the provider: the breaker
+	// must be untouched (threshold 1 would open it on any charge).
+	if st := h.Resilience.BreakerStatus(alias); st.State == resilience.StateOpen {
+		t.Error("the 429 opened the provider breaker")
+	}
+
+	// The next request for the same account is held — it waits for the gate
+	// rather than being granted a slot (the handler's 2s semaphore timeout is
+	// what eventually returns the refusal).
+	if _, ok := h.resilienceAdmit(t.Context(), provider, cfg); ok {
+		t.Fatal("resilienceAdmit granted a slot while the 429 block is active")
+	}
+}
+
+// TestResilience429ClampsUpstreamRetryAfter pins the window the gate is held
+// for: the upstream's own Retry-After value clamped to the shared ceiling, with
+// the ~30s fallback when the header names no usable wait.
+func TestResilience429ClampsUpstreamRetryAfter(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		retryAfter string
+		wantLow    time.Duration
+		wantHigh   time.Duration
+	}{
+		{name: "delta seconds", retryAfter: "5", wantLow: 4 * time.Second, wantHigh: 6 * time.Second},
+		{name: "absent header falls back", retryAfter: "", wantLow: 29 * time.Second, wantHigh: 31 * time.Second},
+		{name: "garbage falls back", retryAfter: "soon-ish", wantLow: 29 * time.Second, wantHigh: 31 * time.Second},
+		{name: "clamped to the ceiling", retryAfter: "999999", wantLow: errclass.MaxRetryAfterHeader - 2*time.Second, wantHigh: errclass.MaxRetryAfterHeader},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h, provider := newResilienceTestHandler(t)
+			cfg := resilienceTestConfig()
+			alias := providers.ResolveAlias(provider)
+			key := resilience.SemaphoreKey(alias,
+				resilienceAccountKey(cfg, h.apiKeyForResilience(cfg)), resilienceProxyKey(cfg))
+
+			h.resilienceReportWithRetryAfter(provider, cfg, http.StatusTooManyRequests, tt.retryAfter)
+
+			var blockedUntil string
+			_, gates := h.Resilience.Statuses()
+			for _, s := range gates {
+				if s.Key == key {
+					blockedUntil = s.BlockedUntil
+				}
+			}
+			if blockedUntil == "" {
+				t.Fatalf("the gate %q is not blocked after a 429 with Retry-After %q", key, tt.retryAfter)
+			}
+			until, err := time.Parse(time.RFC3339, blockedUntil)
+			if err != nil {
+				t.Fatalf("BlockedUntil = %q: %v", blockedUntil, err)
+			}
+			if wait := time.Until(until); wait < tt.wantLow || wait > tt.wantHigh {
+				t.Errorf("block waits %v, want between %v and %v", wait, tt.wantLow, tt.wantHigh)
+			}
+		})
 	}
 }

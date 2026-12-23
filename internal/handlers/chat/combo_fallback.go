@@ -371,6 +371,10 @@ func (h *ChatHandler) comboLockRetryable(ctx context.Context, excludeIDs *[]stri
 //     glitches, transient busy/overload signals, and model-scoped faults (so
 //     healthy sibling models in the same combo pass can still use the account).
 func (h *ChatHandler) comboLockRetryableScoped(ctx context.Context, passExcludeIDs, entryExcludeIDs *[]string, connID, provider, model string, ue *upstreamError) {
+	if h.quarantineAntigravityTOS(ctx, provider, connID, ue) {
+		appendUniqueID(passExcludeIDs, connID)
+		return
+	}
 	if handlerutil.IsProbeContext(ctx) {
 		appendUniqueID(passExcludeIDs, connID)
 		return

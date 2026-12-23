@@ -394,6 +394,10 @@ func (h *ChatHandler) resolvePrefixProvider(ctx context.Context, prefix string, 
 		return nil
 	}
 	node, _, err := h.Repo.GetProviderNodeByPrefix(prefix)
+	if (err != nil || node == nil) && prefix == "nezhagate" {
+		// NezhaGate is KovAPI's former name: old model ids still carry it.
+		node, _, err = h.Repo.GetProviderNodeByPrefix("kovapi")
+	}
 	if err != nil || node == nil {
 		return nil
 	}

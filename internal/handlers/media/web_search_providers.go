@@ -174,7 +174,7 @@ func (h *MediaHandler) tryGeminiSearchConn(w http.ResponseWriter, r *http.Reques
 	}
 
 	upstreamStart := time.Now()
-	resp, err := doDirectOrClient(r.Context(), client, httpReq)
+	resp, err := doDirectOrClient(r.Context(), client, httpReq, shouldRetryDirect(connData))
 	upstreamLatencyMs := time.Since(upstreamStart).Milliseconds()
 	if err != nil {
 		return &searchUpstreamError{Status: http.StatusBadGateway, Message: fmt.Sprintf("gemini search upstream request: %v", err), Retryable: true}
@@ -435,7 +435,7 @@ func (h *MediaHandler) tryOpenAISearchConn(w http.ResponseWriter, r *http.Reques
 	}
 
 	upstreamStart := time.Now()
-	resp, err := doDirectOrClient(r.Context(), client, httpReq)
+	resp, err := doDirectOrClient(r.Context(), client, httpReq, shouldRetryDirect(connData))
 	upstreamLatencyMs := time.Since(upstreamStart).Milliseconds()
 	if err != nil {
 		return &searchUpstreamError{Status: http.StatusBadGateway, Message: fmt.Sprintf("openai search upstream request: %v", err), Retryable: true}
@@ -606,7 +606,7 @@ func (h *MediaHandler) handlePerplexitySearch(w http.ResponseWriter, r *http.Req
 		return searchError(http.StatusBadGateway, clientErr.Error())
 	}
 	upstreamStart := time.Now()
-	resp, err := doDirectOrClient(r.Context(), client, httpReq)
+	resp, err := doDirectOrClient(r.Context(), client, httpReq, shouldRetryDirect(connData))
 	upstreamLatencyMs := time.Since(upstreamStart).Milliseconds()
 	if err != nil {
 		return searchError(http.StatusBadGateway, fmt.Sprintf("perplexity search request failed: %v", err))
@@ -767,7 +767,7 @@ func (h *MediaHandler) handleBingSearch(w http.ResponseWriter, r *http.Request, 
 
 	client := h.webNoAuthClient("bing")
 	upstreamStart := time.Now()
-	resp, err := doDirectOrClient(r.Context(), client, httpReq)
+	resp, err := doDirectOrClient(r.Context(), client, httpReq, true)
 	upstreamLatencyMs := time.Since(upstreamStart).Milliseconds()
 	if err != nil {
 		return searchError(http.StatusBadGateway, fmt.Sprintf("bing search request failed: %v", err))
@@ -865,7 +865,7 @@ func (h *MediaHandler) handleDuckDuckGoSearch(w http.ResponseWriter, r *http.Req
 
 	client := h.webNoAuthClient("duckduckgo")
 	upstreamStart := time.Now()
-	resp, err := doDirectOrClient(r.Context(), client, httpReq)
+	resp, err := doDirectOrClient(r.Context(), client, httpReq, true)
 	upstreamLatencyMs := time.Since(upstreamStart).Milliseconds()
 	if err != nil {
 		return searchError(http.StatusBadGateway, fmt.Sprintf("duckduckgo search request failed: %v", err))
@@ -1045,7 +1045,7 @@ func (h *MediaHandler) handleSearXNGSearch(w http.ResponseWriter, r *http.Reques
 	}
 
 	upstreamStart := time.Now()
-	resp, err := doDirectOrClient(r.Context(), client, httpReq)
+	resp, err := doDirectOrClient(r.Context(), client, httpReq, shouldRetryDirect(connData))
 	upstreamLatencyMs := time.Since(upstreamStart).Milliseconds()
 	if err != nil {
 		return searchError(http.StatusBadGateway, fmt.Sprintf("SearXNG unreachable at %s (start a local SearXNG instance, set SEARXNG_URL, or use antigravity/gemini/bing): %v", targetBase, err))

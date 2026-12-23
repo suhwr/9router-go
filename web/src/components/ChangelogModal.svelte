@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Loader2 } from 'lucide-svelte'
   import { api } from '../api/client'
-  import { marked } from 'marked'
+  import { renderMarkdown } from '../lib/markdown'
   import { pushEscapeHandler } from '../lib/ui/escapeStack'
 
   let {
@@ -16,14 +16,12 @@
   let loading = $state(false)
   let error = $state('')
 
-  marked.setOptions({ gfm: true, breaks: true })
-
   async function fetchChangelog() {
     loading = true
     error = ''
     try {
       const md = await api.getChangelog()
-      html = await marked.parse(md)
+      html = renderMarkdown(md)
     } catch (err: any) {
       error = err?.message || 'Failed to load change log'
     } finally {

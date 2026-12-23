@@ -13,12 +13,12 @@ import (
 	"9router/proxy/internal/constants"
 	json "9router/proxy/internal/fastjson"
 	"9router/proxy/internal/guardrails"
+	"9router/proxy/internal/handlers/shared"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/jsonfence"
 	"9router/proxy/internal/log"
 	internalproxy "9router/proxy/internal/proxy"
 	"9router/proxy/internal/proxy/executor"
-	"9router/proxy/internal/semanticcache"
 	"9router/proxy/internal/shutdown"
 	"9router/proxy/internal/translator"
 )
@@ -82,11 +82,21 @@ func (h *ChatHandler) handleStreamResponse(ctx context.Context, w http.ResponseW
 		var sawInbandErr bool
 		var inbandCode int
 		var inbandMsg string
+		// claudeShaped marks the Claude-native passthrough lane, whose client
+		// needs an Anthropic-shaped close (issue #2914).
+		var claudeShaped, hasTerminal, relayed bool
 		err := internalproxy.ScanStream(upstream, func(payload []byte) {
 			if writeErr != nil {
 				return
 			}
+			relayed = true
 			trimmed := bytes.TrimSpace(payload)
+			if bytes.Contains(trimmed, []byte(`"message_start"`)) {
+				claudeShaped = true
+			}
+			if internalproxy.SSEPayloadHasTerminalToken(trimmed) {
+				hasTerminal = true
+			}
 			if bytes.Equal(trimmed, []byte("[DONE]")) {
 				sawDone = true
 				toolFill.DiscardHeld()
@@ -154,6 +164,16 @@ func (h *ChatHandler) handleStreamResponse(ctx context.Context, w http.ResponseW
 		if writeErr != nil {
 			return fmt.Errorf("write stream to client: %w", writeErr)
 		}
+		if claudeShaped && !sawDone {
+			closePassthroughStream(hw, flusher, &metrics.ResponseBuf, true, hasTerminal, err)
+			if err != nil {
+				return err
+			}
+			if sawInbandErr && !sawCleanStop {
+				return internalproxy.UpstreamFailure(inbandCode, inbandMsg)
+			}
+			return nil
+		}
 		if err != nil {
 			// Headers (200 text/event-stream) are already committed; report the
 			// read abort in-band so clients see an explicit stream error instead
@@ -182,19 +202,16 @@ func (h *ChatHandler) handleStreamResponse(ctx context.Context, w http.ResponseW
 			}
 			return internalproxy.UpstreamFailure(inbandCode, inbandMsg)
 		}
-		if sawOpenAIChoices && !sawFinishReason && !sawDone {
-			// Upstream closed an OpenAI-chat stream before sending any
-			// finish_reason or [DONE]. Close with finish_reason="network_error"
-			// + [DONE] and report a failure so telemetry/logs do not mark a
-			// truncated stream as HTTP 200 success.
+		if relayed && !sawDone && !sawInbandErr {
+			// The upstream ended without [DONE]: strict clients wait for it, and
+			// a stream that also carried no terminal chunk was cut short.
 			toolFill.DiscardHeld()
-			truncFrames := []byte("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"network_error\"}]}\n\ndata: [DONE]\n\n")
-			_, _ = metrics.ResponseBuf.Write(truncFrames)
-			_, _ = hw.Write(truncFrames)
-			if flusher != nil {
-				flusher.Flush()
+			closePassthroughStream(hw, flusher, &metrics.ResponseBuf, false, hasTerminal || sawFinishReason, nil)
+			if sawOpenAIChoices && !sawFinishReason && !hasTerminal {
+				// The client already has the network_error close; report the
+				// failure too so usage and health do not count it as success.
+				return internalproxy.UpstreamFailure(http.StatusBadGateway, "upstream stream closed before completion")
 			}
-			return internalproxy.UpstreamFailure(http.StatusBadGateway, "upstream stream closed before completion")
 		}
 		return nil
 	}
@@ -294,6 +311,43 @@ func extractSSEFinishReason(payload []byte) string {
 		return ""
 	}
 	return strings.TrimSpace(chunk.Choices[0].FinishReason)
+}
+
+// claudeMessageStopTerminal closes a Claude-native passthrough stream whose
+// upstream ended without one: a strict Anthropic client reports a malformed
+// stream unless message_stop arrives (issue #2914).
+const claudeMessageStopTerminal = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+
+// closePassthroughStream writes the closing frames a passthrough relay's
+// upstream ended without, so a strict client never reads truncated text as a
+// complete answer (issue #2914, mirroring sseCopier.finish/abort). The relay's
+// own frames are always blank-line terminated, so no separator is needed.
+func closePassthroughStream(hw *internalproxy.HeartbeatWriter, flusher http.Flusher, buf *shared.ResponseBuf, claudeShaped, hasTerminal bool, cause error) {
+	var frames []byte
+	switch {
+	case claudeShaped:
+		if hasTerminal {
+			return
+		}
+		code, message := internalproxy.ClassifyStreamAbort(cause)
+		frames = internalproxy.BuildStreamErrorBytes(code, message, internalproxy.SSEFormatClaude)
+		frames = append(frames, claudeMessageStopTerminal...)
+	case cause != nil:
+		// The OpenAI error frame already carries the closing [DONE].
+		code, message := internalproxy.ClassifyStreamAbort(cause)
+		frames = internalproxy.BuildStreamErrorBytes(code, message, internalproxy.SSEFormatOpenAI)
+	case hasTerminal:
+		frames = []byte(internalproxy.SSEDoneFrame)
+	default:
+		frames = []byte(internalproxy.SSETruncatedTerminal + internalproxy.SSEDoneFrame)
+	}
+	if buf != nil {
+		_, _ = buf.Write(frames)
+	}
+	_, _ = hw.Write(frames)
+	if flusher != nil {
+		flusher.Flush()
+	}
 }
 
 // sseToClaudeJSON aggregates OpenAI SSE chunks into a single chat.completion JSON for forced-SSE handling.
@@ -562,11 +616,6 @@ func (h *ChatHandler) handleJSONResponse(ctx context.Context, w http.ResponseWri
 			// under `usage`, so ParseResponseUsage finds nothing there.
 			translator.SetUsage(ctx, usage)
 		}
-		if h.SemanticCache != nil && h.SemanticCache.Enabled() {
-			if cachedReq := semanticcache.CachedRequestFromContext(ctx); cachedReq != nil {
-				_ = h.SemanticCache.Store(ctx, cachedReq, body, "application/json")
-			}
-		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(body)
@@ -585,11 +634,6 @@ func (h *ChatHandler) handleJSONResponse(ctx context.Context, w http.ResponseWri
 		log.Error("json", "translate error", "msg", errMsg)
 		handlerutil.WriteJSONError(w, http.StatusBadGateway, errMsg)
 		return errors.New(errMsg)
-	}
-	if h.SemanticCache != nil && h.SemanticCache.Enabled() {
-		if cachedReq := semanticcache.CachedRequestFromContext(ctx); cachedReq != nil {
-			_ = h.SemanticCache.Store(ctx, cachedReq, translated, "application/json")
-		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")

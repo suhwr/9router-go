@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"hash"
 	"sync"
 	"time"
 )
@@ -142,26 +143,21 @@ func (c *Cache) maxEntryBytesLocked() int64 {
 // HashRequest calculates a deterministic SHA-256 hash for the given request
 // payload.
 //
-// Only the fields that change the model's answer take part, so two requests
-// that differ in an ignored field still share a cache entry.
-//
-// Each field is hashed from its RAW JSON bytes rather than being decoded into a
-// map and re-encoded. Re-encoding was the obvious approach and was wrong: Go
-// randomises map iteration, and json/v2 does not sort object keys, so
-// []map[string]any produced two different byte streams — and therefore two
-// different hashes — for the SAME input about 15% of the time. The cache then
-// missed on requests that should have hit, silently defeating the feature. Raw
-// bytes preserve the client's key order, which is stable for a given client.
-func HashRequest(model string, body, steer []byte) (string, bool) {
-	var raw struct {
-		Messages    jsontext.Value `json:"messages"`
-		System      jsontext.Value `json:"system"`
-		Tools       jsontext.Value `json:"tools"`
-		Temperature jsontext.Value `json:"temperature"`
-		TopP        jsontext.Value `json:"top_p"`
-		MaxTokens   jsontext.Value `json:"max_tokens"`
-	}
-	if err := json.Unmarshal(body, &raw); err != nil {
+// The WHOLE raw body takes part, not a field list: any field that changes the
+// bytes the model sees (response_format, stop, n, seed, penalties, logit_bias,
+// …) must separate cache entries, and a hand-maintained field list is how
+// response_format and stop went missing (#2825). Hashing raw bytes also keeps
+// the digest independent of Go map iteration: decoding into a map and
+// re-encoding produced two different byte streams — and therefore two
+// different hashes — for the SAME input about 15% of the time. Raw bytes
+// preserve the client's key order, which is stable for a given client.
+func HashRequest(model string, body, steer []byte, namespace string) (string, bool) {
+	st := hashStates.Get().(*hashState)
+	defer putHashState(st)
+	// Clear the reused capture buffer: a body without a messages field must not
+	// inherit the previous call's bytes, or an unhashable body would pass.
+	st.raw.Messages = st.raw.Messages[:0]
+	if err := json.Unmarshal(body, &st.raw); err != nil {
 		return "", false
 	}
 	// A request with no messages cannot be meaningfully cached, and hashing an
@@ -170,39 +166,86 @@ func HashRequest(model string, body, steer []byte) (string, bool) {
 	// An absent field and an explicitly empty array are both rejected: jsontext
 	// preserves the raw bytes, so `[]` decodes to a two-byte value that a plain
 	// length check would accept.
-	if len(raw.Messages) == 0 || string(raw.Messages) == "[]" || string(raw.Messages) == "null" {
+	if len(st.raw.Messages) == 0 || string(st.raw.Messages) == "[]" || string(st.raw.Messages) == "null" {
 		return "", false
 	}
-	h := sha256.New()
-	writeField := func(name string, v jsontext.Value) {
-		if len(v) == 0 {
-			return
-		}
-		h.Write([]byte(name))
-		h.Write([]byte{0})
-		h.Write(v)
-		h.Write([]byte{0})
-	}
-	// A fixed field order keeps the digest independent of the map above.
-	h.Write([]byte(model))
-	h.Write([]byte{0})
-	writeField("messages", raw.Messages)
-	writeField("system", raw.System)
-	writeField("tools", raw.Tools)
-	writeField("temperature", raw.Temperature)
-	writeField("top_p", raw.TopP)
-	writeField("max_tokens", raw.MaxTokens)
-	// The provider-routing steer last, only when present: two requests that
-	// differ only in it can be served by different providers, so one exact
-	// key would replay a provider's answer to the client that excluded it.
-	// A steer-less request keeps its historical key.
+	h := st.h
+	h.Reset()
+	st.prefix = append(st.prefix[:0], model...)
+	st.prefix = append(st.prefix, 0)
+	h.Write(st.prefix)
+	h.Write(body)
+	h.Write(zeroSep)
+	// The provider-routing steer, only when present: two requests that differ
+	// only in it can be served by different providers, so one exact key would
+	// replay a provider's answer to the client that excluded it. A steer-less
+	// request adds no steer segment at all.
 	if len(steer) > 0 {
-		h.Write([]byte("steer"))
-		h.Write([]byte{0})
-		h.Write(steer)
-		h.Write([]byte{0})
+		st.prefix = append(st.prefix[:0], steerLabel...)
+		st.prefix = append(st.prefix, 0)
+		st.prefix = append(st.prefix, steer...)
+		st.prefix = append(st.prefix, 0)
+		h.Write(st.prefix)
 	}
-	return hex.EncodeToString(h.Sum(nil)), true
+	// The X-9Router-Cache namespace, same rule: it segments entries per caller
+	// (#2825), and a namespace-less request adds no namespace segment.
+	if namespace != "" {
+		st.prefix = append(st.prefix[:0], namespaceLabel...)
+		st.prefix = append(st.prefix, 0)
+		st.prefix = append(st.prefix, namespace...)
+		st.prefix = append(st.prefix, 0)
+		h.Write(st.prefix)
+	}
+	return hex.EncodeToString(h.Sum(st.sum[:0])), true
+}
+
+// maxPooledScratchBytes bounds the buffers a hashState may hold while parked
+// in hashStates. A client-controlled model string, steer or prompt can grow
+// these buffers arbitrarily, and §4.G bounds everything that grows: a buffer
+// past the cap is released on the way back into the pool, so retention per
+// parked state never exceeds this order of bytes.
+const maxPooledScratchBytes = 256 << 10
+
+var (
+	// Segment labels shared by every call; written to the digest but never
+	// mutated, so one copy serves all concurrent callers.
+	zeroSep        = []byte{0}
+	steerLabel     = []byte("steer")
+	namespaceLabel = []byte("namespace")
+)
+
+// hashState carries the scratch state one HashRequest call needs: the decode
+// target whose jsontext.Value buffer is reused across calls (encoding/json/v2
+// truncates and reuses the backing array), the digest, and the small buffer
+// that ferries the model/steer/namespace segments into the digest. A steady
+// stream of requests then pays no allocation for any of these; without the
+// reuse, every call copied the whole messages array out of the body only to
+// check whether it was empty.
+type hashState struct {
+	raw struct {
+		Messages jsontext.Value `json:"messages"`
+	}
+	h      hash.Hash
+	prefix []byte
+	sum    [sha256.Size]byte
+}
+
+var hashStates = sync.Pool{New: func() any {
+	return &hashState{h: sha256.New()}
+}}
+
+func putHashState(st *hashState) {
+	// Release oversized buffers instead of parking them: a client-controlled
+	// prompt, model string or steer can grow these arbitrarily, and §4.G
+	// bounds what the pool retains. The parked state itself — the digest and
+	// two slice headers — is a few hundred bytes.
+	if cap(st.raw.Messages) > maxPooledScratchBytes {
+		st.raw.Messages = nil
+	}
+	if cap(st.prefix) > maxPooledScratchBytes {
+		st.prefix = nil
+	}
+	hashStates.Put(st)
 }
 
 // Get retrieves an unexpired entry by its hash key.
@@ -287,28 +330,26 @@ func (c *Cache) enforceBudgetLocked() {
 	}
 }
 
-// sweepExpiredLocked drops entries past their TTL, walking from the back (least
-// recently used) and stopping at the first live entry.
+// sweepExpiredLocked drops entries past their TTL by walking the whole list.
 //
-// This is what makes the TTL a real bound rather than a filter on reads: with
-// eviction driven only by capacity, an idle server holds every entry until new
-// traffic pushes it out, so a burst of large responses pins memory for as long
-// as nothing else arrives. The walk is bounded by sweepInterval so it does not
-// run on every write.
+// A tail-first walk that stops at the first live entry strands expired entries
+// that a recent Get moved toward the front: Get refreshes recency but not
+// ExpiresAt, so expiry order and recency order disagree. The full walk keeps
+// the O(n) cost bounded by sweepInterval, so it still never runs per write.
+// Elements are collected first and removed after; list.Remove is safe to call
+// on elements captured during a Front/Next walk.
 func (c *Cache) sweepExpiredLocked(now time.Time) {
 	if now.Sub(c.lastSweep) < sweepInterval {
 		return
 	}
 	c.lastSweep = now
-	for {
-		elem := c.evict.Back()
-		if elem == nil {
-			return
+	var expired []*list.Element
+	for elem := c.evict.Front(); elem != nil; elem = elem.Next() {
+		if entry := elem.Value.(*Entry); !now.Before(entry.ExpiresAt) {
+			expired = append(expired, elem)
 		}
-		entry := elem.Value.(*Entry)
-		if now.Before(entry.ExpiresAt) {
-			return
-		}
+	}
+	for _, elem := range expired {
 		c.evictElement(elem)
 	}
 }

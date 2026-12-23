@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Loader2 } from 'lucide-svelte'
   import { api, type SystemVersionInfo } from '../api/client'
-  import { marked } from 'marked'
+  import { renderMarkdown } from '../lib/markdown'
   import { copyToClipboard } from '../lib/clipboard'
   import { pushEscapeHandler } from '../lib/ui/escapeStack'
 
@@ -32,14 +32,6 @@
 
   const INSTALL_CMD = '9router-go update'
 
-  marked.setOptions({ gfm: true, breaks: true })
-
-  // marked.parse is synchronous unless `async` is set, so it returns a string
-  // and must not be chained with .then().
-  function toHtml(md: string): string {
-    return marked.parse(md, { async: false }) as string
-  }
-
   $effect(() => {
     const key = updateInfo?.latestVersion ?? ''
     if (!isOpen || notesForKey === key) return
@@ -47,7 +39,7 @@
     releaseNotesHtml = ''
     isLoadingChangelog = false
     if (updateInfo?.releaseNotes) {
-      releaseNotesHtml = toHtml(updateInfo.releaseNotes)
+      releaseNotesHtml = renderMarkdown(updateInfo.releaseNotes)
       return
     }
     isLoadingChangelog = true
@@ -55,7 +47,7 @@
       .getChangelog()
       .then((md) => {
         // Ignore a response that arrived after the version moved on.
-        if (md && notesForKey === key) releaseNotesHtml = toHtml(md)
+        if (md && notesForKey === key) releaseNotesHtml = renderMarkdown(md)
       })
       .catch(() => {})
       .finally(() => {

@@ -4,9 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"net/url"
+	"time"
 
+	"9router/proxy/internal/errclass"
 	"9router/proxy/internal/providers"
 )
 
@@ -59,10 +62,32 @@ func (h *ChatHandler) resilienceAdmit(ctx context.Context, provider string, cfg 
 // the breaker for every healthy account sharing the provider — which is the
 // opposite of what the layer is for.
 func (h *ChatHandler) resilienceReport(provider string, cfg *providers.ProviderConfig, status int, apiKey ...string) {
+	h.resilienceReportWithRetryAfter(provider, cfg, status, "", apiKey...)
+}
+
+// resilienceReportWithRetryAfter is resilienceReport with the upstream's
+// Retry-After value, which only the 429 path reads. Callers that have the
+// response's header hand pass it here; the bare form is the header-less case.
+func (h *ChatHandler) resilienceReportWithRetryAfter(provider string, cfg *providers.ProviderConfig, status int, retryAfter string, apiKey ...string) {
 	if h.Resilience == nil {
 		return
 	}
 	prov, account, proxy := h.resilienceKeys(provider, cfg, apiKey...)
+	if status == http.StatusTooManyRequests {
+		// A 429 throttles THIS account, so hold its gate instead of charging
+		// the provider breaker: queued and future requests for the account
+		// wait out the upstream's own hint rather than piling onto it. The
+		// wait is clamped to the shared Retry-After ceiling; a header that
+		// names no usable wait falls back to a short default so the account
+		// is not held open-endedly.
+		wait := 30 * time.Second
+		if d, ok := parseRetryAfterHeader(retryAfter); ok {
+			wait = errclass.CapRetryAfter(d)
+		}
+		h.Resilience.ReleaseProbe(prov, account, proxy, nil)
+		h.Resilience.BlockAccount(prov, account, proxy, wait)
+		return
+	}
 	if status == 0 {
 		// No response was produced: a dial failure, a reset connection, a
 		// context that expired before headers. There is no status to classify,
@@ -183,4 +208,30 @@ func resilienceHost(cfg *providers.ProviderConfig) string {
 		return cfg.BaseURL
 	}
 	return u.Host
+}
+
+// releaseOnCloseBody releases the admission slot when the wrapped upstream
+// body closes, so a reopened stream holds its slot exactly as long as the
+// body it re-dialed (#2936). release is idempotent — Acquire's contract — so
+// a give-up path closing the body is safe.
+type releaseOnCloseBody struct {
+	io.ReadCloser
+	release func()
+}
+
+func (b releaseOnCloseBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.release()
+	return err
+}
+
+// recordReopenAttempt appends a transparent stream-recovery re-dial to the
+// request's fallback attempt log, so the extra upstream request is visible
+// next to the dial it recovered (#2936). No recorder on the context no-ops.
+func recordReopenAttempt(ctx context.Context, provider string, body []byte, resp *http.Response, err error, latency time.Duration) {
+	status := 0
+	if resp != nil {
+		status = resp.StatusCode
+	}
+	RecordAttemptFromContext(ctx, "", "", provider, wireModelFromBody(body), status, err, latency.Milliseconds())
 }

@@ -76,7 +76,10 @@ func TestProviderNodeUpstreamTimeoutBoundsStalledStream(t *testing.T) {
 	case code := <-done:
 		// Headers are already on the wire when the watchdog fires mid-stream,
 		// so the failure is a cut stream, not a new status: the reply must
-		// have ENDED (returned here) without the completing [DONE] frame.
+		// have ENDED (returned here) promptly, closed by the in-band stall
+		// error frame and never by a fabricated successful finish_reason
+		// (the [DONE] that follows the error frame only closes the SSE
+		// framing, issue #2914).
 		if code != http.StatusOK {
 			t.Fatalf("stalled stream status = %d, want the already-started 200: %s", code, rec.Body.String())
 		}

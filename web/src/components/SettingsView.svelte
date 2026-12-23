@@ -2,12 +2,10 @@
   import {
     Check,
     Database,
-    Download,
     Loader2,
     RefreshCw,
     Save,
     Shield,
-    Upload,
     Zap
   } from 'lucide-svelte'
   import { api, type Settings } from '../api/client'
@@ -110,24 +108,6 @@
           <div class="text-[10px] text-text-subtle pt-0.5">SQLite WAL • Configurable with DB_PATH or DATA_DIR</div>
         </div>
       </div>
-
-      <div class="flex items-center gap-2 pt-1">
-        <button
-          type="button"
-          class="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-surface-2 hover:bg-surface-3 text-text-main font-body text-xs font-semibold border border-border transition cursor-pointer"
-        >
-          <Download class="w-3.5 h-3.5 text-info" />
-          <span>Download Backup</span>
-        </button>
-
-        <button
-          type="button"
-          class="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-surface-2 hover:bg-surface-3 text-text-main font-body text-xs font-semibold border border-border transition cursor-pointer"
-        >
-          <Upload class="w-3.5 h-3.5 text-brand-400" />
-          <span>Import Backup</span>
-        </button>
-      </div>
     </div>
 
     <!-- Card 2: Routing Strategy & Token Saver Engines -->
@@ -214,15 +194,15 @@
           <Shield class="w-4 h-4 text-info" />
           <h3 class="font-headline text-sm font-bold text-text-main">Security & Master Access</h3>
         </div>
-        <div class="flex items-center gap-2 font-code text-xs">
-          <span class="text-text-muted">Require Login:</span>
+        <label class="flex items-center gap-2 font-code text-xs cursor-pointer">
+          <span class="text-text-muted">Require API Key:</span>
           <input
             type="checkbox"
             checked={!!formData.requireApiKey}
             onchange={(e) => (formData.requireApiKey = e.currentTarget.checked)}
             class="w-4 h-4 accent-brand-500 cursor-pointer"
           />
-        </div>
+        </label>
       </div>
 
       <p class="font-body text-xs text-text-muted">

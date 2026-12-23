@@ -234,17 +234,8 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 					preBoundID = h.currentSessionAffinity(candidateCtx, modelInfo.Provider, modelInfo.Model)
 					picked, cData, err = h.getBestConnectionWithContext(candidateCtx, modelInfo.Provider, modelInfo.ConnectionID, entryExcludes(excludeIDs, tried, entrySkipped), modelInfo.Model)
 					if err != nil {
-						if refusal, blocked := providerLimitRefusal(err); blocked {
-							log.Info("combo", "provider node unusable, next candidate",
-								"provider", modelInfo.Provider, "model", modelInfo.Model, "axis", refusal.Axis)
-							var refusedErr *upstreamError
-							errors.As(err, &refusedErr)
-							if refusedErr != nil {
-								lastErr = refusedErr
-							}
-						} else {
-							noteComboUnavailableConnection(&lastErr, err)
-						}
+						recordComboConnPickError(err, modelInfo.Provider, modelInfo.Model, &retry, &lastErr)
+						noteComboUnavailableConnection(&lastErr, err)
 						break
 					}
 					connID = picked.ID
@@ -253,20 +244,18 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 				// Skip a connection already locked for this model, reading the
 				// blob picked already carries — same rationale as the chat loop.
 				// ignoreRateLimit lifts the lock (see the chat loop's twin).
-				if picked != nil {
+				if lockUntil, locked := connectionModelLockUntil(picked, modelInfo.Provider, modelInfo.Model); locked {
 					lockKey := canonicalLockModel(modelInfo.Provider, modelInfo.Model)
-					locked := db.ConnectionModelLockedData(picked.Data, lockKey)
-					if !locked && lockKey != modelInfo.Model {
-						locked = db.ConnectionModelLockedData(picked.Data, modelInfo.Model)
+					log.Warn("combo", "skip locked connection", "provider", modelInfo.Provider, "model", modelInfo.Model, "lockKey", lockKey, "conn", picked.ID)
+					cooldownUE := cooldownUpstreamError(lockUntil)
+					retry.note(cooldownUE)
+					if lastErr == nil {
+						lastErr = cooldownUE
 					}
-					if locked && !ignoresRateLimit(picked) {
-						log.Warn("combo", "skip locked connection", "provider", modelInfo.Provider, "model", modelInfo.Model, "lockKey", lockKey, "conn", picked.ID)
-						appendUniqueID(&entrySkipped, picked.ID)
-						if connAttempt == 9 {
-							noteComboUnavailableConnection(&lastErr, fmt.Errorf("no available connections for provider: %s (all excluded)", modelInfo.Provider))
-						}
-						continue
-					}
+					// Entry-scoped: a lock on this model says nothing about the
+					// sibling models the same account can still serve.
+					appendUniqueID(&entrySkipped, picked.ID)
+					continue
 				}
 
 				entryBody, err := adapterTrimmedMap(translatedReq, entry, adapterModels)
@@ -353,7 +342,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 						}
 					}
 				}
-				RecordAttemptFromContext(ctx, connID, connObjName(picked), modelInfo.Provider, modelInfo.Model, 0, fwdErr, time.Since(attemptStart).Milliseconds())
+				RecordAttemptFromContext(ctx, connID, connObjName(picked), modelInfo.Provider, modelInfo.Model, 0, redactStructuredTOSError(modelInfo.Provider, fwdErr), time.Since(attemptStart).Milliseconds())
 				if fwdErr != nil && connID != "" {
 					tried = append(tried, connID)
 				}
@@ -471,6 +460,14 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 					}
 					var ue *upstreamError
 					if errors.As(fwdErr, &ue) {
+						// A structured Antigravity ToS verdict applies to the account,
+						// not to this request: park it even when this combo's fallback
+						// triggers exclude 403.
+						if h.quarantineAntigravityTOS(ctx, modelInfo.Provider, connID, ue) {
+							retry.note(ue)
+							lastErr = ue
+							continue
+						}
 						// Same contract as the OpenAI loop: a 410 naming a dead
 						// model is a provider-wide fact, so it is recorded and
 						// the next combo entry is tried (#179). The connection
