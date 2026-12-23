@@ -237,7 +237,7 @@ func (h *ChatHandler) handleAccountFallback(
 		sessionID := affinitySessionID(ctx)
 		hasAffinity := false
 		if sessionID != "" && affinityEligible {
-			if boundID, ok := h.getSessionAffinity().Get(provider, model, sessionID); ok && boundID != "" {
+			if boundID, ok := h.getSessionAffinity().Get(provider, model, sessionID); ok && boundID != "" && !h.coldBinding(strat.RotateStrategy, provider, model, boundID) {
 				for idx, c := range allConns {
 					if c != nil && c.ID == boundID {
 						if idx > 0 {
@@ -259,7 +259,11 @@ func (h *ChatHandler) handleAccountFallback(
 			if sessionID != "" && affinityEligible {
 				effectiveStrat.StickyLimit = 1
 			}
-			allConns = h.applyConnectionStrategy(allConns, effectiveStrat)
+			if isCacheWarmStrategy(effectiveStrat.RotateStrategy) {
+				allConns = cacheWarm.order(allConns, model, time.Now())
+			} else {
+				allConns = h.applyConnectionStrategy(allConns, effectiveStrat)
+			}
 		}
 	}
 
@@ -294,6 +298,7 @@ func (h *ChatHandler) handleAccountFallback(
 	}
 
 	var excludeIDs []string
+	overloads := 0
 	// Pools already refused by an OpenCode free-tier gate in this turn. The
 	// resolver filters them out, so the retry walks to the next egress instead
 	// of burning a healthy account.
@@ -435,6 +440,20 @@ func (h *ChatHandler) handleAccountFallback(
 			excludeIDs = append(excludeIDs, connObj.ID)
 			continue
 		}
+		// The model shed this one request: another key usually answers, so try a
+		// few more and lock nothing.
+		if errors.As(lastErr, &ue) && providers.IsModelOverloadedError(ue.StatusCode, ue.Body) {
+			excludeIDs = append(excludeIDs, connObj.ID)
+			overloads++
+			if overloads >= overloadAttemptCap {
+				return ue
+			}
+			continue
+		}
+		if errors.As(lastErr, &ue) && h.parkSpentDailyQuota(ctx, provider, model, connObj.ID, ue) {
+			excludeIDs = append(excludeIDs, connObj.ID)
+			continue
+		}
 		// A model-level fault that is not a permanent deprecation (404,
 		// model-scoped 429, or gateway fault 500-504) earns a transient
 		// cooldown badge: the model is temporarily unavailable, not gone.
@@ -443,9 +462,8 @@ func (h *ChatHandler) handleAccountFallback(
 		if errors.As(lastErr, &ue) {
 			h.recordModelCooldown(ctx, provider, model, connObj.ID, ue)
 		}
-		// A model-wide pause/overload (e.g. model_temporarily_paused, or
-		// Gemini's "experiencing high demand" 503) answers the same way on
-		// every connection of the provider. Walking the whole pool only burns
+		// A model-wide pause (e.g. model_temporarily_paused) answers the same
+		// way on every connection of the provider. Walking the whole pool only burns
 		// the client's deadline before returning the same refusal, so park the
 		// provider's keys on this model for the short pause window and stop.
 		if errors.As(lastErr, &ue) && providers.IsModelUnavailableError(ue.StatusCode, ue.Body) {

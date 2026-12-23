@@ -272,18 +272,10 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 			// timeout only advances a combo, it never makes one fail sooner
 			// than it would without the setting (#744).
 			var timeoutGate *comboResponseTimeout
-			// A streaming member that sends no response within
-			// comboFirstResponseWindow is abandoned for the next one (Pro
-			// pro.19 opt78). The default only fills in when the operator
-			// left this combo's firstTokenTimeoutMs unset, and the gate is
-			// disarmed by the first byte, so a stream that has begun is
-			// never cut. Non-streaming members are not armed: their headers
-			// and body arrive together, so a first-response bound there
-			// would only shorten a healthy slow answer.
-			window := responseTimeout
-			if window <= 0 && isStream {
-				window = comboFirstResponseWindow
-			}
+			// A member that sends no response within its window is abandoned
+			// for the next one (Pro pro.19 opt78). The first byte disarms
+			// the gate, so a begun answer is never cut.
+			window := comboMemberWindow(responseTimeout, isStream)
 			if window > 0 && !isLastModel {
 				// The hedge and the timeout gate share one writer face: the
 				// first-response bound must not cut a stream the hedge won.
@@ -303,6 +295,7 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 			// accounts) and from pass-wide excludeIDs (so healthy sibling
 			// models on the same provider can still use these connections).
 			var entrySkipped []string
+			overloads := 0
 			// memberCap bounds the failed accounts this entry may spend before
 			// the combo moves on; 0 keeps the exhaustive ten-connection walk.
 			memberCap := db.ComboMemberAttemptCapFor(settings, modelInfo.Provider)
@@ -561,6 +554,12 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 							lastErr = &upstreamError{StatusCode: http.StatusGatewayTimeout, Body: requestDeadlineBody(), Local: true}
 							break
 						}
+						// The client gave up on a member that never answered. The
+						// next request must not wait on the same silence.
+						if !cw.IsCommitted() && time.Since(attemptStart) >= comboHangupBenchAfter {
+							log.Warn("combo", "client left a silent member, benching it", "combo", comboName, "provider", modelInfo.Provider, "model", modelInfo.Model, "ms", time.Since(attemptStart).Milliseconds())
+							h.benchTimedOutModel(comboName, entry, timeoutGrace)
+						}
 						lastErr = &upstreamError{StatusCode: StatusClientClosedRequest, Body: []byte(clientClosedBody)}
 						break
 					}
@@ -626,6 +625,21 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 							retry.note(ue)
 							lastErr = ue
 							break
+						}
+						// The model shed this one request: another key usually
+						// answers, so retry a few before the next member and
+						// lock nothing.
+						if providers.IsModelOverloadedError(ue.StatusCode, ue.Body) {
+							lastErr = ue
+							overloads++
+							if overloads >= overloadAttemptCap || isKnownNoAuth || cw.IsCommitted() {
+								break
+							}
+							continue
+						}
+						if h.parkSpentDailyQuota(ctx, modelInfo.Provider, modelInfo.Model, connID, ue) {
+							lastErr = ue
+							continue
 						}
 						// A model-level fault that is not a permanent
 						// deprecation (404, model-scoped 429, or gateway

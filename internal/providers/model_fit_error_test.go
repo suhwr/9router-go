@@ -140,10 +140,10 @@ func TestIsModelUnavailableError(t *testing.T) {
 			want:   true,
 		},
 		{
-			name:   "google gemini high demand 503 is model-wide",
+			name:   "google gemini high demand 503 sheds one request, not the model",
 			status: http.StatusServiceUnavailable,
 			body:   `[{"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.","status":"UNAVAILABLE"}}]`,
-			want:   true,
+			want:   false,
 		},
 		{
 			name:   "normal overloaded 503 is not model_paused",

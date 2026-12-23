@@ -185,8 +185,8 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 			candidateWriter := http.ResponseWriter(cw)
 			// See the chat loop: the candidate tried last keeps the global deadline.
 			var timeoutGate *comboResponseTimeout
-			if responseTimeout > 0 && !isLastModel {
-				timeoutGate = newComboResponseTimeout(ctx, cw, responseTimeout)
+			if !isLastModel {
+				timeoutGate = newComboResponseTimeout(ctx, cw, comboMemberWindow(responseTimeout, isStream))
 				defer timeoutGate.finish()
 				candidateCtx, candidateWriter = timeoutGate.ctx, timeoutGate
 			}
@@ -199,6 +199,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 			// the chat loop): kept separate from tried (memberCap) and from
 			// pass-wide excludeIDs (sibling models).
 			var entrySkipped []string
+			overloads := 0
 			// See the chat loop: the same cap, resolved from the same settings
 			// row, so a business request and a chat request agree on how long a
 			// member may grind its pool.
@@ -419,6 +420,12 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 							lastErr = &upstreamError{StatusCode: http.StatusGatewayTimeout, Body: requestDeadlineBody(), Local: true}
 							break
 						}
+						// The client gave up on a member that never answered. The
+						// next request must not wait on the same silence.
+						if !cw.IsCommitted() && time.Since(attemptStart) >= comboHangupBenchAfter {
+							log.Warn("combo", "client left a silent member, benching it", "combo", comboName, "provider", modelInfo.Provider, "model", modelInfo.Model, "ms", time.Since(attemptStart).Milliseconds())
+							h.benchTimedOutModel(comboName, entry, timeoutGrace)
+						}
 						lastErr = &upstreamError{StatusCode: StatusClientClosedRequest, Body: []byte(clientClosedBody)}
 						break
 					}
@@ -475,6 +482,21 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 							retry.note(ue)
 							lastErr = ue
 							break
+						}
+						// The model shed this one request: another key usually
+						// answers, so retry a few before the next member and
+						// lock nothing.
+						if providers.IsModelOverloadedError(ue.StatusCode, ue.Body) {
+							lastErr = ue
+							overloads++
+							if overloads >= overloadAttemptCap || isKnownNoAuth || cw.IsCommitted() {
+								break
+							}
+							continue
+						}
+						if h.parkSpentDailyQuota(ctx, modelInfo.Provider, modelInfo.Model, connID, ue) {
+							lastErr = ue
+							continue
 						}
 						// A model-level fault that is not a permanent
 						// deprecation (404, model-scoped 429, or gateway

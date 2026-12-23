@@ -290,7 +290,7 @@ func (h *ChatHandler) selectConnection(ctx context.Context, provider string, con
 						break
 					}
 				}
-				preserveBinding := boundConn != nil
+				preserveBinding := boundConn != nil && !h.coldBinding(strat.RotateStrategy, provider, model, boundID)
 				if boundConn != nil {
 					if _, binding := bindingParkBlocked(boundConn, now); binding {
 						preserveBinding = false
@@ -339,7 +339,11 @@ func (h *ChatHandler) selectConnection(ctx context.Context, provider string, con
 				if sessionID != "" && affinityEligible {
 					effectiveStrat.StickyLimit = 1
 				}
-				connections = h.applyConnectionStrategy(connections, effectiveStrat)
+				if isCacheWarmStrategy(effectiveStrat.RotateStrategy) {
+					connections = cacheWarm.order(connections, model, now)
+				} else {
+					connections = h.applyConnectionStrategy(connections, effectiveStrat)
+				}
 			}
 
 			for _, c := range connections {

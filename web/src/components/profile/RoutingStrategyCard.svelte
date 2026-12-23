@@ -56,6 +56,9 @@
             <option value="least-busy">
               Least Busy (Send each request to the least-loaded connection)
             </option>
+            <option value="cache-warm">
+              Cache Warm (Reuse recently used connections to maximise prompt-cache hits)
+            </option>
             <option value="sticky-round-robin">Sticky Round-Robin (Keep active connection up to limit)</option>
           </select>
         </div>

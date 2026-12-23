@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"time"
+
+	"9router/proxy/internal/providers"
 )
 
 const (
@@ -59,6 +61,11 @@ func affinityRetryDelay(provider string, err error, retry int) (time.Duration, b
 		return 0, false
 	}
 	if isProxyEgressRefusal(err) || isModelBreakerRefusal(ue) || isOpencodeFreeTierRefusal(provider, ue) || isGuardrailBlock(err) {
+		return 0, false
+	}
+	// Another key usually answers an overloaded model at once, and a spent
+	// daily quota cannot come back within a turn.
+	if providers.IsModelOverloadedError(ue.StatusCode, ue.Body) || providers.IsDailyQuotaExhausted(ue.StatusCode, ue.Body) {
 		return 0, false
 	}
 	if ue.StatusCode == http.StatusTooManyRequests {

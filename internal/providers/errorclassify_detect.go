@@ -316,11 +316,6 @@ var ModelUnavailablePatterns = []string{
 	"model is temporarily unavailable",
 	"model_disabled",
 	"model is temporarily disabled",
-	// Google Gemini answers an overloaded model with this 503 instead of a
-	// tiered quota signal. The refusal is model-wide (every key sees it), so
-	// fail over fast instead of sleeping through per-account retries.
-	"experiencing high demand",
-	"spikes in demand",
 }
 
 // IsModelUnavailableError reports whether an upstream error explicitly signals
@@ -336,6 +331,29 @@ func IsModelUnavailableError(statusCode int, body []byte) bool {
 	}
 	text := strings.ToLower(string(body))
 	for _, pattern := range ModelUnavailablePatterns {
+		if strings.Contains(text, pattern) {
+			return true
+		}
+	}
+	return false
+}
+
+// ModelOverloadPatterns matches Google Gemini shedding load on a model. The
+// refusal is per request, not per key or model: in production the next attempt
+// inside three seconds succeeded 64% of the time, so the caller retries on
+// another key instead of parking the model.
+var ModelOverloadPatterns = []string{
+	"experiencing high demand",
+	"spikes in demand",
+}
+
+// IsModelOverloadedError reports whether the upstream shed this one request.
+func IsModelOverloadedError(statusCode int, body []byte) bool {
+	if len(body) == 0 || (statusCode != http.StatusServiceUnavailable && statusCode != http.StatusTooManyRequests) {
+		return false
+	}
+	text := strings.ToLower(string(body))
+	for _, pattern := range ModelOverloadPatterns {
 		if strings.Contains(text, pattern) {
 			return true
 		}

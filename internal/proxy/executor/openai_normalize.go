@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"bytes"
 	"strings"
 
 	"9router/proxy/internal/providers"
@@ -164,6 +165,9 @@ func SanitizeGeminiOpenAICompatBody(body []byte) []byte {
 	if mergeGeminiOpenAICompatSystemMessages(m) {
 		changed = true
 	}
+	if fillGeminiThoughtSignatures(m) {
+		changed = true
+	}
 	if !changed {
 		return body
 	}
@@ -172,6 +176,48 @@ func SanitizeGeminiOpenAICompatBody(body []byte) []byte {
 		return body
 	}
 	return out
+}
+
+// fillGeminiThoughtSignatures gives the first tool call of an assistant message
+// the placeholder signature Google accepts when the client did not keep the
+// real one. Gemini 3 answers 400 to a replayed call without any signature. Only
+// the first call of a parallel batch carries one, so a signed batch is left as is.
+func fillGeminiThoughtSignatures(m map[string]jsontext.Value) bool {
+	raw, ok := m["messages"]
+	if !ok || !bytes.Contains(raw, []byte(`"tool_calls"`)) {
+		return false
+	}
+	var msgs []map[string]jsontext.Value
+	if err := json.Unmarshal(raw, &msgs); err != nil {
+		return false
+	}
+	changed := false
+	for _, msg := range msgs {
+		rawCalls, ok := msg["tool_calls"]
+		if !ok || bytes.Contains(rawCalls, []byte(`"thought_signature"`)) {
+			continue
+		}
+		var calls []map[string]jsontext.Value
+		if err := json.Unmarshal(rawCalls, &calls); err != nil || len(calls) == 0 || calls[0] == nil {
+			continue
+		}
+		calls[0]["extra_content"] = jsontext.Value(`{"google":{"thought_signature":"` + googleAiPlanSkipSignature + `"}}`)
+		out, err := marshalStable(calls)
+		if err != nil {
+			continue
+		}
+		msg["tool_calls"] = out
+		changed = true
+	}
+	if !changed {
+		return false
+	}
+	out, err := marshalStable(msgs)
+	if err != nil {
+		return false
+	}
+	m["messages"] = out
+	return true
 }
 
 // geminiSystemMessageText extracts plain text from a system/developer message

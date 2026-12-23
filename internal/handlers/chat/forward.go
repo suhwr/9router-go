@@ -28,6 +28,7 @@ import (
 // outage, so the provider circuit breaker does not block healthy sibling models.
 func isModelScopedBreakerExempt(status int, body []byte) bool {
 	if providers.IsModelUnavailableError(status, body) ||
+		providers.IsModelOverloadedError(status, body) ||
 		providers.IsTransientBusyError(status, body) ||
 		modelbreaker.CountsTowardBreaker(modelbreaker.Classify(status, body)) {
 		return true

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"9router/proxy/internal/constants"
+	"9router/proxy/internal/providers"
 	"9router/proxy/internal/translator"
 )
 
@@ -205,6 +206,13 @@ func writeSSEError(cw *committedResponseWriter, statusCode int, body []byte) {
 // reset instant would send clients into a retry loop against a quota with no
 // known end.
 func (p *passRetry) writeError(cw *committedResponseWriter, lastErr *upstreamError) {
+	// Some gateways answer "server busy" as a 400. A client reads that as its
+	// own malformed request and gives up on a turn it should send again.
+	if lastErr.StatusCode == http.StatusBadRequest && providers.IsTransientBusyError(lastErr.StatusCode, lastErr.Body) {
+		busy := *lastErr
+		busy.StatusCode = http.StatusServiceUnavailable
+		lastErr = &busy
+	}
 	if cw.stream {
 		writeSSEError(cw, lastErr.StatusCode, lastErr.Body)
 		return

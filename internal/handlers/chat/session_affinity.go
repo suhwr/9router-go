@@ -100,7 +100,7 @@ func hashSessionID(sessionID string) string {
 
 func isAffinityEligibleStrategy(strategy string) bool {
 	switch strings.ToLower(strings.TrimSpace(strategy)) {
-	case "round-robin", "roundrobin", "sticky":
+	case "round-robin", "roundrobin", "sticky", "cache-warm", "cachewarm":
 		return true
 	default:
 		return false

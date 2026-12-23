@@ -120,6 +120,9 @@ func (h *ChatHandler) tryForwardWithConnection(f forwardRequestParams) error {
 	if err := h.admitPerModel(ctx, provider, model); err != nil {
 		return err
 	}
+	if !handlerutil.IsProbeContext(ctx) {
+		cacheWarm.note(connectionID, model, time.Now())
+	}
 	// Unified thinking normalisation, inbound half: capture the client's
 	// reasoning intent before any converter rewrites the body. model stays
 	// the requested id for logs/usage; wireModel is suffix-free.

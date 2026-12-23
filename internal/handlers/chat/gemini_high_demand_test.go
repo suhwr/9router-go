@@ -10,11 +10,10 @@ import (
 	"9router/proxy/internal/db"
 )
 
-// A Gemini model under load answers every API key with the same 503 "high
-// demand" body. Walking the whole account pool only burns the client's
-// deadline, so the single-provider fallback stops on the first refusal and
-// parks the model for the short pause window.
-func TestHandleAccountFallback_GeminiHighDemandStopsAfterFirstAccount(t *testing.T) {
+// A Gemini model that keeps shedding load must not cost one attempt per key:
+// the walk stops at the cap, and no key is parked because the next request
+// usually succeeds on the same keys.
+func TestHandleAccountFallback_GeminiHighDemandStopsAtCapWithoutLocking(t *testing.T) {
 	var mu sync.Mutex
 	hits := map[string]int{}
 	newServer := func(id string) *httptest.Server {
@@ -31,6 +30,10 @@ func TestHandleAccountFallback_GeminiHighDemandStopsAfterFirstAccount(t *testing
 	defer s1.Close()
 	s2 := newServer("gem-2")
 	defer s2.Close()
+	s3 := newServer("gem-3")
+	defer s3.Close()
+	s4 := newServer("gem-4")
+	defer s4.Close()
 
 	database, cleanup := setupChatTestDB(t)
 	defer cleanup()
@@ -40,6 +43,8 @@ func TestHandleAccountFallback_GeminiHighDemandStopsAfterFirstAccount(t *testing
 	repo := db.NewRepo(database)
 	seedConnDB(t, database, "gemini", "gem-1", "key-1", s1.URL)
 	seedConnDB(t, database, "gemini", "gem-2", "key-2", s2.URL)
+	seedConnDB(t, database, "gemini", "gem-3", "key-3", s3.URL)
+	seedConnDB(t, database, "gemini", "gem-4", "key-4", s4.URL)
 
 	h := NewChatHandler(repo)
 	body := []byte(`{"model":"gemini-3.8-flash","messages":[{"role":"user","content":"hi"}]}`)
@@ -49,18 +54,18 @@ func TestHandleAccountFallback_GeminiHighDemandStopsAfterFirstAccount(t *testing
 		t.Fatal("expected the high-demand 503 to be returned as an error")
 	}
 	mu.Lock()
-	total := hits["gem-1"] + hits["gem-2"]
+	total := hits["gem-1"] + hits["gem-2"] + hits["gem-3"] + hits["gem-4"]
 	mu.Unlock()
-	if total != 1 {
-		t.Fatalf("high-demand model was tried %d times, want 1 (single model-wide refusal)", total)
+	if total != overloadAttemptCap {
+		t.Fatalf("high-demand model was tried %d times, want %d", total, overloadAttemptCap)
 	}
-	for _, id := range []string{"gem-1", "gem-2"} {
+	for _, id := range []string{"gem-1", "gem-2", "gem-3", "gem-4"} {
 		locked, lerr := repo.IsConnectionModelLocked(context.Background(), id, "gemini-3.8-flash")
 		if lerr != nil {
 			t.Fatalf("check lock %s: %v", id, lerr)
 		}
-		if !locked {
-			t.Errorf("connection %s was not parked for the high-demand model", id)
+		if locked {
+			t.Errorf("connection %s was parked for a request the model shed", id)
 		}
 	}
 }

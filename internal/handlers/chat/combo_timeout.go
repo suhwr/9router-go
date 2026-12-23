@@ -107,16 +107,46 @@ func (t *comboResponseTimeout) timedOut() bool {
 	return t.expired
 }
 
+// comboFirstResponseWindow bounds a streaming member's wait for its first byte
+// while another member is still behind it.
 var comboFirstResponseWindow = 60 * time.Second
+
+// comboWholeAnswerWindow is the same bound for a non-streaming member, whose
+// answer arrives whole, so it covers the full generation. Under 0.1% of
+// successful answers took longer, while a hung model used up the client's own
+// deadline before the next member was ever tried.
+var comboWholeAnswerWindow = 60 * time.Second
+
+// comboMemberWindow is the wait one member gets: the operator's own timeout
+// for the combo, or the default for the response shape.
+func comboMemberWindow(configured time.Duration, isStream bool) time.Duration {
+	switch {
+	case configured > 0:
+		return configured
+	case isStream:
+		return comboFirstResponseWindow
+	default:
+		return comboWholeAnswerWindow
+	}
+}
+
+// comboDefaultTimeoutGrace benches a silent member when the operator set no
+// timeout for the combo, so one hung model costs one request and not every
+// request routed to it.
+const comboDefaultTimeoutGrace = 5 * time.Minute
+
+// comboHangupBenchAfter is how long a member must stay silent before the
+// client hanging up counts against it. A shorter wait is the user's own cancel.
+var comboHangupBenchAfter = 45 * time.Second
 
 func (h *ChatHandler) comboTimeoutPolicy(ctx context.Context, comboName string) (timeout, grace time.Duration) {
 	settings := h.settingsForRequest(ctx)
 	if settings == nil {
-		return 0, 0
+		return 0, comboDefaultTimeoutGrace
 	}
 	cfg := settings.ComboStrategies[comboName]
 	if cfg.FirstTokenTimeoutMs <= 0 {
-		return 0, 0
+		return 0, comboDefaultTimeoutGrace
 	}
 	return time.Duration(cfg.FirstTokenTimeoutMs) * time.Millisecond,
 		time.Duration(cfg.FirstTokenGrace()) * time.Millisecond

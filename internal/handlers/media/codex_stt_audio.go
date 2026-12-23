@@ -2,7 +2,6 @@ package media
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -37,21 +36,7 @@ func codexSTTFailure(status int, message string) *codexSTTError {
 }
 
 func buildWav(pcm []byte) []byte {
-	wav := make([]byte, 44+len(pcm))
-	copy(wav[0:], "RIFF")
-	binary.LittleEndian.PutUint32(wav[4:], uint32(len(wav)-8))
-	copy(wav[8:], "WAVEfmt ")
-	binary.LittleEndian.PutUint32(wav[16:], 16)
-	binary.LittleEndian.PutUint16(wav[20:], 1)
-	binary.LittleEndian.PutUint16(wav[22:], 1)
-	binary.LittleEndian.PutUint32(wav[24:], codexSampleRate)
-	binary.LittleEndian.PutUint32(wav[28:], codexSampleRate*2)
-	binary.LittleEndian.PutUint16(wav[32:], 2)
-	binary.LittleEndian.PutUint16(wav[34:], 16)
-	copy(wav[36:], "data")
-	binary.LittleEndian.PutUint32(wav[40:], uint32(len(pcm)))
-	copy(wav[44:], pcm)
-	return wav
+	return wavFromPCM16(pcm, codexSampleRate)
 }
 
 // decodePCMAudio decodes an uploaded container to mono PCM16 at sampleRate
