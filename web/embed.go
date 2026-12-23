@@ -635,22 +635,6 @@ func contentTypeFor(name string) string {
 	return "application/octet-stream"
 }
 
-// negotiateEncoding picks the compression variant to serve.
-//
-// It returns the Content-Encoding value and the file suffix of the variant
-// ("br" or "gz"), or empty strings when the client asked for nothing this
-// handler can provide.
-//
-// The `Accept-Encoding` header is a list with optional quality values
-// ("gzip;q=0.5", "*", "identity"). Only an explicit `br` or `gzip` counts:
-// a wildcard is not enough, because `br` and `gzip` are not always
-// interchangeable with whatever else the client accepts, and the entry
-// document has to be readable by the browser that asked for it.
-//
-// On equal quality the smaller encoding wins, so brotli is preferred over
-// gzip. Chrome sends "gzip, deflate, br" with no quality values at all, and
-// a handler that keeps the first match on a tie hands that browser the
-// larger of the two — the header order says nothing about preference.
 func negotiateEncoding(header string) (encoding string, suffix string) {
 	if header == "" {
 		return "", ""
@@ -703,8 +687,6 @@ func negotiateEncoding(header string) (encoding string, suffix string) {
 	return bestName, bestSuffix
 }
 
-// nameSuffix maps a Content-Encoding name to the suffix the pre-compressed
-// variant was written under.
 func nameSuffix(name string) string {
 	if name == "br" {
 		return ".br"

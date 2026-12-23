@@ -65,9 +65,6 @@ func NewStreamToolCallIDFill() *StreamToolCallIDFill {
 
 const streamToolCallNoIndex = -1
 
-// isNonEmptyToolCallDelta reports whether a tool-call delta carries client-meaningful
-// data (id, function name, arguments fragment), non-function tool types, or provider
-// extensions. Known empty function-call placeholders are dropped before allocating ids.
 func isNonEmptyToolCallDelta(tc map[string]any) bool {
 	if t, ok := tc["type"].(string); ok && t != "" && t != "function" {
 		return true

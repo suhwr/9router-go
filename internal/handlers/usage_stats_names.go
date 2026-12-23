@@ -6,9 +6,6 @@ import (
 	"strings"
 )
 
-// loadUsageStatsNames builds the three display-name maps the usage endpoint
-// needs: connection id to a friendly account name, provider node id to its
-// dashboard name, and every stored API-key form to the key's name.
 func loadUsageStatsNames(repo *db.Repo) (connMap, nodeNameMap, keyNames map[string]string) {
 	// Load connection mapping for friendly account names
 	connMap = make(map[string]string)

@@ -122,10 +122,6 @@ func (h *ChatHandler) resilienceReleaseNonFailure(provider string, cfg *provider
 	h.Resilience.ReleaseProbe(prov, account, proxy, nil)
 }
 
-// resilienceIsProviderFailure reports whether a status counts against the
-// breaker. 429 is deliberately excluded: it is per-account rate limiting, and
-// counting it would trip the breaker once a few accounts are individually
-// throttled, blocking every healthy account with them.
 func resilienceIsProviderFailure(status int) bool {
 	switch status {
 	case http.StatusRequestTimeout, http.StatusInternalServerError,
@@ -156,10 +152,6 @@ func (h *ChatHandler) apiKeyForResilience(cfg *providers.ProviderConfig, apiKey 
 	return ""
 }
 
-// resilienceAccountKey digests the credential so it can be logged and shown in
-// the dashboard without disclosing the key. Two connections to the same
-// provider with different credentials get different gates, which is what stops
-// one account's concurrency from throttling another's.
 func resilienceAccountKey(cfg *providers.ProviderConfig, apiKey string) string {
 	if apiKey == "" {
 		// No credential to distinguish accounts by: key on the endpoint so at
@@ -197,8 +189,6 @@ func resilienceProxyKey(cfg *providers.ProviderConfig) string {
 	return "direct"
 }
 
-// resilienceHost extracts the host from a provider's base URL, for the
-// no-credential keying case.
 func resilienceHost(cfg *providers.ProviderConfig) string {
 	if cfg == nil || cfg.BaseURL == "" {
 		return "unknown"

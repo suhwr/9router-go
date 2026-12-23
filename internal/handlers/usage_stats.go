@@ -13,7 +13,6 @@ import (
 	"time"
 )
 
-// usagePeriod is the window /api/usage/stats aggregates over.
 type usagePeriod struct {
 	// daily reports whether the window is aggregated from usageDaily rows. The
 	// sub-day windows instead scan raw usageHistory, because a daily rollup
@@ -36,17 +35,8 @@ type usagePeriod struct {
 	shape windowShape
 }
 
-// allUsageDays bounds an unbounded period. usageDaily holds one row per calendar
-// day, so this covers every window this build can have written while keeping a
-// query parameter from asking for an unbounded scan.
 const allUsageDays = 3650
 
-// resolveUsagePeriod maps the ?period parameter onto a window. The named
-// shortcuts cover the dashboard presets; the <n>d and <n>h forms let a client ask
-// for a window that is not one of them.
-//
-// A zero day count means "unbounded", which only the explicit `all` shortcut
-// produces: a user-supplied 0 would otherwise silently read as the floor.
 func resolveUsagePeriod(raw string, now time.Time) usagePeriod {
 	if raw == "" {
 		raw = "today"
@@ -88,8 +78,6 @@ func resolveUsagePeriod(raw string, now time.Time) usagePeriod {
 	return usagePeriod{daily: true, days: 7}
 }
 
-// usagePeriodCount parses the "<n><unit>" shorthand, accepting only a positive
-// count with no sign or decimal part.
 func usagePeriodCount(raw, unit string) (int, bool) {
 	digits, ok := strings.CutSuffix(raw, unit)
 	if !ok || digits == "" {
@@ -203,15 +191,6 @@ func maskAPIKeyForStats(key string) string {
 	return handlerutil.MaskAPIKey(trimmed)
 }
 
-// usageStatsViews names the breakdowns a caller wants built. The Overview's
-// breakdown table renders exactly one at a time (model, provider, account, API
-// key or endpoint), but the handler used to build all five on every read: on a
-// ledger with 411 models the payload measured 415 KB, and the dashboard polls
-// it every five seconds — 29 MB a minute of mostly-unrendered JSON.
-//
-// A caller that omits ?views= still gets every breakdown, so nothing that
-// exists today changes shape. The dashboard asks for the one it draws plus
-// byProvider, which the totals are summed from.
 type usageStatsViews struct {
 	provider bool
 	model    bool
@@ -220,7 +199,6 @@ type usageStatsViews struct {
 	endpoint bool
 }
 
-// allUsageStatsViews is the default: no ?views= parameter means "everything".
 var allUsageStatsViews = usageStatsViews{provider: true, model: true, account: true, apiKey: true, endpoint: true}
 
 // parseUsageStatsViews reads the comma-separated ?views= list. An empty value

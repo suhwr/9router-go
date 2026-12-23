@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-// ─── OpenAI → Gemini Native Format ───
-
 // GeminiStreamState holds translation state for Gemini stream chunks.
 type GeminiStreamState struct {
 	// RoleSent tracks whether the deferred `role: "assistant"` delta has been
@@ -56,7 +54,6 @@ type GeminiPart struct {
 	FileData         *GeminiFileData     `json:"fileData,omitempty"`
 }
 
-// UnmarshalJSON handles both thoughtSignature (camelCase) and thought_signature (snake_case).
 func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	type Alias GeminiPart
 	aux := &struct {
@@ -113,8 +110,6 @@ type GeminiFuncResp struct {
 	resultRaw jsontext.Value
 }
 
-// UnmarshalJSON decodes the known result field and keeps the verbatim object
-// for the whole-response fallback.
 func (r *GeminiFuncResp) UnmarshalJSON(data []byte) error {
 	type alias GeminiFuncResp
 	var a alias

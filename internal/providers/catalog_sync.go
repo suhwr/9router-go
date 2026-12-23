@@ -401,9 +401,6 @@ func syncedPricingToModel(sp SyncedModelPricing) pricing.ModelPricing {
 	return out
 }
 
-// derefFloat64 returns the pointed-to value, or 0 when the rate is absent. A
-// synced tier omits a rate it has no entry for, which is the same "not set"
-// signal the base rates use.
 func derefFloat64(p *float64) float64 {
 	if p == nil {
 		return 0
@@ -436,8 +433,6 @@ func LoadCatalogFromFile(filePath string) error {
 	return nil
 }
 
-// syncedTierRate is one entry of a model's cost.tiers array: a rate table plus
-// the slice it applies to ({"type":"context","size":272000}).
 type syncedTierRate struct {
 	Input      *float64 `json:"input"`
 	Output     *float64 `json:"output"`
@@ -450,9 +445,6 @@ type syncedTierRate struct {
 	} `json:"tier"`
 }
 
-// syncedModelCostRaw is the cost object of a models.dev model. tiers is only
-// present for models that ship a long-context rate; the raw shape is kept
-// separate from SyncedModelPricing so the two never drift.
 type syncedModelCostRaw struct {
 	Input      *float64         `json:"input"`
 	Output     *float64         `json:"output"`
@@ -462,10 +454,6 @@ type syncedModelCostRaw struct {
 	Tiers      []syncedTierRate `json:"tiers"`
 }
 
-// syncedLongContextPricing returns the first context-tier rate above its
-// threshold from a model's cost.tiers, or nil when the model has none. A tier
-// needs a positive size and both input and output rates, matching the rule that
-// a cost without both rates cannot be priced.
 func syncedLongContextPricing(cost *syncedModelCostRaw) *SyncedLongContextPricing {
 	if cost == nil {
 		return nil

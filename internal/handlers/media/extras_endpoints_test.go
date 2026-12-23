@@ -215,8 +215,6 @@ func TestHandleSearch_UpstreamError(t *testing.T) {
 	}
 }
 
-// ---- New endpoint tests ----
-
 func TestEstimateAnthropicTokens(t *testing.T) {
 	tests := []struct {
 		name string
