@@ -3,11 +3,13 @@ package media
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	json "encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"9router/proxy/internal/handlers/chat"
@@ -97,10 +99,49 @@ func geminiAudioFromGenerateContent(body []byte) ([]byte, string, error) {
 			if err != nil {
 				return nil, "", fmt.Errorf("decode gemini audio: %w", err)
 			}
+			if rate, ok := rawPCMRate(p.InlineData.MimeType); ok {
+				return wavFromPCM16(audio, rate), "audio/wav", nil
+			}
 			return audio, p.InlineData.MimeType, nil
 		}
 	}
 	return nil, "", fmt.Errorf("gemini returned no audio")
+}
+
+// rawPCMRate reports the sample rate of a headerless 16-bit PCM MIME type
+// ("audio/L16;codec=pcm;rate=24000"), the form Gemini TTS answers with.
+func rawPCMRate(mimeType string) (int, bool) {
+	base, params, _ := strings.Cut(strings.ToLower(mimeType), ";")
+	if base = strings.TrimSpace(base); base != "audio/l16" && base != "audio/pcm" {
+		return 0, false
+	}
+	for p := range strings.SplitSeq(params, ";") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(p), "rate="); ok {
+			if rate, err := strconv.Atoi(v); err == nil && rate > 0 {
+				return rate, true
+			}
+		}
+	}
+	return 24000, true
+}
+
+// wavFromPCM16 puts a mono WAV header on raw 16-bit samples, which no player
+// can open without one.
+func wavFromPCM16(pcm []byte, rate int) []byte {
+	out := make([]byte, 0, 44+len(pcm))
+	out = append(out, "RIFF"...)
+	out = binary.LittleEndian.AppendUint32(out, uint32(36+len(pcm)))
+	out = append(out, "WAVEfmt "...)
+	out = binary.LittleEndian.AppendUint32(out, 16)
+	out = binary.LittleEndian.AppendUint16(out, 1)
+	out = binary.LittleEndian.AppendUint16(out, 1)
+	out = binary.LittleEndian.AppendUint32(out, uint32(rate))
+	out = binary.LittleEndian.AppendUint32(out, uint32(rate*2))
+	out = binary.LittleEndian.AppendUint16(out, 2)
+	out = binary.LittleEndian.AppendUint16(out, 16)
+	out = append(out, "data"...)
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(pcm)))
+	return append(out, pcm...)
 }
 
 // forwardGeminiTTS synthesizes speech through the native lane, rotating
