@@ -105,6 +105,7 @@ type ProviderUsageItem struct {
 
 type ModelUsageItem struct {
 	Requests         int      `json:"requests"`
+	Errors           int      `json:"errors,omitempty"`
 	PromptTokens     int64    `json:"promptTokens"`
 	CompletionTokens int64    `json:"completionTokens"`
 	CachedTokens     int64    `json:"cachedTokens"`
@@ -118,6 +119,7 @@ type ModelUsageItem struct {
 
 type AccountUsageItem struct {
 	Requests         int     `json:"requests"`
+	Errors           int     `json:"errors,omitempty"`
 	PromptTokens     int64   `json:"promptTokens"`
 	CompletionTokens int64   `json:"completionTokens"`
 	CachedTokens     int64   `json:"cachedTokens"`
@@ -131,6 +133,7 @@ type AccountUsageItem struct {
 
 type ApiKeyUsageItem struct {
 	Requests         int     `json:"requests"`
+	Errors           int     `json:"errors,omitempty"`
 	PromptTokens     int64   `json:"promptTokens"`
 	CompletionTokens int64   `json:"completionTokens"`
 	CachedTokens     int64   `json:"cachedTokens"`
@@ -145,6 +148,7 @@ type ApiKeyUsageItem struct {
 
 type EndpointUsageItem struct {
 	Requests         int     `json:"requests"`
+	Errors           int     `json:"errors,omitempty"`
 	PromptTokens     int64   `json:"promptTokens"`
 	CompletionTokens int64   `json:"completionTokens"`
 	CachedTokens     int64   `json:"cachedTokens"`
@@ -338,7 +342,7 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 		// every key an instance mints shares the same prefix, so a re-derived
 		// mask collapsed a whole team key set into a single row and attributed
 		// one key's usage to another (upstream v0.5.91, same class of fix).
-		addAPIKeyUsage := func(apiKey, rawModel, provider, providerDisplay, timestamp string, requests int, promptTok, complTok, cachedTok int64, cost float64) {
+		addAPIKeyUsage := func(apiKey, rawModel, provider, providerDisplay, timestamp string, requests, errorCount int, promptTok, complTok, cachedTok int64, cost float64) {
 			trimmed := strings.TrimSpace(apiKey)
 			if trimmed == "" || trimmed == "***" {
 				apiKey = "local-no-key"
@@ -369,6 +373,7 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 				}
 			}
 			cur.Requests += requests
+			cur.Errors += errorCount
 			cur.PromptTokens += promptTok
 			cur.CompletionTokens += complTok
 			cur.CachedTokens += cachedTok
@@ -379,7 +384,6 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 			resp.ByApiKey[bucketKey] = cur
 		}
 
-		usedDaily := false
 		if window.daily {
 			var (
 				dailyRows []string
@@ -397,18 +401,13 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 			if len(dailyRows) == 0 && !window.since.IsZero() {
 				// Fallback to raw usageHistory when usageDaily has not been populated
 				// yet for an anchored calendar window (e.g. fresh DB or raw-only seed).
-				agg, err := rawWindows.getRawWindow(repo, window)
+				agg, err := loadRawWindow(r.Context(), repo, window)
 				if err != nil {
 					handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 					return
 				}
 				applyRawAggregate(&resp, agg, nodeNameMap, connMap, keyNames, views)
-				cutoff := window.since.UTC().Format("2006-01-02T15:04:05.000Z")
-				if errCount, err := repo.GetRequestDetailsErrorCountSince(r.Context(), cutoff); err == nil {
-					resp.TotalErrors = errCount
-				}
 			} else {
-				usedDaily = true
 				for _, rowJSON := range dailyRows {
 					var dayData map[string]any
 					if err := json.Unmarshal([]byte(rowJSON), &dayData); err != nil {
@@ -457,6 +456,7 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 								cur.RawModel = rawModel
 								cur.Provider = displayName
 								cur.Requests += getMapInt(mm, "requests")
+								cur.Errors += getMapInt(mm, "errors")
 								cur.PromptTokens += getMapInt64(mm, "promptTokens")
 								cur.CompletionTokens += getMapInt64(mm, "completionTokens")
 								cur.CachedTokens += getMapInt64(mm, "cachedTokens")
@@ -492,6 +492,7 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 								cur.ConnectionID = connID
 								cur.AccountName = accName
 								cur.Requests += getMapInt(am, "requests")
+								cur.Errors += getMapInt(am, "errors")
 								cur.PromptTokens += getMapInt64(am, "promptTokens")
 								cur.CompletionTokens += getMapInt64(am, "completionTokens")
 								cur.CachedTokens += getMapInt64(am, "cachedTokens")
@@ -520,6 +521,7 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 							addAPIKeyUsage(
 								apiKey, rawModel, prov, displayName, "",
 								getMapInt(km, "requests"),
+								getMapInt(km, "errors"),
 								getMapInt64(km, "promptTokens"),
 								getMapInt64(km, "completionTokens"),
 								getMapInt64(km, "cachedTokens"),
@@ -555,6 +557,7 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 								cur.RawModel = rawModel
 								cur.Provider = displayName
 								cur.Requests += getMapInt(em, "requests")
+								cur.Errors += getMapInt(em, "errors")
 								cur.PromptTokens += getMapInt64(em, "promptTokens")
 								cur.CompletionTokens += getMapInt64(em, "completionTokens")
 								cur.CachedTokens += getMapInt64(em, "cachedTokens")
@@ -573,18 +576,12 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 			// aggregate once and then advances it from a delta. The first read
 			// costs what the handler always cost; every poll after it reads only
 			// the rows written since the previous poll.
-			agg, err := rawWindows.getRawWindow(repo, window)
+			agg, err := loadRawWindow(r.Context(), repo, window)
 			if err != nil {
 				handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
 			applyRawAggregate(&resp, agg, nodeNameMap, connMap, keyNames, views)
-			if !window.since.IsZero() {
-				cutoff := window.since.UTC().Format("2006-01-02T15:04:05.000Z")
-				if errCount, err := repo.GetRequestDetailsErrorCountSince(r.Context(), cutoff); err == nil {
-					resp.TotalErrors = errCount
-				}
-			}
 		}
 
 		if views.model && len(resp.ByModel) > 0 && repo != nil {
@@ -610,7 +607,7 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 		}
 
 		// Calculate total aggregates from byProvider
-		applyUsageStatsTotals(&resp, usedDaily)
+		applyUsageStatsTotals(&resp)
 
 		// Build recent requests list (20 deduped from usageHistory)
 		recentHistory, err := repo.GetRecentUsageHistory(60)

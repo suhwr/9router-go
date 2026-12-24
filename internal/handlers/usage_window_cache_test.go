@@ -430,3 +430,44 @@ func TestUsageWindowCache_ConcurrentReadsDoNotDoubleCount(t *testing.T) {
 		t.Errorf("settled read: requests = %d, want %d", settled.TotalRequests, base+10)
 	}
 }
+
+// The ledger stores whole seconds, so rows keep landing on the timestamp a poll
+// just folded. They used to be skipped until the cache was dropped.
+func TestUsageWindowCache_RowsInTheSameSecondAreCounted(t *testing.T) {
+	database, cleanup := setupTestDB(t)
+	defer cleanup()
+	repo := db.NewRepo(database)
+	resetUsageWindowCache()
+	t.Cleanup(resetUsageWindowCache)
+
+	at := time.Now().UTC().Add(-time.Minute)
+	for want := 1; want <= 3; want++ {
+		seedHistoryAt(t, repo, at, "openai", "gpt-5.5", "conn-1", "sk-a", 100, 10, 0.01, 0)
+		if got := usageStatsBody(t, repo, "24h").TotalRequests; got != want {
+			t.Fatalf("requests = %d, want %d", got, want)
+		}
+	}
+}
+
+// A window wider than the retention keeps rows a prune deletes; they can no
+// longer be subtracted when they age out, so the prune must drop the entry.
+func TestUsageWindowCache_PrunedRowsLeaveTheTotals(t *testing.T) {
+	database, cleanup := setupTestDB(t)
+	defer cleanup()
+	repo := db.NewRepo(database)
+	resetUsageWindowCache()
+	t.Cleanup(resetUsageWindowCache)
+
+	now := time.Now().UTC()
+	seedHistoryAt(t, repo, now.Add(-20*time.Hour), "openai", "gpt-5.5", "conn-1", "sk-a", 100, 10, 0.01, 0)
+	seedHistoryAt(t, repo, now.Add(-time.Hour), "openai", "gpt-5.5", "conn-1", "sk-a", 100, 10, 0.01, 0)
+	if got := usageStatsBody(t, repo, "24h").TotalRequests; got != 2 {
+		t.Fatalf("before the prune: requests = %d, want 2", got)
+	}
+	if _, err := database.Exec(`DELETE FROM usageHistory WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if got := usageStatsBody(t, repo, "24h").TotalRequests; got != 1 {
+		t.Errorf("after the prune: requests = %d, want 1", got)
+	}
+}

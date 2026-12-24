@@ -92,6 +92,10 @@ func (r *Repo) PruneUsageHistory(ctx context.Context, retention time.Duration) (
 		result.CarriedTokens += int(carried.total())
 	}
 
+	if err := r.pruneUsageErrors(ctx, cutoff); err != nil {
+		return result, err
+	}
+
 	if result.Rows > 0 {
 		// The deleted rows left the planner's statistics describing a table that
 		// is no longer there, and the statements that read the ledger are the

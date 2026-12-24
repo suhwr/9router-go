@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"sync"
@@ -20,6 +21,8 @@ const (
 	// dropped wholesale at the cap rather than evicted one by one — the working
 	// set is tiny and a miss is merely the old cost.
 	usageCacheMaxEntries = 32
+	// endOfTime sorts after every ledger timestamp.
+	endOfTime = "9999"
 )
 
 type windowShape struct {
@@ -270,11 +273,13 @@ func subtractFrom(t *rawTotals, row db.UsageHistoryRow, promptTok, complTok, cac
 	t.cost -= row.Cost
 }
 
-func (a *rawAggregate) subtractOutOfWindow(repo *db.Repo, oldCutoff, newCutoff string) error {
+// subtractOutOfWindow removes the already-folded rows a sliding window left
+// behind. Rows past throughID were never folded, so they are not subtracted.
+func (a *rawAggregate) subtractOutOfWindow(repo *db.Repo, oldCutoff, newCutoff string, throughID int64) error {
 	if newCutoff <= oldCutoff {
 		return nil
 	}
-	rows, err := repo.GetUsageHistoryBetween(oldCutoff, newCutoff)
+	rows, err := repo.GetUsageHistoryBetween(oldCutoff, newCutoff, throughID)
 	if err != nil {
 		return err
 	}
@@ -286,12 +291,64 @@ func (a *rawAggregate) subtractOutOfWindow(repo *db.Repo, oldCutoff, newCutoff s
 	return nil
 }
 
+// addErrors folds failed requests in. They live in their own table because the
+// ledger records only what was billed.
+func (a *rawAggregate) addErrors(rows []db.UsageErrorRow) {
+	for _, row := range rows {
+		add := func(m map[string]*rawTotals, metas map[string]rawMeta, key string, meta rawMeta) {
+			t := bucket(m, key)
+			t.requests += row.Errors
+			t.errors += row.Errors
+			t.lastUsed = max(t.lastUsed, row.LastUsed)
+			metas[key] = meta
+		}
+		add(a.byProvider, a.providerMeta, row.Provider, rawMeta{provider: row.Provider})
+
+		meta := rawMeta{rawModel: row.Model, provider: row.Provider}
+		modelKey := row.Model
+		if row.Provider != "" {
+			modelKey = row.Model + " (" + row.Provider + ")"
+		}
+		add(a.byModel, a.modelMeta, modelKey, meta)
+
+		if row.ConnectionID != "" {
+			meta := meta
+			meta.connectionID = row.ConnectionID
+			add(a.byAccount, a.accountMeta, accountKey(row.Model, row.Provider, row.ConnectionID), meta)
+		}
+		if row.Attributed() {
+			keyMeta, endpointMeta := meta, meta
+			keyMeta.apiKey = apiKeyBucketKey(row.APIKey)
+			endpointMeta.endpoint = row.Endpoint
+			add(a.byAPIKey, a.apiKeyMeta, keyMeta.apiKey+"|"+row.Model+"|"+row.Provider, keyMeta)
+			add(a.byEndpoint, a.endpointMeta, row.Endpoint+"|"+row.Model+"|"+row.Provider, endpointMeta)
+		}
+	}
+}
+
+// loadRawWindow returns a raw-history window's billed and failed requests.
+func loadRawWindow(ctx context.Context, repo *db.Repo, window usagePeriod) (*rawAggregate, error) {
+	agg, err := rawWindows.getRawWindow(repo, window)
+	if err != nil {
+		return nil, err
+	}
+	failures, err := repo.GetUsageErrorsSince(ctx, window.since.UTC().Format(time.RFC3339))
+	if err != nil {
+		return nil, err
+	}
+	agg.addErrors(failures)
+	return agg, nil
+}
+
 type rawWindowEntry struct {
 	agg *rawAggregate
-	// watermark is the newest timestamp this aggregate has folded in. It is read
-	// before the fold, so a row written during the fold is newer than it and is
-	// re-read next time rather than skipped.
-	watermark string
+	// watermark is the highest ledger row id this aggregate has folded in. It is
+	// read before the fold and bounds it, so a row written meanwhile is left for
+	// the next poll instead of being skipped or counted twice.
+	watermark int64
+	// oldestID is the ledger's lowest row id at the last fold. Retention moves
+	// it, and the rows it deleted can no longer be subtracted.
+	oldestID int64
 	// cutoff is the window's lower bound at the time of the last fold. A sliding
 	// window's bound moves forward between polls, and the rows it left behind
 	// are subtracted from the aggregate rather than folded again.
@@ -321,88 +378,45 @@ func (c *rawWindowCache) getRawWindow(repo *db.Repo, window usagePeriod) (*rawAg
 		c.entries = make(map[string]*rawWindowEntry, usageCacheMaxEntries)
 	}
 
-	entry, ok := c.entries[key]
-	if !ok || now.Sub(entry.fetchedAt) > usageCacheTTL {
-		return c.rebuild(repo, key, cutoff, now)
-	}
-
-	watermark, err := repo.GetUsageHistoryWatermark()
+	oldestID, watermark, err := repo.GetUsageHistoryIDBounds()
 	if err != nil {
 		return nil, err
 	}
 
-	switch {
-	case watermark == entry.watermark && cutoff == entry.cutoff:
-		// Nothing was written and nothing aged out.
-		entry.fetchedAt = now
-		return snapshotOf(entry.agg), nil
-	case watermark < entry.watermark:
-		// The newest row moved backwards, which no append-only writer produces.
-		// The database was swapped, restored or truncated, so the cached totals
-		// may describe rows that no longer exist.
-		return c.rebuild(repo, key, cutoff, now)
-	case cutoff < entry.cutoff:
+	entry, ok := c.entries[key]
+	if !ok || now.Sub(entry.fetchedAt) > usageCacheTTL ||
+		// The ledger was pruned, swapped or truncated, so the cached totals may
+		// describe rows that no longer exist.
+		watermark < entry.watermark || oldestID != entry.oldestID ||
 		// The window widened, so the cached aggregate is too narrow to advance.
-		return c.rebuild(repo, key, cutoff, now)
-	}
-
-	if cutoff != entry.cutoff {
-		if err := entry.agg.subtractOutOfWindow(repo, entry.cutoff, cutoff); err != nil {
+		cutoff < entry.cutoff {
+		// Read by timestamp, not by id: a short window over a long ledger would
+		// otherwise walk every row ever written.
+		rows, err := repo.GetUsageHistoryBetween(cutoff, endOfTime, watermark)
+		if err != nil {
 			return nil, err
 		}
-		entry.cutoff = cutoff
+		entry = &rawWindowEntry{agg: newRawAggregate(), oldestID: oldestID}
+		for _, row := range rows {
+			entry.agg.foldRow(row)
+		}
+		c.entries[key] = entry
+	} else {
+		var rows []db.UsageHistoryRow
+		if watermark > entry.watermark {
+			if rows, err = repo.GetUsageHistoryAppended(entry.watermark, watermark, cutoff); err != nil {
+				return nil, err
+			}
+		}
+		if err := entry.agg.subtractOutOfWindow(repo, entry.cutoff, cutoff, entry.watermark); err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			entry.agg.foldRow(row)
+		}
 	}
-
-	from := entry.watermark
-	if from < cutoff {
-		from = cutoff
-	}
-	rows, err := repo.GetUsageHistoryBetween(from, watermark)
-	if err != nil {
-		return nil, err
-	}
-	// GetUsageHistoryBetween returns oldest-first, which is the fold order.
-	for _, row := range rows {
-		entry.agg.foldRow(row)
-	}
-	entry.watermark = watermark
-	entry.fetchedAt = now
+	entry.watermark, entry.cutoff, entry.fetchedAt = watermark, cutoff, now
 	return snapshotOf(entry.agg), nil
-}
-
-func (c *rawWindowCache) rebuild(repo *db.Repo, key, cutoff string, now time.Time) (*rawAggregate, error) {
-	agg, err := c.rebuildAgg(repo, key, cutoff, now)
-	if err != nil {
-		return nil, err
-	}
-	return snapshotOf(agg), nil
-}
-
-func (c *rawWindowCache) rebuildAgg(repo *db.Repo, key, cutoff string, now time.Time) (*rawAggregate, error) {
-	watermark, err := repo.GetUsageHistoryWatermark()
-	if err != nil {
-		return nil, err
-	}
-	rows, err := repo.GetUsageHistorySince(cutoff)
-	if err != nil {
-		return nil, err
-	}
-
-	agg := newRawAggregate()
-	// GetUsageHistorySince returns newest-first; the fold is defined oldest-first.
-	for i := len(rows) - 1; i >= 0; i-- {
-		agg.foldRow(rows[i])
-	}
-
-	entry := &rawWindowEntry{agg: agg, watermark: watermark, cutoff: cutoff, fetchedAt: now}
-	if watermark != "" && watermark <= cutoff {
-		// Nothing in this window has been written yet. An empty watermark would
-		// let the first delta re-read from the window start, which is correct but
-		// wasteful; the cutoff is the honest answer.
-		entry.watermark = cutoff
-	}
-	c.entries[key] = entry
-	return agg, nil
 }
 
 func snapshotOf(a *rawAggregate) *rawAggregate {

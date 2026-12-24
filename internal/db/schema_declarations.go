@@ -373,6 +373,21 @@ var keiRouterTables = []tableDef{
 
 var usageLedgerTables = []tableDef{
 	{
+		// Failed-request counts per minute; see usage_errors.go.
+		name: "usageErrors",
+		columns: [][2]string{
+			{"bucket", "TEXT NOT NULL"},
+			{"provider", "TEXT NOT NULL DEFAULT ''"},
+			{"model", "TEXT NOT NULL DEFAULT ''"},
+			{"connectionId", "TEXT NOT NULL DEFAULT ''"},
+			{"apiKey", "TEXT NOT NULL DEFAULT ''"},
+			{"clientKey", "TEXT NOT NULL DEFAULT ''"},
+			{"endpoint", "TEXT NOT NULL DEFAULT ''"},
+			{"errors", "INTEGER NOT NULL DEFAULT 0"},
+		},
+		primaryKey: "PRIMARY KEY (bucket, provider, model, connectionId, apiKey, clientKey, endpoint)",
+	},
+	{
 		name: "usageLedgerCarryover",
 		columns: [][2]string{
 			{"keyId", "TEXT PRIMARY KEY"},

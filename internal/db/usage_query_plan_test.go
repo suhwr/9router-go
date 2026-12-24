@@ -80,7 +80,7 @@ func TestUsageHistoryReadsUseTheTimestampIndex(t *testing.T) {
 		args  []any
 	}{
 		{name: "GetUsageHistorySince", query: usageHistorySinceQuery, args: []any{"2026-03-01T01:00:00Z"}},
-		{name: "GetUsageHistoryBetween", query: usageHistoryBetweenQuery, args: []any{"2026-03-01T01:00:00Z", "2026-03-01T02:00:00Z"}},
+		{name: "GetUsageHistoryBetween", query: usageHistoryBetweenQuery, args: []any{"2026-03-01T01:00:00Z", "2026-03-01T02:00:00Z", int64(5000)}},
 		{name: "GetRecentUsageHistory", query: usageHistoryRecentQuery, args: []any{60}},
 	}
 
@@ -154,11 +154,11 @@ func TestUsageHistoryReadersOrderByTimestampNotInsertion(t *testing.T) {
 		t.Errorf("GetRecentUsageHistory order = %v, want the two newest timestamps", got)
 	}
 
-	between, err := repo.GetUsageHistoryBetween("2026-03-01T00:00:00Z", "2026-03-03T00:00:00Z")
+	between, err := repo.GetUsageHistoryBetween("2026-03-01T00:00:00Z", "2026-03-03T00:00:00Z", 3)
 	if err != nil {
 		t.Fatalf("GetUsageHistoryBetween: %v", err)
 	}
-	if got := timestampsOf(between); !equalStrings(got, []string{"2026-03-02T00:00:00Z", "2026-03-03T00:00:00Z"}) {
+	if got := timestampsOf(between); !equalStrings(got, []string{"2026-03-01T00:00:00Z", "2026-03-02T00:00:00Z"}) {
 		t.Errorf("GetUsageHistoryBetween order = %v, want oldest-first by timestamp", got)
 	}
 }

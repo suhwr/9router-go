@@ -60,7 +60,11 @@ func (r *Repo) GetUsageGroupByProviderSince(since string) ([]UsageGroupRow, erro
 		return nil, fmt.Errorf("query usage group by provider: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	return scanUsageGroupRows(rows, "provider")
+	res, err := scanUsageGroupRows(rows, "provider")
+	if err != nil {
+		return nil, err
+	}
+	return r.addUsageErrors(since, res, false)
 }
 
 func (r *Repo) GetUsageGroupByModelSince(since string) ([]UsageGroupRow, error) {
@@ -71,7 +75,11 @@ func (r *Repo) GetUsageGroupByModelSince(since string) ([]UsageGroupRow, error) 
 		return nil, fmt.Errorf("query usage group by model: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	return scanUsageGroupRows(rows, "model")
+	res, err := scanUsageGroupRows(rows, "model")
+	if err != nil {
+		return nil, err
+	}
+	return r.addUsageErrors(since, res, true)
 }
 
 // UsageClientKeyRow is one client-API-key aggregate over a time window.
@@ -138,7 +146,7 @@ func (r *Repo) GetUsageGroupByClientKeySince(since string) ([]UsageClientKeyRow,
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate usage group by client key: %w", err)
 	}
-	return res, nil
+	return r.addClientKeyErrors(since, res)
 }
 
 // FoldUsageGroupByProvider collapses model-level group rows into the

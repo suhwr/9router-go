@@ -196,6 +196,7 @@ func schemaPostgresWithSeed(ctx context.Context, db *sql.DB, seed bool) error {
 		); err != nil {
 			return fmt.Errorf("postgres schema: seed settings: %w", err)
 		}
+		return BackfillUsageErrors(ctx, db, time.Now())
 	}
 	return nil
 }

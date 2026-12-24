@@ -172,15 +172,6 @@ func (r *Repo) GetRequestDetailByID(id string) (string, error) {
 	return data, nil
 }
 
-func (r *Repo) GetRequestDetailsErrorCountSince(ctx context.Context, since string) (int, error) {
-	var count int
-	err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM requestDetails WHERE status = 'error' AND timestamp >= ?`, since).Scan(&count)
-	if err != nil {
-		return 0, fmt.Errorf("count requestDetails errors since %s: %w", since, err)
-	}
-	return count, nil
-}
-
 func (r *Repo) RollupUsageHistoryBeforeDate(ctx context.Context, cutoff string) (int, error) {
 	if r == nil || r.db == nil {
 		return 0, fmt.Errorf("rollup usageHistory: nil repo")

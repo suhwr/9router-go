@@ -90,22 +90,22 @@ func TestDailyUsageRowKeepsTheStoredShape(t *testing.T) {
 		},
 		"byApiKey": map[string]any{
 			masked + "|gpt-probe|probe-provider": map[string]any{
-				"requests": 3.0, "promptTokens": 300.0, "completionTokens": 60.0,
-				"cachedTokens": 15.0, "cost": 0.03,
+				"requests": 4.0, "promptTokens": 300.0, "completionTokens": 60.0,
+				"cachedTokens": 15.0, "cost": 0.03, "errors": 1.0,
 				"rawModel": "gpt-probe", "provider": "probe-provider", "apiKey": masked,
 			},
 		},
 		"byEndpoint": map[string]any{
 			"/v1/chat/completions|gpt-probe|probe-provider": map[string]any{
-				"requests": 3.0, "promptTokens": 300.0, "completionTokens": 60.0,
-				"cachedTokens": 15.0, "cost": 0.03,
+				"requests": 4.0, "promptTokens": 300.0, "completionTokens": 60.0,
+				"cachedTokens": 15.0, "cost": 0.03, "errors": 1.0,
 				"endpoint": "/v1/chat/completions", "rawModel": "gpt-probe", "provider": "probe-provider",
 			},
 		},
 		"byAccount": map[string]any{
 			"conn-1": map[string]any{
-				"requests": 3.0, "promptTokens": 300.0, "completionTokens": 60.0,
-				"cachedTokens": 15.0, "cost": 0.03,
+				"requests": 4.0, "promptTokens": 300.0, "completionTokens": 60.0,
+				"cachedTokens": 15.0, "cost": 0.03, "errors": 1.0,
 				"rawModel": "gpt-probe", "provider": "probe-provider",
 			},
 		},

@@ -18,7 +18,11 @@ const (
 		ORDER BY timestamp DESC
 	`
 	usageHistoryBetweenQuery = usageHistoryColumns + `
-		WHERE timestamp > ? AND timestamp <= ?
+		WHERE timestamp >= ? AND timestamp < ? AND id <= ?
+		ORDER BY timestamp ASC
+	`
+	usageHistoryAppendedQuery = usageHistoryColumns + `
+		WHERE id > ? AND id <= ? AND timestamp >= ?
 		ORDER BY timestamp ASC
 	`
 	usageHistoryRecentQuery = usageHistoryColumns + `
@@ -178,18 +182,37 @@ func (r *Repo) GetUsageHistorySince(cutoff string) ([]UsageHistoryRow, error) {
 	return res, nil
 }
 
-func (r *Repo) GetUsageHistoryWatermark() (string, error) {
-	var ts string
-	if err := r.db.QueryRowContext(context.Background(), `SELECT COALESCE(MAX(timestamp), '') FROM usageHistory`).Scan(&ts); err != nil {
-		return "", fmt.Errorf("read usageHistory watermark: %w", err)
+// GetUsageHistoryIDBounds returns the lowest and highest ledger row id, both 0
+// when the ledger is empty.
+func (r *Repo) GetUsageHistoryIDBounds() (lowest, highest int64, err error) {
+	if err := r.db.QueryRowContext(context.Background(),
+		`SELECT COALESCE((SELECT MIN(id) FROM usageHistory), 0), COALESCE((SELECT MAX(id) FROM usageHistory), 0)`,
+	).Scan(&lowest, &highest); err != nil {
+		return 0, 0, fmt.Errorf("read usageHistory id bounds: %w", err)
 	}
-	return ts, nil
+	return lowest, highest, nil
 }
 
-func (r *Repo) GetUsageHistoryBetween(since, until string) ([]UsageHistoryRow, error) {
-	rows, err := r.db.QueryContext(context.Background(), usageHistoryBetweenQuery, since, until)
+// GetUsageHistoryBetween returns the rows timestamped in [from, until) whose id
+// is at most throughID, oldest first.
+func (r *Repo) GetUsageHistoryBetween(from, until string, throughID int64) ([]UsageHistoryRow, error) {
+	return r.queryUsageHistory(usageHistoryBetweenQuery, from, until, throughID)
+}
+
+// GetUsageHistoryAppended returns the rows written after afterID, up to and
+// including throughID, that are timestamped at or after cutoff, oldest first.
+//
+// It pages by id because a timestamp cannot: the ledger stores whole seconds, so
+// "newer than the last timestamp seen" skips every row that lands later in the
+// same second.
+func (r *Repo) GetUsageHistoryAppended(afterID, throughID int64, cutoff string) ([]UsageHistoryRow, error) {
+	return r.queryUsageHistory(usageHistoryAppendedQuery, afterID, throughID, cutoff)
+}
+
+func (r *Repo) queryUsageHistory(query string, args ...any) ([]UsageHistoryRow, error) {
+	rows, err := r.db.QueryContext(context.Background(), query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("query usageHistory between %s and %s: %w", since, until, err)
+		return nil, fmt.Errorf("query usageHistory: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -199,12 +222,12 @@ func (r *Repo) GetUsageHistoryBetween(since, until string) ([]UsageHistoryRow, e
 		if err := rows.Scan(&row.Timestamp, &row.Provider, &row.Model, &row.ConnectionID,
 			&row.APIKey, &row.Endpoint, &row.PromptTokens, &row.CompletionTokens,
 			&row.Cost, &row.Status, &row.Tokens); err != nil {
-			return nil, fmt.Errorf("scan usageHistory between %s and %s: %w", since, until, err)
+			return nil, fmt.Errorf("scan usageHistory: %w", err)
 		}
 		res = append(res, row)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate usageHistory between %s and %s: %w", since, until, err)
+		return nil, fmt.Errorf("iterate usageHistory: %w", err)
 	}
 	return res, nil
 }

@@ -73,6 +73,7 @@ func applyRawAggregate(resp *UsageStatsResponse, agg *rawAggregate, nodeNameMap,
 			m.RawModel = meta.rawModel
 			m.Provider = displayProviderName(meta.provider, nodeNameMap)
 			m.Requests = t.requests
+			m.Errors = t.errors
 			m.PromptTokens = t.promptTokens
 			m.CompletionTokens = t.completionTokens
 			m.CachedTokens = t.cachedTokens
@@ -94,6 +95,7 @@ func applyRawAggregate(resp *UsageStatsResponse, agg *rawAggregate, nodeNameMap,
 			a.ConnectionID = meta.connectionID
 			a.AccountName = accName
 			a.Requests = t.requests
+			a.Errors = t.errors
 			a.PromptTokens = t.promptTokens
 			a.CompletionTokens = t.completionTokens
 			a.CachedTokens = t.cachedTokens
@@ -118,6 +120,7 @@ func applyRawAggregate(resp *UsageStatsResponse, agg *rawAggregate, nodeNameMap,
 			k.ApiKeyKey = masked
 			k.KeyName = apiKeyDisplayName(meta.apiKey, keyNames)
 			k.Requests = t.requests
+			k.Errors = t.errors
 			k.PromptTokens = t.promptTokens
 			k.CompletionTokens = t.completionTokens
 			k.CachedTokens = t.cachedTokens
@@ -136,6 +139,7 @@ func applyRawAggregate(resp *UsageStatsResponse, agg *rawAggregate, nodeNameMap,
 			e.RawModel = meta.rawModel
 			e.Provider = displayProviderName(meta.provider, nodeNameMap)
 			e.Requests = t.requests
+			e.Errors = t.errors
 			e.PromptTokens = t.promptTokens
 			e.CompletionTokens = t.completionTokens
 			e.CachedTokens = t.cachedTokens

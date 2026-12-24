@@ -333,6 +333,9 @@
               {/if}
               <td class="py-2 px-3 text-right font-mono font-semibold text-text-main whitespace-nowrap">
                 {fmt(row.requests)}
+                {#if row.errors}
+                  <span class="block text-[10px] font-normal text-red-500">{fmt(row.errors)} err</span>
+                {/if}
               </td>
               {#if viewMode === 'costs'}
                 <td class="py-2 px-3 text-right font-mono font-bold text-warning whitespace-nowrap">

@@ -29,6 +29,7 @@ export interface ViewOption {
 
 export interface UsageItem {
   requests?: number
+  errors?: number
   promptTokens?: number
   completionTokens?: number
   cachedTokens?: number

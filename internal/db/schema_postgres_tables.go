@@ -442,6 +442,21 @@ var postgresTables = []pgTableDef{
 		},
 	},
 	{
+		// Failed-request counts per minute; see usage_errors.go.
+		name: "usageErrors",
+		columns: []pgColumn{
+			{"bucket", "TEXT NOT NULL"},
+			{"provider", "TEXT NOT NULL DEFAULT ''"},
+			{"model", "TEXT NOT NULL DEFAULT ''"},
+			{"connectionId", "TEXT NOT NULL DEFAULT ''"},
+			{"apiKey", "TEXT NOT NULL DEFAULT ''"},
+			{"clientKey", "TEXT NOT NULL DEFAULT ''"},
+			{"endpoint", "TEXT NOT NULL DEFAULT ''"},
+			{"errors", "INTEGER NOT NULL DEFAULT 0"},
+		},
+		primaryKey: "PRIMARY KEY (bucket, provider, model, connectionId, apiKey, clientKey, endpoint)",
+	},
+	{
 		name: "usageLedgerCarryover",
 		columns: []pgColumn{
 			{"keyId", "TEXT PRIMARY KEY"},

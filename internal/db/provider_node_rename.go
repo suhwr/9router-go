@@ -115,6 +115,12 @@ func (r *Repo) RenameProviderNode(oldID, newID string) (*models.ProviderNode, er
 		}
 	}
 
+	if r.tableExistsInTx(tx, "usageErrors") {
+		if err := renameUsageErrors(tx, oldID, newID); err != nil {
+			return nil, fmt.Errorf("rename provider node %s: move usageErrors: %w", oldID, err)
+		}
+	}
+
 	if err := renameSettingsProviderKeys(tx, oldID, newID); err != nil {
 		return nil, fmt.Errorf("rename provider node %s: move settings: %w", oldID, err)
 	}

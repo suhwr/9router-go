@@ -271,6 +271,33 @@ If this database is shared with the upstream Next.js dashboard, note that
 upstream has no such retention. Running a prune shortens the history it sees as
 well — that is inherent to sharing one ledger, not something this build can hide.
 
+### `usageErrors`
+
+```sql
+CREATE TABLE usageErrors (
+    bucket       TEXT NOT NULL,            -- UTC minute, 2026-12-24T09:41:00Z
+    provider     TEXT NOT NULL DEFAULT '',
+    model        TEXT NOT NULL DEFAULT '',
+    connectionId TEXT NOT NULL DEFAULT '',
+    apiKey       TEXT NOT NULL DEFAULT '', -- masked
+    clientKey    TEXT NOT NULL DEFAULT '', -- masked
+    endpoint     TEXT NOT NULL DEFAULT '',
+    errors       INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (bucket, provider, model, connectionId, apiKey, clientKey, endpoint)
+);
+```
+
+Go-only. `usageHistory` records only billed (successful) requests, so failures are
+counted here, one row per minute and attribution. Usage windows, node health and
+the per-key table add the two together: `requests` includes `errors`. Client
+cancellations and proxy-blocked requests are not counted. Rows are pruned on the
+same cutoff as `usageHistory`. Do not count errors from `requestDetails`: it is a
+diagnostic ring that retention trims every six hours.
+
+On the first start the table is seeded from `usageDaily` for the days
+`usageHistory` still covers (`_meta` key `migration_usage_errors_backfill_done`).
+Those rows have provider and model only, spread evenly over the day's hours.
+
 ### `usageDaily`
 
 ```sql

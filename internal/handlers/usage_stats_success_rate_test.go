@@ -18,13 +18,15 @@ func TestUsageStats_CalculatesSuccessRate(t *testing.T) {
 	defer cleanup()
 	repo := db.NewRepo(database)
 
-	// Seed 3 successful requests in usageHistory and 1 error request in requestDetails
+	// Seed 3 successful requests in usageHistory and 1 failure in usageErrors.
 	for i := 0; i < 3; i++ {
 		if err := repo.InsertUsageHistory("openai", "gpt-4o", "c1", "sk-1", "/v1/chat/completions", 10, 10, 0.01, "success", 20, "{}", "{}"); err != nil {
 			t.Fatalf("insert success: %v", err)
 		}
 	}
-	if err := repo.InsertRequestDetail("req-err-1", "openai", "gpt-4o", "c1", "error", "{}"); err != nil {
+	if err := repo.RecordUsageError(time.Now(), db.UsageErrorKey{
+		Provider: "openai", Model: "gpt-4o", ConnectionID: "c1", APIKey: "sk-1", Endpoint: "/v1/chat/completions",
+	}); err != nil {
 		t.Fatalf("insert error: %v", err)
 	}
 
@@ -50,6 +52,15 @@ func TestUsageStats_CalculatesSuccessRate(t *testing.T) {
 	}
 	if resp.SuccessRate == nil || *resp.SuccessRate != 75.0 {
 		t.Errorf("expected 75%% success rate, got %v", resp.SuccessRate)
+	}
+	// Every breakdown must add up to the total beside it.
+	for _, k := range resp.ByApiKey {
+		if k.Requests != 4 || k.Errors != 1 {
+			t.Errorf("byApiKey = %d requests, %d errors, want 4 and 1", k.Requests, k.Errors)
+		}
+	}
+	if len(resp.ByModel) != 1 || len(resp.ByAccount) != 1 || len(resp.ByApiKey) != 1 || len(resp.ByEndpoint) != 1 {
+		t.Errorf("a failure opened its own bucket: %+v", resp)
 	}
 }
 

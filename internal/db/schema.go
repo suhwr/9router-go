@@ -134,7 +134,7 @@ func ensureSchemaSQLite(db *sql.DB) error {
 	if err := BackfillCompressionAnalytics(context.Background(), db); err != nil {
 		return err
 	}
-	return nil
+	return BackfillUsageErrors(context.Background(), db, time.Now())
 }
 
 // EnsureAdditiveColumns adds the Go-only columns to a database whose tables

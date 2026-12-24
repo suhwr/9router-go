@@ -58,39 +58,20 @@ func loadUsageStatsNames(repo *db.Repo) (connMap, nodeNameMap, keyNames map[stri
 }
 
 // applyUsageStatsTotals rolls the per-provider buckets up into the response
-// totals. In usageDaily, upsertDailyUsageError increments both requests and
-// errors, so p.Requests already equals total attempts (successful + errors).
-// In raw usageHistory, only successful requests are stored while errors are
-// counted separately from requestDetails.
-func applyUsageStatsTotals(resp *UsageStatsResponse, usedDaily bool) {
-	successfulRequests := 0
-	if usedDaily {
-		totalAttempts := 0
-		for _, p := range resp.ByProvider {
-			totalAttempts += p.Requests
-			resp.TotalErrors += p.Errors
-			resp.TotalPromptTokens += p.PromptTokens
-			resp.TotalCompletionTokens += p.CompletionTokens
-			resp.TotalCachedTokens += p.CachedTokens
-			resp.TotalCost += p.Cost
-		}
-		successfulRequests = totalAttempts - resp.TotalErrors
-		if successfulRequests < 0 {
-			successfulRequests = 0
-		}
-		resp.TotalRequests = totalAttempts
-	} else {
-		for _, p := range resp.ByProvider {
-			successfulRequests += p.Requests
-			resp.TotalPromptTokens += p.PromptTokens
-			resp.TotalCompletionTokens += p.CompletionTokens
-			resp.TotalCachedTokens += p.CachedTokens
-			resp.TotalCost += p.Cost
-		}
-		resp.TotalRequests = successfulRequests + resp.TotalErrors
+// totals. A bucket's requests already include its failures, whichever store the
+// window was read from.
+func applyUsageStatsTotals(resp *UsageStatsResponse) {
+	for _, p := range resp.ByProvider {
+		resp.TotalRequests += p.Requests
+		resp.TotalErrors += p.Errors
+		resp.TotalPromptTokens += p.PromptTokens
+		resp.TotalCompletionTokens += p.CompletionTokens
+		resp.TotalCachedTokens += p.CachedTokens
+		resp.TotalCost += p.Cost
 	}
 	if resp.TotalRequests > 0 {
-		rate := math.Round(float64(successfulRequests)/float64(resp.TotalRequests)*1000) / 10
+		successful := max(resp.TotalRequests-resp.TotalErrors, 0)
+		rate := math.Round(float64(successful)/float64(resp.TotalRequests)*1000) / 10
 		resp.SuccessRate = &rate
 	}
 }

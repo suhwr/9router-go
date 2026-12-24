@@ -1,7 +1,9 @@
 package chat
 
 import (
+	"database/sql"
 	json "encoding/json/v2"
+	"errors"
 	"sync"
 	"time"
 
@@ -61,6 +63,7 @@ type dailyUsageApiKeyBucket struct {
 	CompletionTokens int     `json:"completionTokens"`
 	CachedTokens     int     `json:"cachedTokens"`
 	Cost             float64 `json:"cost"`
+	Errors           int     `json:"errors,omitzero"`
 	RawModel         string  `json:"rawModel"`
 	Provider         string  `json:"provider"`
 	APIKey           string  `json:"apiKey"`
@@ -101,11 +104,11 @@ func (h *ChatHandler) readDailyUsageForUpdate(dateKey string) *dailyUsageRow {
 		return dailyUsageMemoData
 	}
 	existing, err := h.Repo.GetUsageDaily(dateKey)
-	if err != nil {
-		// An unreadable row starts the merge empty, exactly as the uncached
-		// path did with the "" the error handed it, and it is not memoized: a
-		// transient read failure must not cache an empty day.
-		return &dailyUsageRow{}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// The merge writes the whole row back, so starting from an empty one
+		// here would replace the day's totals with this single request.
+		log.Error("usage", "read daily usage failed, request not counted", "error", err)
+		return nil
 	}
 	memo := parseDailyData(existing)
 	dailyUsageMemoRepo = h.Repo
@@ -145,6 +148,9 @@ func (h *ChatHandler) upsertDailyUsage(provider, model, endpoint, connectionID, 
 
 	dateKey := time.Now().UTC().Format("2006-01-02")
 	data := h.readDailyUsageForUpdate(dateKey)
+	if data == nil {
+		return
+	}
 
 	data.Requests++ // byApiKey
 	data.PromptTokens += promptTokens
@@ -372,6 +378,9 @@ func (h *ChatHandler) upsertDailyUsageError(provider, model, endpoint, connectio
 	defer dailyUsageMu.Unlock()
 	dateKey := time.Now().UTC().Format("2006-01-02")
 	data := h.readDailyUsageForUpdate(dateKey)
+	if data == nil {
+		return
+	}
 	data.Requests++
 	data.TotalRequests++
 	data.Errors++
@@ -399,5 +408,47 @@ func (h *ChatHandler) upsertDailyUsageError(provider, model, endpoint, connectio
 	}
 	data.ByModel[modelKey] = mm
 
+	apiKeyVal := maskAPIKey(apiKey)
+	if apiKeyVal == "" {
+		apiKeyVal = "local-no-key"
+	}
+	akKey := apiKeyVal + "|" + model + "|" + provider
+	if data.ByApiKey == nil {
+		data.ByApiKey = make(map[string]dailyUsageApiKeyBucket)
+	}
+	ak := data.ByApiKey[akKey]
+	ak.Requests++
+	ak.Errors++
+	ak.RawModel, ak.Provider, ak.APIKey = model, provider, apiKeyVal
+	data.ByApiKey[akKey] = ak
+
+	epKey := endpoint + "|" + model + "|" + provider
+	if data.ByEndpoint == nil {
+		data.ByEndpoint = make(map[string]dailyUsageBucket)
+	}
+	data.ByEndpoint[epKey] = countDailyError(data.ByEndpoint[epKey], endpoint, model, provider)
+
+	if connectionID != "" {
+		if data.ByAccount == nil {
+			data.ByAccount = make(map[string]dailyUsageBucket)
+		}
+		data.ByAccount[connectionID] = countDailyError(data.ByAccount[connectionID], "", model, provider)
+	}
+
 	h.writeDailyUsageForUpdate(dateKey, data)
+}
+
+func countDailyError(b dailyUsageBucket, endpoint, model, provider string) dailyUsageBucket {
+	b.Requests++
+	b.Errors++
+	if b.Endpoint == "" {
+		b.Endpoint = endpoint
+	}
+	if b.RawModel == "" {
+		b.RawModel = model
+	}
+	if b.Provider == "" {
+		b.Provider = provider
+	}
+	return b
 }

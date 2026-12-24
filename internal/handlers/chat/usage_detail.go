@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"9router/proxy/internal/constants"
+	"9router/proxy/internal/db"
 	"9router/proxy/internal/detection"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
@@ -41,7 +42,7 @@ func (h *ChatHandler) LogFailure(
 	}
 	omit := logOmissionFromContext(ctx)
 	now := time.Now().UTC()
-	reqID := fmt.Sprintf("%d-%s", now.UnixMilli(), info.Model)
+	reqID := fmt.Sprintf("%d-%s-%s", now.UnixMilli(), info.Model, reqIDNonce())
 	tokens := map[string]int{
 		"prompt_tokens":               usage.PromptTokens,
 		"completion_tokens":           usage.CompletionTokens,
@@ -201,6 +202,14 @@ func (h *ChatHandler) LogFailure(
 			}
 		}
 		if !isProxyBlocked {
+			if status != "canceled" {
+				if recordErr := failureRepo.RecordUsageError(now, db.UsageErrorKey{
+					Provider: failureProvider, Model: failureModel, ConnectionID: failureConn,
+					APIKey: maskAPIKey(failureAPIKey), ClientKey: clientKey, Endpoint: failureEndpoint,
+				}); recordErr != nil {
+					log.Error("usage", "record usage error failed", "error", recordErr)
+				}
+			}
 			h.upsertDailyUsageError(failureProvider, failureModel, failureEndpoint, failureConn, failureAPIKey, status)
 		}
 		if spamRow != nil {
