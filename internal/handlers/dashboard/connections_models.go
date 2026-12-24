@@ -496,6 +496,14 @@ func (h *DashboardHandler) writeConnectionModels(w http.ResponseWriter, r *http.
 			})
 			return
 		}
+		if conn.Provider == "kenari" {
+			handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
+				"provider":     conn.Provider,
+				"connectionId": conn.ID,
+				"models":       withModelCapabilities(conn.Provider, providers.NormalizeKenariModels(items)),
+			})
+			return
+		}
 		if conn.Provider == "requesty" && r.URL.Query().Get("raw") != "1" {
 			executor.SeedRequestyCatalog(providers.ParseRequestyCatalogItems(items))
 			handlerutil.WriteJSON(w, http.StatusOK, map[string]any{

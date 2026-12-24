@@ -476,11 +476,11 @@ func TestKnownProviders_Kenari(t *testing.T) {
 		t.Error("GetProviderModels(kenari) returned empty list")
 	}
 	for _, m := range models {
-		if m == "deepseek-v4" {
+		if m == "solar-mini-4-5:free" {
 			goto found
 		}
 	}
-	t.Error("GetProviderModels(kenari) missing deepseek-v4")
+	t.Error("GetProviderModels(kenari) missing solar-mini-4-5:free")
 found:
 }
 

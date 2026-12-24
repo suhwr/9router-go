@@ -92,6 +92,7 @@ var modelsListURL = map[string]string{
 	"ollama":     "https://ollama.com/api/tags",
 	"openrouter": "https://openrouter.ai/api/v1/models",
 	"hcnsec":     "https://api.hcnsec.cn/v1/models",
+	"kenari":     "https://kenari.id/v1/models",
 }
 
 // modelsListHeaders carries the extra headers one live-catalogue endpoint

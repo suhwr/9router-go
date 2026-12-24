@@ -971,9 +971,19 @@ func init() {
 	// kenari free ids: llama-3.3-70b carries the vendor 131072 window; the
 	// nemotron-3.5-super-vl free tier files 1M/131072 (models.dev openrouter).
 	providerCapabilities["kenari"] = map[string]Capabilities{
-		"llama-3-3-70b-instruct:free":       {Tools: true, ContextWindow: 131072},
-		"nemotron-3-5-super-vl:free":        {Vision: true, Reasoning: true, Tools: true, ContextWindow: 1000000, MaxOutput: 131072},
-		"nvidia/nemotron-3.5-super-vl:free": {Vision: true, Reasoning: true, Tools: true, ContextWindow: 1000000, MaxOutput: 131072},
+		// Windows and limits below are the ones kenari.id/v1/models states.
+		"glm-4-6v-flash:free":                         {Vision: true, Tools: true, ContextWindow: 128000},
+		"glm-5-3-flash":                               {Vision: true, Reasoning: true, Tools: true, ContextWindow: 1000000, MaxOutput: 128000},
+		"glm-4-7-flash:free":                          {Reasoning: true, Tools: true, ContextWindow: 200000, MaxOutput: 131072},
+		"laguna-xs-2-1:free":                          {Reasoning: true, Tools: true, ContextWindow: 262144, MaxOutput: 16384},
+		"lfm-3-1-7b:free":                             {Reasoning: true, Tools: true, ContextWindow: 262144, MaxOutput: 8192},
+		"nemotron-3-5-lightning:free":                 {Reasoning: true, Tools: true, ContextWindow: 1000000, MaxOutput: 262144},
+		"nemotron-3-nano-omni-30b-a3b-reasoning:free": {Vision: true, Reasoning: true, Tools: true, ContextWindow: 256000, MaxOutput: 65536},
+		"nemotron-3-ultra-550b-a55b:free":             {Reasoning: true, Tools: true, ContextWindow: 1000000, MaxOutput: 65536},
+		"solar-mini-4-5:free":                         {Reasoning: true, Tools: true, ContextWindow: 524288, MaxOutput: 131072},
+		"llama-3-3-70b-instruct:free":                 {Tools: true, ContextWindow: 131072},
+		"nemotron-3-5-super-vl:free":                  {Vision: true, Reasoning: true, Tools: true, ContextWindow: 1000000, MaxOutput: 131072},
+		"nvidia/nemotron-3.5-super-vl:free":           {Vision: true, Reasoning: true, Tools: true, ContextWindow: 1000000, MaxOutput: 131072},
 	}
 
 	// synthetic's NVFP4 quantization of nemotron-3-super-120b-a12b serves the
