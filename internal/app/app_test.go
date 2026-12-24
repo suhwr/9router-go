@@ -268,14 +268,11 @@ func TestHandlersModule(t *testing.T) {
 
 func TestNewApp_FullLifecycle(t *testing.T) {
 	resetProcessGlobals(t)
-	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "test.sqlite")
-
-	// Use an ephemeral port or test config
-	os.Setenv("DATABASE_PATH", dbPath)
-	os.Setenv("PORT", "20139")
-	defer os.Unsetenv("DATABASE_PATH")
-	defer os.Unsetenv("PORT")
+	// The data dir decides which database the app opens. Without it this test
+	// boots the whole gateway on the developer's own ~/.9router.
+	dataDir := t.TempDir()
+	t.Setenv("DATA_DIR", dataDir)
+	t.Setenv("PORT", "20139")
 
 	params := app.CLIParams{
 		RTK:        true,
@@ -293,6 +290,10 @@ func TestNewApp_FullLifecycle(t *testing.T) {
 	}
 	if server == nil {
 		t.Fatal("expected *http.Server to be provided")
+	}
+
+	if _, err := os.Stat(filepath.Join(dataDir, "db", "data.sqlite")); err != nil {
+		t.Errorf("the app did not open the test database: %v", err)
 	}
 
 	if err := fxApp.Stop(ctx); err != nil {
