@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"9router/proxy/internal/handlers/chat"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/providers"
 )
@@ -44,9 +45,26 @@ func (h *MediaHandler) HandleEmbeddings(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// A combo name resolves to its first seat plus the remaining entries; the
+	// lane below only ever dials one model, so walk the seats here or a
+	// rate-limited primary fails the request while a healthy seat is idle.
+	if len(modelInfo.ComboModels) > 0 {
+		h.forwardComboEmbeddings(w, r, body, modelInfo)
+		return
+	}
+
+	finalBody, buildURL := h.embeddingsSeatPlan(body, modelInfo)
+	h.forwardJSONMediaLane(w, r, body, finalBody, modelInfo, "/embeddings", true, buildURL)
+}
+
+// embeddingsSeatPlan returns the body a seat's provider needs and the URL
+// builder that matches its surface. Kept apart from HandleEmbeddings so a
+// combo seat is prepared exactly like a top-level request.
+func (h *MediaHandler) embeddingsSeatPlan(body []byte, modelInfo *chat.ModelInfo) ([]byte, func(string) string) {
 	finalBody := handlerutil.UpdateModelInBody(body, modelInfo.Model)
+	alias := providers.ResolveAlias(modelInfo.Provider)
 	// Google Gemini embeddings forward dimensions as outputDimensionality (upstream #1366).
-	if providers.ResolveAlias(modelInfo.Provider) == "gemini" {
+	if alias == "gemini" {
 		finalBody = forwardGeminiEmbeddingDimensions(finalBody)
 	}
 	if isGitHubCopilotProvider(modelInfo.Provider) {
@@ -55,7 +73,7 @@ func (h *MediaHandler) HandleEmbeddings(w http.ResponseWriter, r *http.Request) 
 	// NVIDIA asymmetric embedding models require an input_type hint; symmetric
 	// ones (nvclip) and non-embedding models (parakeet-ctc-1.1b-asr) must not
 	// receive it. Gate on the exact registry set, not a suffix.
-	if providers.ResolveAlias(modelInfo.Provider) == "nvidia" && nvidiaAsymmetricEmbeddingModels[modelInfo.Model] {
+	if alias == "nvidia" && nvidiaAsymmetricEmbeddingModels[modelInfo.Model] {
 		finalBody = forwardNvidiaEmbeddingInputType(finalBody)
 	}
 	// A local Ollama daemon serves /v1/embeddings under its own host spelling:
@@ -64,10 +82,8 @@ func (h *MediaHandler) HandleEmbeddings(w http.ResponseWriter, r *http.Request) 
 	// the /v1 on a bare host (upstream decolua/9router@10cd6c08 parity,
 	// ollamaLocal.js buildUrl). Its dimensions field is forwarded only when
 	// it is a positive number (ollamaLocal.js buildBody).
-	if providers.ResolveAlias(modelInfo.Provider) == "ollama-local" {
-		finalBody = forwardOllamaEmbeddingDimensions(finalBody)
-		h.forwardJSONMediaLane(w, r, body, finalBody, modelInfo, "/embeddings", true, buildOllamaEmbeddingsURL)
-		return
+	if alias == "ollama-local" {
+		return forwardOllamaEmbeddingDimensions(finalBody), buildOllamaEmbeddingsURL
 	}
 	// Gemini serves embeddings only on its OpenAI-compatible surface
 	// (…/v1beta/openai/embeddings). The generic builder appends "/embeddings"
@@ -75,12 +91,10 @@ func (h *MediaHandler) HandleEmbeddings(w http.ResponseWriter, r *http.Request) 
 	// already-suffixed /embeddings base dials a route Google answers 404 (the
 	// same invalid key on the correct spelling answers 400). Resolve from the
 	// normalised native root instead.
-	if providers.ResolveAlias(modelInfo.Provider) == "gemini" {
-		h.forwardJSONMediaLane(w, r, body, finalBody, modelInfo, "/embeddings", true, geminiOpenAIEmbeddingsURL)
-		return
+	if alias == "gemini" {
+		return finalBody, geminiOpenAIEmbeddingsURL
 	}
-
-	h.forwardJSONMediaLane(w, r, body, finalBody, modelInfo, "/embeddings", true, buildEmbeddingsURL)
+	return finalBody, buildEmbeddingsURL
 }
 
 // HandleRerank forwards /v1/rerank requests to upstream providers.
@@ -209,7 +223,15 @@ func buildEmbeddingsURL(baseURL string) string {
 			return strings.Replace(baseURL, lane, "/embeddings", 1)
 		}
 	}
-	return strings.TrimRight(baseURL, "/") + "/embeddings"
+	base := strings.TrimRight(baseURL, "/")
+	// Voyage and Jina connections store the full embeddings endpoint as their
+	// base URL (https://api.voyageai.com/v1/embeddings, …jina.ai/v1/embeddings).
+	// Appending another /embeddings dialled …/v1/embeddings/embeddings, which
+	// both providers answer with a 404.
+	if strings.HasSuffix(base, "/embeddings") {
+		return base
+	}
+	return base + "/embeddings"
 }
 
 // buildOllamaEmbeddingsURL resolves a local Ollama daemon's /v1/embeddings

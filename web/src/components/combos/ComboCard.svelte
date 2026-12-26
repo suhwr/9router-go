@@ -7,7 +7,8 @@
     Wand2,
     X
   } from 'lucide-svelte'
-  import type { Combo, ProviderNode } from '../../api/client'
+  import type { Combo, ProviderConnection, ProviderNode } from '../../api/client'
+  import { emailPrivacy, formatEmailLabel } from '../../lib/privacy'
   import Card from '../../lib/ui/Card.svelte'
   import ComboActionsMenu from './ComboActionsMenu.svelte'
   import {
@@ -86,6 +87,8 @@
     onToggleSelect?: (combo: Combo) => void
     /** Provider nodes used to resolve a custom node's display prefix on badges. */
     providerNodes?: ProviderNode[]
+    /** Connections used to show an account-pinned member by its account name. */
+    connections?: ProviderConnection[]
   }
 
   let {
@@ -113,7 +116,12 @@
     isSelected = false,
     onToggleSelect,
     providerNodes = [],
+    connections = [],
   }: Props = $props()
+
+  let connectionLabels = $derived(
+    connections.map((c) => ({ id: c.id, label: formatEmailLabel(c.name || c.email || c.id, $emailPrivacy) })),
+  )
 
   let expandedModels = $state(false)
   let modelsList = $derived(getComboModels(combo))
@@ -253,7 +261,7 @@
                     {res.ok ? 'check_circle' : 'cancel'}
                   </span>
                 {/if}
-                <span>{displayModelInCombo(model, providerNodes)}</span>
+                <span>{displayModelInCombo(model, providerNodes, connectionLabels)}</span>
                 {#if res?.ok}
                   <span class="text-[10px] opacity-75 font-sans font-normal">{res.latencyMs}ms</span>
                 {/if}

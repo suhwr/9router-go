@@ -57,6 +57,7 @@
     LIVE_CATALOG_PROVIDERS,
     fetchLiveProviderModels,
     liveCatalogConnectionsKey,
+    pinModelValueToConnection,
     resolveFilteredCombos,
     resolveFilteredGroups,
     sliceVisiblePickerGroups,
@@ -178,12 +179,14 @@
       cancelled = true
     }
   })
+  let pinnedConnectionByGroup = $state<Record<string, string>>({})
 
   $effect(() => {
     if (!isOpen) return
     searchInput = ''
     debouncedQuery = ''
     selectedProviderId = '__all__'
+    pinnedConnectionByGroup = {}
     totalBudget = INITIAL_TOTAL_BUDGET
     expandedGroupIds = new Set()
     combosExpanded = false
@@ -501,6 +504,7 @@
 
         <!-- Provider sections -->
         {#each visibleSlice.groups as item (item.group.id)}
+          {@const selectedConn = pinnedConnectionByGroup[item.group.id] ?? ''}
           <div class="cv-auto">
             <div class="flex items-center justify-between gap-2 mb-1.5">
               <div class="flex items-center gap-1.5 min-w-0">
@@ -516,22 +520,45 @@
                   ({item.totalCount})
                 </span>
               </div>
-              {#if item.hiddenCount > 0}
-                <button
-                  type="button"
-                  onclick={() => expandGroup(item.group.id, item.hiddenCount)}
-                  class="text-[11px] font-medium text-brand-500 hover:underline cursor-pointer shrink-0"
-                >
-                  +{item.hiddenCount} more
-                </button>
-              {/if}
+              <div class="flex items-center gap-2 shrink-0">
+                {#if target === 'combo' && item.group.connections && item.group.connections.length > 0}
+                  <select
+                    aria-label={`Pin account for ${item.group.name}`}
+                    value={selectedConn}
+                    onchange={(e) => {
+                      pinnedConnectionByGroup = {
+                        ...pinnedConnectionByGroup,
+                        [item.group.id]: e.currentTarget.value,
+                      }
+                    }}
+                    class="text-[11px] bg-surface-2 border border-border rounded px-1.5 py-0.5 text-text-main max-w-[150px] truncate focus:outline-none focus:ring-1 focus:ring-brand-500/50"
+                  >
+                    <option value="">Any account</option>
+                    {#each item.group.connections as conn (conn.id)}
+                      <option value={conn.id}>{formatEmailLabel(conn.label, $emailPrivacy)}</option>
+                    {/each}
+                  </select>
+                {/if}
+                {#if item.hiddenCount > 0}
+                  <button
+                    type="button"
+                    onclick={() => expandGroup(item.group.id, item.hiddenCount)}
+                    class="text-[11px] font-medium text-brand-500 hover:underline cursor-pointer shrink-0"
+                  >
+                    +{item.hiddenCount} more
+                  </button>
+                {/if}
+              </div>
             </div>
             <div class="flex flex-wrap gap-1.5">
               {#each item.models as model (model.value)}
+                {@const effectiveValue = selectedConn
+                  ? pinModelValueToConnection(model.value, selectedConn)
+                  : model.value}
                 <ModelPill
                   label={model.name}
-                  value={model.value}
-                  isAdded={addedSet.has(model.value)}
+                  value={effectiveValue}
+                  isAdded={addedSet.has(effectiveValue)}
                   vision={model.caps.vision}
                   reasoning={model.caps.reasoning}
                   audioInput={model.caps.audioInput}

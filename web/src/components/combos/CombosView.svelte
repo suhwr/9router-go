@@ -1185,6 +1185,7 @@ async function handleSetContextWindow(combo: Combo, contextWindow: number) {
             isSelected={selectedIds.has(combo.id)}
             onToggleSelect={toggleSelect}
             {providerNodes}
+            {connections}
           />
         {/each}
       </div>
