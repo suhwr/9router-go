@@ -69,6 +69,10 @@ Behind a proxy that is *not* in the trusted set, every request is bucketed by th
 proxy's own socket address, so all users of that proxy share one login bucket:
 five failed attempts lock them all out.
 
+With Cloudflare in front of a local proxy, also set `TRUST_CLOUDFLARE=true`. The
+client is then read from `CF-Connecting-IP`, but only when the hop reported by the
+trusted proxy really is a Cloudflare address.
+
 ## Gemini Web session renewal
 
 The `gemini-web` provider reaches `gemini.google.com` with a session cookie, and

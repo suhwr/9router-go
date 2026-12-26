@@ -2,10 +2,14 @@ package middleware
 
 import (
 	"net/http"
+	"sync"
 
 	"9router/proxy/internal/auth"
 	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/log"
 )
+
+var warnHiddenClient sync.Once
 
 // CaptureClientIP stamps the request's client attribution onto the context so
 // the usage recorders can write one per-request spam row without re-deriving
@@ -27,6 +31,11 @@ import (
 func CaptureClientIP(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		meta := handlerutil.ClientMeta{IP: auth.LoginClientIP(r), Country: auth.ClientCountry(r)}
+		if auth.HidesClientBehindProxy(r, meta.IP) {
+			warnHiddenClient.Do(func() {
+				log.Warn("client_ip", "requests arrive through a local proxy that is not trusted, so every client is recorded as "+meta.IP+"; set TRUSTED_PROXIES to the proxy address, and TRUST_CLOUDFLARE=true when Cloudflare is in front")
+			})
+		}
 		next.ServeHTTP(w, r.WithContext(handlerutil.WithClientMeta(r.Context(), meta)))
 	})
 }

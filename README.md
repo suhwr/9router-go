@@ -445,6 +445,11 @@ the proxy's own socket address, so all users of that proxy share one login
 bucket: five failed attempts lock them all out. `TRUSTED_PROXIES` is the knob
 that separates them again.
 
+With Cloudflare in front of a local proxy (client, Cloudflare, Caddy, router),
+also set `TRUST_CLOUDFLARE=true`. The proxy then reports a Cloudflare address,
+and the router reads the client from `CF-Connecting-IP`, but only when that hop
+really is a Cloudflare address.
+
 ### API surface
 
 ```text

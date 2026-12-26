@@ -128,26 +128,35 @@ func IsIPInPrefixes(ip netip.Addr, prefixes []netip.Prefix) bool {
 
 // ResolveClientIP resolves client IP from direct socket address and forwarded headers.
 func ResolveClientIP(r *http.Request, trustedCIDRs []netip.Prefix, trustCloudflare bool, cfCIDRs []netip.Prefix) string {
+	ip, _ := resolveClient(r, trustedCIDRs, trustCloudflare, cfCIDRs)
+	return ip
+}
+
+// resolveClient walks from the socket peer outward and stops at the first hop
+// that is not a trusted proxy. viaCloudflare reports that this hop is a trusted
+// Cloudflare edge, which is the only case where the CF-* headers were written
+// by Cloudflare and not by the caller. The edge may be the socket peer or a hop
+// recorded by a trusted local proxy (client -> Cloudflare -> Caddy -> router).
+func resolveClient(r *http.Request, trustedCIDRs []netip.Prefix, trustCloudflare bool, cfCIDRs []netip.Prefix) (ip string, viaCloudflare bool) {
 	remoteHost, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		remoteHost = r.RemoteAddr
 	}
 	remoteIP, err := netip.ParseAddr(strings.TrimSpace(remoteHost))
 	if err != nil {
-		return remoteHost
+		return remoteHost, false
 	}
 	remoteIP = remoteIP.Unmap()
 
 	if trustCloudflare && IsIPInPrefixes(remoteIP, cfCIDRs) {
-		if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
-			if addr, err := netip.ParseAddr(cf); err == nil {
-				return addr.Unmap().String()
-			}
+		if client, ok := cloudflareClient(r); ok {
+			return client, true
 		}
+		viaCloudflare = true
 	}
 
 	if !IsIPInPrefixes(remoteIP, trustedCIDRs) {
-		return remoteIP.String()
+		return remoteIP.String(), viaCloudflare
 	}
 
 	if xff := r.Header.Values("X-Forwarded-For"); len(xff) > 0 {
@@ -159,15 +168,54 @@ func ResolveClientIP(r *http.Request, trustedCIDRs []netip.Prefix, trustCloudfla
 			}
 			addr, err := netip.ParseAddr(raw)
 			if err != nil {
-				return remoteIP.String() // Fail closed on malformed hop
+				return remoteIP.String(), viaCloudflare // Fail closed on malformed hop
 			}
 			addr = addr.Unmap()
+			if trustCloudflare && IsIPInPrefixes(addr, cfCIDRs) {
+				if client, ok := cloudflareClient(r); ok {
+					return client, true
+				}
+				return addr.String(), true
+			}
 			if !IsIPInPrefixes(addr, trustedCIDRs) {
-				return addr.String()
+				return addr.String(), viaCloudflare
 			}
 		}
 	}
-	return remoteIP.String()
+	return remoteIP.String(), viaCloudflare
+}
+
+func cloudflareClient(r *http.Request) (string, bool) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("CF-Connecting-IP")))
+	if err != nil {
+		return "", false
+	}
+	return addr.Unmap().String(), true
+}
+
+// proxyTrustFromEnv reads which hops may name the client.
+func proxyTrustFromEnv() (trusted []netip.Prefix, trustCloudflare bool) {
+	trustProxy := strings.EqualFold(strings.TrimSpace(os.Getenv("TRUST_PROXY")), "true")
+	if raw := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES")); raw != "" {
+		trusted = trustedProxiesFor(raw)
+	} else if trustProxy {
+		trusted = DefaultTrustedProxies()
+	}
+	return trusted, trustProxy || strings.EqualFold(strings.TrimSpace(os.Getenv("TRUST_CLOUDFLARE")), "true")
+}
+
+// HidesClientBehindProxy reports that a local proxy forwarded the request but
+// no trusted proxy is configured, so every client is recorded as the proxy.
+func HidesClientBehindProxy(r *http.Request, resolvedIP string) bool {
+	if r.Header.Get("X-Forwarded-For") == "" {
+		return false
+	}
+	addr, err := netip.ParseAddr(resolvedIP)
+	if err != nil || !addr.Unmap().IsLoopback() {
+		return false
+	}
+	trusted, _ := proxyTrustFromEnv()
+	return len(trusted) == 0
 }
 
 // LoginClientIP buckets login attempts. The stamped x-9r-real-ip is trusted
@@ -185,18 +233,8 @@ func LoginClientIP(r *http.Request) string {
 		}
 	}
 
-	var trusted []netip.Prefix
-	if raw := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES")); raw != "" {
-		trusted = trustedProxiesFor(raw)
-	} else if strings.EqualFold(strings.TrimSpace(os.Getenv("TRUST_PROXY")), "true") {
-		trusted = DefaultTrustedProxies()
-	}
-
-	trustCF := strings.EqualFold(strings.TrimSpace(os.Getenv("TRUST_CLOUDFLARE")), "true") ||
-		strings.EqualFold(strings.TrimSpace(os.Getenv("TRUST_PROXY")), "true")
-	cfCIDRs := DefaultCloudflareCIDRs()
-
-	ip := ResolveClientIP(r, trusted, trustCF, cfCIDRs)
+	trusted, trustCF := proxyTrustFromEnv()
+	ip := ResolveClientIP(r, trusted, trustCF, DefaultCloudflareCIDRs())
 	if ip == "" {
 		return "unknown"
 	}
@@ -207,25 +245,19 @@ func LoginClientIP(r *http.Request) string {
 // the spam ranking's display-only flag (issue #2661, Pro's countryFromHeaders
 // behaviour). cf-ipcountry is just as forgeable as cf-connecting-ip, so it is
 // read only through the same trust gate that lets a cf-connecting-ip override
-// the socket address — TRUST_CLOUDFLARE/TRUST_PROXY plus a remote address
-// inside the Cloudflare ranges. Anything else returns "": the capture records
-// no country rather than a client-chosen one.
+// the socket address: a trusted Cloudflare edge, reached directly or through a
+// trusted proxy. Anything else returns "": the capture records no country
+// rather than a client-chosen one.
 func ClientCountry(r *http.Request) string {
-	trustCF := strings.EqualFold(strings.TrimSpace(os.Getenv("TRUST_CLOUDFLARE")), "true") ||
-		strings.EqualFold(strings.TrimSpace(os.Getenv("TRUST_PROXY")), "true")
+	raw := strings.TrimSpace(r.Header.Get("CF-IPCountry"))
+	if len(raw) != 2 {
+		return ""
+	}
+	trusted, trustCF := proxyTrustFromEnv()
 	if !trustCF {
 		return ""
 	}
-	remoteHost, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		remoteHost = r.RemoteAddr
-	}
-	remoteIP, err := netip.ParseAddr(strings.TrimSpace(remoteHost))
-	if err != nil || !IsIPInPrefixes(remoteIP.Unmap(), DefaultCloudflareCIDRs()) {
-		return ""
-	}
-	raw := strings.TrimSpace(r.Header.Get("CF-IPCountry"))
-	if len(raw) != 2 {
+	if _, viaCloudflare := resolveClient(r, trusted, trustCF, DefaultCloudflareCIDRs()); !viaCloudflare {
 		return ""
 	}
 	code := strings.ToUpper(raw)
