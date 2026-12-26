@@ -164,8 +164,10 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 			// Skip unavailable (model-locked) providers
 			if !h.Repo.ProviderAvailableForRequest(ctx, modelInfo.Provider, modelInfo.Model) {
 				log.Warn("combo", "skip unhealthy", "provider", modelInfo.Provider, "model", modelInfo.Model)
+				limited := cooldownUpstreamError(time.Time{})
+				retry.noteBusy(limited)
 				if lastErr == nil {
-					lastErr = &upstreamError{StatusCode: http.StatusTooManyRequests, Body: []byte(`{"error":{"message":"all connections for this provider are rate-limited","type":"rate_limit_error","code":429}}`)}
+					lastErr = limited
 				}
 				continue
 			}
@@ -487,6 +489,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 						// answers, so retry a few before the next member and
 						// lock nothing.
 						if providers.IsModelOverloadedError(ue.StatusCode, ue.Body) {
+							retry.noteBusy(ue)
 							lastErr = ue
 							overloads++
 							if overloads >= overloadAttemptCap || isKnownNoAuth || cw.IsCommitted() {
@@ -495,7 +498,18 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 							continue
 						}
 						if h.parkSpentDailyQuota(ctx, modelInfo.Provider, modelInfo.Model, connID, ue) {
+							retry.noteBusy(ue)
 							lastErr = ue
+							continue
+						}
+						// Another account may still have this model, so the
+						// walk goes on; `tried` keeps this one out of it.
+						if pause := h.parkModelAccountPause(ctx, modelInfo.Provider, modelInfo.Model, connID, ue); pause != nil {
+							retry.note(pause)
+							lastErr = pause
+							if isKnownNoAuth {
+								break
+							}
 							continue
 						}
 						// A model-level fault that is not a permanent
@@ -648,7 +662,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 		return
 	}
 
-	if lastErr != nil && isRetryableComboError(lastErr) {
+	if lastErr != nil && isRetryableComboError(comboTerminalError(nil, lastErr, retry.busy)) {
 		if fallbackCombos := h.comboFallbackCombos(ctx, comboName); len(fallbackCombos) > 0 {
 			if visited == nil {
 				visited = make(map[string]bool)
@@ -728,10 +742,7 @@ func (h *ChatHandler) handleMessagesComboFallbackWithVisited(ctx context.Context
 	// Same terminal rule as the chat loop: the first member that rejected the
 	// request itself outranks a later member's 5xx, which names nothing the
 	// client can fix (#5057).
-	terminal := firstRequestScoped
-	if terminal == nil {
-		terminal = lastErr
-	}
+	terminal := comboTerminalError(firstRequestScoped, lastErr, retry.busy)
 	if terminal != nil {
 		if cw.IsCommitted() {
 			log.Error("combo", "upstream error after headers committed", "error", terminal)

@@ -265,6 +265,7 @@ var ModelFitErrorPatterns = []string{
 	"not support image",
 	"image input not supported",
 	"images are not supported",
+	"does not accept images",
 }
 
 // ModelFitStatusCodes are the statuses an upstream uses to reject an oversized

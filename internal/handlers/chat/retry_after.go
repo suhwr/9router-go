@@ -140,10 +140,21 @@ func retryableCooldownSec(statusCode int, base time.Duration, ue *upstreamError,
 type passRetry struct {
 	earliest    time.Duration
 	rateLimited bool
+	// busy is the latest member that could have served the turn at another
+	// moment: rate-limited, overloaded, or unavailable.
+	busy *upstreamError
+}
+
+// noteBusy records ue as busy without counting it toward the pass-wide wait.
+func (p *passRetry) noteBusy(ue *upstreamError) {
+	if ue.StatusCode == http.StatusTooManyRequests || ue.StatusCode >= http.StatusInternalServerError {
+		p.busy = ue
+	}
 }
 
 // note folds an upstream failure into the pass-wide wait.
 func (p *passRetry) note(ue *upstreamError) {
+	p.noteBusy(ue)
 	if ue.StatusCode == http.StatusTooManyRequests {
 		p.rateLimited = true
 	}

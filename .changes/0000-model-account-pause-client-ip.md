@@ -1,0 +1,5 @@
+### Fixed
+
+- **A model the provider paused for one account is no longer retried on every turn.** Kenari answers such a pause with a 400 (`request_blocked`, "this model is paused for your account until ..."), which combos read as a fault in the request. The account's lock on that model now lasts until the announced end (15 minutes when none is given, 31 days at most). Its other models and other accounts stay in rotation.
+- **A combo no longer answers 400 or 413 when another member was only busy.** A refusal that describes one member's limits (no image input, body too large) gives way to a 429 or 5xx from another member, so the client knows to try again. A refusal of the request itself still comes first (upstream #5057).
+- **The client address is resolved behind Cloudflare plus a local reverse proxy.** With `TRUSTED_PROXIES` and `TRUST_CLOUDFLARE=true`, a Cloudflare hop reported by the trusted proxy resolves to `CF-Connecting-IP` and `CF-IPCountry`. Headers from a caller that did not come through Cloudflare are ignored as before. The router logs one warning when an untrusted local proxy hides every client.

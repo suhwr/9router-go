@@ -52,6 +52,27 @@ func noteRequestScoped(slot **upstreamError, ue *upstreamError, triggers map[int
 	}
 }
 
+// isMemberLimitError reports a refusal that describes one member's limits, such
+// as no image input or a smaller body size, rather than a fault in the request.
+func isMemberLimitError(ue *upstreamError) bool {
+	return ue != nil && (ue.StatusCode == http.StatusRequestEntityTooLarge || providers.IsModelFitError(ue.StatusCode, ue.Body))
+}
+
+// comboTerminalError picks what a fully failed combo answers with. The first
+// refusal of the request itself outranks the last failure, because it names
+// what to change (#5057). A member's own limit does not: while another member
+// was only busy, the same request can succeed later.
+func comboTerminalError(firstRequestScoped, lastErr, busy *upstreamError) *upstreamError {
+	terminal := firstRequestScoped
+	if terminal == nil {
+		terminal = lastErr
+	}
+	if busy != nil && isMemberLimitError(terminal) {
+		return busy
+	}
+	return terminal
+}
+
 func (h *ChatHandler) comboFallbackTriggerSet(ctx context.Context, comboName string) map[int]bool {
 	if h.Repo == nil || comboName == "" {
 		return providers.RetryableStatusCodes

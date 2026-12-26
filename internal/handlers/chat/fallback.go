@@ -454,6 +454,13 @@ func (h *ChatHandler) handleAccountFallback(
 			excludeIDs = append(excludeIDs, connObj.ID)
 			continue
 		}
+		if errors.As(lastErr, &ue) {
+			if pause := h.parkModelAccountPause(ctx, provider, model, connObj.ID, ue); pause != nil {
+				excludeIDs = append(excludeIDs, connObj.ID)
+				lastErr = pause
+				continue
+			}
+		}
 		// A model-level fault that is not a permanent deprecation (404,
 		// model-scoped 429, or gateway fault 500-504) earns a transient
 		// cooldown badge: the model is temporarily unavailable, not gone.
