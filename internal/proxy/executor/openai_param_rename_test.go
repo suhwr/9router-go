@@ -3,8 +3,10 @@ package executor
 import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The openai provider rule from upstream paramSupport (7c42d8f8): current
@@ -167,5 +169,94 @@ func TestSanitizeOpenAIReasoningBody(t *testing.T) {
 		if _, exists := m[key]; exists {
 			t.Errorf("expected %s stripped on repair", key)
 		}
+	}
+}
+
+func TestShouldProactivelyStripPenalties(t *testing.T) {
+	if !shouldProactivelyStripPenalties("nanogpt", "meta/muse-ember-1.1") {
+		t.Error("expected nanogpt meta/muse-ember-1.1 to proactively strip penalties")
+	}
+	if !shouldProactivelyStripPenalties("NanoGPT", "META/MUSE-EMBER") {
+		t.Error("expected case-insensitive match for nanogpt muse-ember")
+	}
+	if shouldProactivelyStripPenalties("nanogpt", "google/gemma-4-26b-a4b-it") {
+		t.Error("did not expect gemma-4-26b-a4b-it to proactively strip penalties")
+	}
+	if shouldProactivelyStripPenalties("openai", "meta/muse-ember-1.1") {
+		t.Error("did not expect non-nanogpt provider to match")
+	}
+}
+
+func TestStripPenaltyParams(t *testing.T) {
+	in := []byte(`{"model":"meta/muse-ember-1.1","messages":[{"role":"user","content":"hi"}],"temperature":0.85,"top_p":0.95,"frequency_penalty":0.08,"presence_penalty":0.03}`)
+	out, changed := stripPenaltyParams(in, "frequency_penalty", "presence_penalty")
+	if !changed {
+		t.Fatal("expected changed=true")
+	}
+	var m map[string]jsontext.Value
+	if err := json.Unmarshal(out, &m); err != nil {
+		t.Fatalf("parse out: %v", err)
+	}
+	for _, key := range []string{"frequency_penalty", "presence_penalty"} {
+		if _, exists := m[key]; exists {
+			t.Errorf("expected %s stripped", key)
+		}
+	}
+	for _, key := range []string{"model", "messages", "temperature", "top_p"} {
+		if _, exists := m[key]; !exists {
+			t.Errorf("expected %s preserved", key)
+		}
+	}
+}
+
+func TestRepairAggregatorUnsupportedPenalties(t *testing.T) {
+	in := []byte(`{"model":"meta/muse-ember-1.1","messages":[{"role":"user","content":"hi"}],"temperature":0.85,"top_p":0.95,"frequency_penalty":0.08,"presence_penalty":0.03}`)
+	detail := []byte(`{"error":{"message":"No provider that supports ` + "`frequency_penalty`, `presence_penalty`" + ` is available for this model right now. Retry, or remove or change ` + "`frequency_penalty`, `presence_penalty`" + `.","type":"service_unavailable","code":"all_fallbacks_failed"}}`)
+
+	out, stripped, ok := repairAggregatorUnsupportedPenalties(in, http.StatusServiceUnavailable, detail)
+	if !ok {
+		t.Fatal("expected repairAggregatorUnsupportedPenalties to match NanoGPT 503 payload")
+	}
+	if len(stripped) != 2 || stripped[0] != "frequency_penalty" || stripped[1] != "presence_penalty" {
+		t.Fatalf("unexpected stripped keys: %v", stripped)
+	}
+	var m map[string]jsontext.Value
+	if err := json.Unmarshal(out, &m); err != nil {
+		t.Fatalf("parse out: %v", err)
+	}
+	if _, exists := m["frequency_penalty"]; exists {
+		t.Error("expected frequency_penalty stripped")
+	}
+	if _, exists := m["presence_penalty"]; exists {
+		t.Error("expected presence_penalty stripped")
+	}
+	if _, exists := m["temperature"]; !exists {
+		t.Error("expected temperature preserved")
+	}
+	if _, exists := m["top_p"]; !exists {
+		t.Error("expected top_p preserved")
+	}
+
+	if _, _, ok := repairAggregatorUnsupportedPenalties(in, http.StatusServiceUnavailable, []byte(`{"error":{"message":"service unavailable"}}`)); ok {
+		t.Error("did not expect generic 503 to trigger penalty strip")
+	}
+}
+
+func TestPenaltyStripCache(t *testing.T) {
+	cache := &penaltyStripCache{entries: make(map[string]penaltyStripEntry)}
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+
+	if got := cache.keys("nanogpt", "meta/muse-ember-1.1", now); len(got) != 0 {
+		t.Fatalf("expected empty cache, got %v", got)
+	}
+	cache.mark("nanogpt", "meta/muse-ember-1.1", []string{"frequency_penalty"}, now)
+	cache.mark("NanoGPT", "META/MUSE-EMBER-1.1", []string{"presence_penalty", "frequency_penalty"}, now.Add(time.Minute))
+
+	got := cache.keys("nanogpt", "meta/muse-ember-1.1", now.Add(2*time.Minute))
+	if len(got) != 2 || got[0] != "frequency_penalty" || got[1] != "presence_penalty" {
+		t.Fatalf("expected merged keys, got %v", got)
+	}
+	if expired := cache.keys("nanogpt", "meta/muse-ember-1.1", now.Add(penaltyStripTTL+2*time.Minute)); len(expired) != 0 {
+		t.Fatalf("expected expired cache entry to return empty, got %v", expired)
 	}
 }

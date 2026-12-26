@@ -111,6 +111,15 @@ func ForwardOpenAI(w http.ResponseWriter, req *Request) error {
 		req.Body = clampVolcengineArkOutputTokens(req.Provider, req.Body)
 	}
 	body := req.Body
+	if shouldProactivelyStripPenalties(req.Provider, req.ModelName) {
+		if stripped, changed := stripPenaltyParams(body, "frequency_penalty", "presence_penalty"); changed {
+			body = stripped
+		}
+	} else if cached := defaultPenaltyStripCache.keys(req.Provider, req.ModelName, time.Now()); len(cached) > 0 {
+		if stripped, changed := stripPenaltyParams(body, cached...); changed {
+			body = stripped
+		}
+	}
 	// Capture declared tool names before any fallback strips `tools[]` so the
 	// response-side Universal Tool-Call Auto-Lifter knows the exact allowlist.
 	allowedTools := extractAllowedToolNames(body)
@@ -333,6 +342,10 @@ func repairOpenAIUpstreamError(req *Request, body []byte, err *proxy.UpstreamErr
 		return nil, false
 	}
 	if rewritten, ok := DowngradeRejectedToolChoice(body, err.StatusCode, err.Body); ok {
+		return rewritten, true
+	}
+	if rewritten, stripped, ok := repairAggregatorUnsupportedPenalties(body, err.StatusCode, err.Body); ok {
+		defaultPenaltyStripCache.mark(req.Provider, req.ModelName, stripped, time.Now())
 		return rewritten, true
 	}
 	if rewritten, ok := InjectPromptToolsOnUnsupportedError(body, err.StatusCode, err.Body); ok {

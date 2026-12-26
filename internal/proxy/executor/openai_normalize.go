@@ -2,7 +2,10 @@ package executor
 
 import (
 	"bytes"
+	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"9router/proxy/internal/providers"
 	"encoding/json/jsontext"
@@ -470,4 +473,138 @@ func clampGroqReasoningEffort(v any) (string, bool) {
 func isGroqGPTOSSModel(model string) bool {
 	lower := strings.ToLower(strings.TrimSpace(model))
 	return strings.Contains(lower, "gpt-oss")
+}
+
+type penaltyStripEntry struct {
+	keys    []string
+	expires time.Time
+}
+
+// penaltyStripCache remembers (provider|model) pairs whose upstream rejected
+// sampling penalties so subsequent requests omit them before hitting upstream.
+type penaltyStripCache struct {
+	mu      sync.RWMutex
+	entries map[string]penaltyStripEntry
+}
+
+const penaltyStripTTL = 30 * time.Minute
+
+var defaultPenaltyStripCache = &penaltyStripCache{
+	entries: make(map[string]penaltyStripEntry),
+}
+
+func (c *penaltyStripCache) cacheKey(provider, model string) string {
+	return strings.ToLower(strings.TrimSpace(provider)) + "|" + strings.ToLower(strings.TrimSpace(model))
+}
+
+func (c *penaltyStripCache) keys(provider, model string, now time.Time) []string {
+	if provider == "" || model == "" {
+		return nil
+	}
+	k := c.cacheKey(provider, model)
+	c.mu.RLock()
+	entry, ok := c.entries[k]
+	c.mu.RUnlock()
+	if !ok || !now.Before(entry.expires) || len(entry.keys) == 0 {
+		return nil
+	}
+	out := make([]string, len(entry.keys))
+	copy(out, entry.keys)
+	return out
+}
+
+func (c *penaltyStripCache) mark(provider, model string, keys []string, now time.Time) {
+	if provider == "" || model == "" || len(keys) == 0 {
+		return
+	}
+	k := c.cacheKey(provider, model)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.entries) >= 1024 {
+		for ek, entry := range c.entries {
+			if !now.Before(entry.expires) {
+				delete(c.entries, ek)
+			}
+		}
+	}
+	merged := make([]string, 0, len(keys))
+	seen := make(map[string]struct{}, len(keys))
+	if prev, ok := c.entries[k]; ok && now.Before(prev.expires) {
+		for _, pk := range prev.keys {
+			if _, dup := seen[pk]; !dup {
+				seen[pk] = struct{}{}
+				merged = append(merged, pk)
+			}
+		}
+	}
+	for _, nk := range keys {
+		if _, dup := seen[nk]; !dup {
+			seen[nk] = struct{}{}
+			merged = append(merged, nk)
+		}
+	}
+	c.entries[k] = penaltyStripEntry{
+		keys:    merged,
+		expires: now.Add(penaltyStripTTL),
+	}
+}
+
+// shouldProactivelyStripPenalties reports whether provider/model should omit
+// frequency_penalty and presence_penalty before forwarding. NanoGPT filters
+// backend providers when those penalties are set on meta/muse-ember* and can
+// hang ~40-45s before returning 503 all_fallbacks_failed.
+func shouldProactivelyStripPenalties(provider, model string) bool {
+	return strings.EqualFold(strings.TrimSpace(provider), "nanogpt") &&
+		strings.Contains(strings.ToLower(model), "muse-ember")
+}
+
+func stripPenaltyParams(body []byte, keys ...string) ([]byte, bool) {
+	if len(keys) == 0 {
+		return body, false
+	}
+	var m map[string]jsontext.Value
+	if err := json.Unmarshal(body, &m); err != nil || len(m) == 0 {
+		return body, false
+	}
+	changed := false
+	for _, key := range keys {
+		if _, ok := m[key]; ok {
+			delete(m, key)
+			changed = true
+		}
+	}
+	if !changed {
+		return body, false
+	}
+	out, err := marshalStable(m)
+	if err != nil {
+		return body, false
+	}
+	return out, true
+}
+
+func repairAggregatorUnsupportedPenalties(body []byte, status int, detail []byte) ([]byte, []string, bool) {
+	if status != http.StatusBadRequest && status != http.StatusUnprocessableEntity && status != http.StatusServiceUnavailable {
+		return nil, nil, false
+	}
+	lower := strings.ToLower(string(detail))
+	if !strings.Contains(lower, "no provider that supports") &&
+		!strings.Contains(lower, "unsupported parameter") &&
+		!strings.Contains(lower, "not supported") {
+		return nil, nil, false
+	}
+	var mentioned []string
+	for _, name := range []string{"frequency_penalty", "presence_penalty"} {
+		if strings.Contains(lower, name) {
+			mentioned = append(mentioned, name)
+		}
+	}
+	if len(mentioned) == 0 {
+		return nil, nil, false
+	}
+	out, changed := stripPenaltyParams(body, mentioned...)
+	if !changed {
+		return nil, nil, false
+	}
+	return out, mentioned, true
 }
