@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -155,19 +156,20 @@ func scanEvents(r io.Reader, w *idleWatch, onEvent func(SSEEvent) bool) error {
 		haveFirst = true
 	}
 
+	const (
+		maxSSEDataLines  = 1024
+		maxSSEEventBytes = 4 << 20
+	)
 	var dataLines [][]byte
+	var dataBytes int
 	var event, id string
 	emit := func() bool {
-		defer func() { event, id = "", "" }()
+		defer func() { event, id, dataBytes = "", "", 0 }()
 		if len(dataLines) == 0 {
 			return true
 		}
 		// The overwhelmingly common event carries one `data:` line, so hand
 		// its slice through instead of paying bytes.Join for a join of one.
-		// Callers must not retain the payload past the callback — they don't
-		// (writeFrame, patchers and the peek buffer all copy first) — and the
-		// multi-line join below was already a fresh allocation, so the shared
-		// buffer contract is unchanged for anything that spans reads.
 		payload := dataLines[0]
 		if len(dataLines) > 1 {
 			payload = bytes.Join(dataLines, []byte("\n"))
@@ -211,7 +213,14 @@ func scanEvents(r io.Reader, w *idleWatch, onEvent func(SSEEvent) bool) error {
 			if len(chunk) > 0 && chunk[0] == ' ' {
 				chunk = chunk[1:]
 			}
-			dataLines = append(dataLines, chunk)
+			if len(dataLines) >= maxSSEDataLines || dataBytes+len(chunk) > maxSSEEventBytes {
+				return fmt.Errorf("sse event exceeds maximum buffered size")
+			}
+			// Copy out of scanner's reused buffer so multi-line events do not alias.
+			cp := make([]byte, len(chunk))
+			copy(cp, chunk)
+			dataLines = append(dataLines, cp)
+			dataBytes += len(cp)
 		case bytes.HasPrefix(line, []byte("event:")):
 			event = sseFieldValue(line, "event:")
 		case bytes.HasPrefix(line, []byte("id:")):

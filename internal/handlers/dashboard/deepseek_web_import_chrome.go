@@ -32,8 +32,8 @@ func (h *DashboardHandler) HandleDeepSeekWebImportChrome(w http.ResponseWriter, 
 	defer cancel()
 
 	profileHint := strings.TrimSpace(request.Profile)
-	if strings.Contains(profileHint, "..") {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, "profile must not contain path traversal segments")
+	if isUnsafeChromeProfileHint(profileHint) {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "profile must be a browser or profile name, not a filesystem path")
 		return
 	}
 	dbPath, err := browserCookiesFindDB(profileHint)

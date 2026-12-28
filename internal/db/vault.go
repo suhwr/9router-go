@@ -227,17 +227,35 @@ func (r *Repo) RewrapConnectionDEKs(ctx context.Context, v *vault.Vault, newMast
 	}
 	rows.Close()
 
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, nil, fmt.Errorf("rewrap connection DEKs: begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	pending := make([]target, 0, len(targets))
 	for _, t := range targets {
 		wrapped, rewrapErr := v.Rewrap(t.wrapped, newMasterKey)
 		if rewrapErr != nil {
 			failures = append(failures, t.id+"/"+t.slot)
 			continue
 		}
-		if setErr := r.SetConnectionWrappedDEK(ctx, t.id, t.slot, wrapped); setErr != nil {
-			failures = append(failures, t.id+"/"+t.slot)
-			continue
+		pending = append(pending, target{id: t.id, slot: t.slot, wrapped: wrapped})
+	}
+	if len(failures) > 0 {
+		// Fail atomically rather than leaving half the rows under the new key
+		// and half under the old key.
+		return 0, failures, nil
+	}
+	for _, t := range pending {
+		col := t.slot + "WrappedDEK"
+		if _, execErr := tx.ExecContext(ctx, `UPDATE providerConnections SET `+col+` = ? WHERE id = ?`, t.wrapped, t.id); execErr != nil {
+			return 0, append(failures, t.id+"/"+t.slot), fmt.Errorf("rewrap connection DEKs: update %s/%s: %w", t.id, t.slot, execErr)
 		}
 		rewrapped++
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, nil, fmt.Errorf("rewrap connection DEKs: commit: %w", err)
 	}
 	return rewrapped, failures, nil
 }

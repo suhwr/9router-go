@@ -138,7 +138,7 @@ func (h *ChatHandler) expandChatTemplates(body []byte) ([]byte, bool, string) {
 		content, missing := expandTemplateSlots(template, params)
 		if len(missing) > 0 {
 			sort.Strings(missing)
-			return nil, false, "Missing template parameters: " + strings.Join(missing, ", ")
+			return nil, false, "Missing required template parameters"
 		}
 		encoded, err := json.Marshal(content)
 		if err != nil {

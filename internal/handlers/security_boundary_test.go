@@ -273,3 +273,110 @@ func TestBackupPasswordHeaderIsNotAnOracle(t *testing.T) {
 		}
 	}
 }
+
+// Permanent regression tests for security hardening: CSRF enforcement,
+// mutating OAuth GET->POST conversion, always-protected local credential
+// endpoints, and JWT revocation on logout.
+func TestMutatingOAuthRoutesRejectGET(t *testing.T) {
+	router, _, _ := boundaryRouter(t)
+	tok := auth.CLIToken()
+	for _, path := range []string{
+		"/api/oauth/cursor/auto-import",
+		"/api/oauth/kiro/auto-import",
+		"/api/oauth/commandcode/auto-import",
+		"/api/oauth/codex/start-proxy",
+		"/api/oauth/codex/stop-proxy",
+		"/api/oauth/chatgpt/start-proxy",
+		"/api/oauth/chatgpt/stop-proxy",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set(auth.CLITokenHeader, tok)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("GET %s = %d, want 405 Method Not Allowed", path, rec.Code)
+		}
+	}
+}
+
+func TestAlwaysProtectedLocalCredentialAndVaultRoutes(t *testing.T) {
+	router, repo, clientKey := boundaryRouter(t)
+	_ = repo.UpdateSettingsRaw(map[string]any{"requireLogin": false})
+	for _, path := range []string{
+		"/api/providers/gemini-web/import-chrome",
+		"/api/providers/deepseek-web/import-chrome",
+		"/api/providers/gemini-web/browser-login",
+		"/api/providers/deepseek-web/browser-login",
+		"/api/vault/rotate",
+	} {
+		for _, mode := range []string{"anon", "client-key"} {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+			req.RemoteAddr = "203.0.113.9:1234"
+			req.Header.Set("Content-Type", "application/json")
+			if mode == "client-key" {
+				req.Header.Set("Authorization", "Bearer "+clientKey)
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Errorf("POST %s (%s) = %d, want 401", path, mode, rec.Code)
+			}
+		}
+	}
+}
+
+func TestDashboardCSRFBlocksCrossSiteMutations(t *testing.T) {
+	router, _, _ := boundaryRouter(t)
+	tok, err := auth.Sign(auth.Secret(), time.Now(), auth.TokenTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name        string
+		secFetch    string
+		origin      string
+		contentType string
+	}{
+		{"cross-site sec-fetch-site", "cross-site", "", "application/json"},
+		{"foreign origin", "", "https://evil.example", "application/json"},
+		{"null origin", "", "null", "application/json"},
+		{"text/plain simple request", "", "", "text/plain"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"requireLogin":true}`))
+			req.Host = "dashboard.local"
+			req.Header.Set("Content-Type", tc.contentType)
+			if tc.secFetch != "" {
+				req.Header.Set("Sec-Fetch-Site", tc.secFetch)
+			}
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: tok})
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("status = %d, want 403 (%s)", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestLogoutRevokesJWTImmediately(t *testing.T) {
+	router, _, _ := boundaryRouter(t)
+	tok, err := auth.Sign(auth.Secret(), time.Now(), auth.TokenTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: tok})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("logout status = %d, want 200", rec.Code)
+	}
+	if auth.Verify(tok, auth.Secret()) {
+		t.Fatal("logged-out JWT must fail Verify immediately")
+	}
+}

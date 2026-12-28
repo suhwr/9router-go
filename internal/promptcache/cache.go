@@ -137,6 +137,12 @@ func (c *Cache) maxEntryBytesLocked() int64 {
 // different hashes — for the SAME input about 15% of the time. Raw bytes
 // preserve the client's key order, which is stable for a given client.
 func HashRequest(model string, body, steer []byte, namespace string) (string, bool) {
+	return HashRequestForTenant("", model, body, steer, namespace)
+}
+
+// HashRequestForTenant isolates exact-prompt cache entries by authenticated
+// tenantID (API key ID + optional guardrail policy fingerprint).
+func HashRequestForTenant(tenantID, model string, body, steer []byte, namespace string) (string, bool) {
 	st := hashStates.Get().(*hashState)
 	defer putHashState(st)
 	// Clear the reused capture buffer: a body without a messages field must not
@@ -172,6 +178,14 @@ func HashRequest(model string, body, steer []byte, namespace string) (string, bo
 		st.prefix = append(st.prefix, 0)
 		h.Write(st.prefix)
 	}
+	// The tenant/policy scope, always separated when present.
+	if tenantID != "" {
+		st.prefix = append(st.prefix[:0], tenantLabel...)
+		st.prefix = append(st.prefix, 0)
+		st.prefix = append(st.prefix, tenantID...)
+		st.prefix = append(st.prefix, 0)
+		h.Write(st.prefix)
+	}
 	// The X-9Router-Cache namespace, same rule: it segments entries per caller
 	// (#2825), and a namespace-less request adds no namespace segment.
 	if namespace != "" {
@@ -192,6 +206,7 @@ var (
 	zeroSep        = []byte{0}
 	steerLabel     = []byte("steer")
 	namespaceLabel = []byte("namespace")
+	tenantLabel    = []byte("tenant")
 )
 
 type hashState struct {

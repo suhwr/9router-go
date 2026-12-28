@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-type restoreKey struct{ session, placeholder string }
+type restoreKey struct{ apiKeyID, session, placeholder string }
 
 type restoreEntry struct {
 	value    string
@@ -55,11 +55,15 @@ func isPlaceholder(s string) bool {
 		strings.HasPrefix(s, PlaceholderPrefix) && strings.HasSuffix(s, PlaceholderSuffix)
 }
 
-// RecordMaskRestore stores the placeholder -> original pairs the inbound tap
-// just masked, scoped to the session. An empty session records nothing: with
-// no session identity there is no way to restore safely, and the placeholder
-// stays opaque.
+// RecordMaskRestore stores the placeholder -> original pairs scoped to the
+// authenticated tenant (apiKeyID) and session. Call RecordMaskRestoreForTenant.
 func RecordMaskRestore(sessionID string, pairs map[string]string) {
+	RecordMaskRestoreForTenant("", sessionID, pairs)
+}
+
+// RecordMaskRestoreForTenant stores placeholder -> original pairs isolated by
+// both authenticated API key ID and session ID.
+func RecordMaskRestoreForTenant(apiKeyID, sessionID string, pairs map[string]string) {
 	if sessionID == "" || len(pairs) == 0 {
 		return
 	}
@@ -79,7 +83,7 @@ func RecordMaskRestore(sessionID string, pairs map[string]string) {
 		if len(restoreTable) >= restoreMaxEntries && !evictOldestRestore() {
 			return
 		}
-		restoreTable[restoreKey{sessionID, placeholder}] = restoreEntry{value: value, seenUnix: now}
+		restoreTable[restoreKey{apiKeyID: apiKeyID, session: sessionID, placeholder: placeholder}] = restoreEntry{value: value, seenUnix: now}
 	}
 }
 
@@ -98,9 +102,14 @@ func evictOldestRestore() bool {
 }
 
 // MaskRestoreFor returns the pairs recorded for exactly this session, or nil.
-// An empty session never restores: there is nothing to match a record
-// against, and returning entries would leak them across sessions.
+// Call MaskRestoreForTenant when an authenticated API key ID is available.
 func MaskRestoreFor(sessionID string) map[string]string {
+	return MaskRestoreForTenant("", sessionID)
+}
+
+// MaskRestoreForTenant returns the pairs recorded for exactly this tenant and
+// session, preventing cross-key PII restoration when clients share a session ID.
+func MaskRestoreForTenant(apiKeyID, sessionID string) map[string]string {
 	if sessionID == "" {
 		return nil
 	}
@@ -109,7 +118,7 @@ func MaskRestoreFor(sessionID string) map[string]string {
 	defer restoreMu.Unlock()
 	var out map[string]string
 	for k, e := range restoreTable {
-		if k.session != sessionID {
+		if k.apiKeyID != apiKeyID || k.session != sessionID {
 			continue
 		}
 		if e.seenUnix < cutoff {

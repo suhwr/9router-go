@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"strings"
@@ -64,7 +65,7 @@ func oidcSigningKeys(ctx context.Context, jwksURI string) (map[string]*rsa.Publi
 	}
 
 	var set jwkSet
-	if err := json.NewDecoder(resp.Body).Decode(&set); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSSOBodyBytes)).Decode(&set); err != nil {
 		return nil, fmt.Errorf("oidc: parse jwks: %w", err)
 	}
 	keys := make(map[string]*rsa.PublicKey, len(set.Keys))
@@ -93,6 +94,16 @@ func oidcSigningKeys(ctx context.Context, jwksURI string) (map[string]*rsa.Publi
 	}
 
 	jwksMu.Lock()
+	if len(jwksCache) >= 64 {
+		for k, entry := range jwksCache {
+			if time.Since(entry.fetchedAt) >= jwksCacheTTL {
+				delete(jwksCache, k)
+			}
+		}
+		if len(jwksCache) >= 64 {
+			jwksCache = map[string]jwksEntry{}
+		}
+	}
 	jwksCache[jwksURI] = jwksEntry{keys: keys, fetchedAt: time.Now()}
 	jwksMu.Unlock()
 	return keys, nil

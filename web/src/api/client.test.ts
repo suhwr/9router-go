@@ -8,6 +8,7 @@ import {
   normalizeConnection,
   onUnauthorized,
   responseErrorMessage,
+  setVolatileAPIKey,
   type ProviderConnection,
 } from './client'
 
@@ -27,18 +28,27 @@ describe('dashboard API authentication and errors', () => {
     },
   })
   it('omits Authorization when no API key is explicitly stored', () => {
+    setVolatileAPIKey('')
     localStorage.removeItem('9router_key')
 
     expect(getAuthHeaders()).toEqual({ 'Content-Type': 'application/json' })
   })
 
-  it('uses an explicitly stored API key', () => {
-    localStorage.setItem('9router_key', 'sk-test')
+  it('ignores plaintext 9router_key in localStorage and uses volatile memory only', () => {
+    setVolatileAPIKey('')
+    localStorage.setItem('9router_key', 'sk-from-storage')
+    try {
+      expect(getStoredAPIKey()).toBe('')
+      expect(getAuthHeaders().Authorization).toBeUndefined()
+    } finally {
+      localStorage.removeItem('9router_key')
+    }
 
+    setVolatileAPIKey('sk-test')
     try {
       expect(getAuthHeaders().Authorization).toBe('Bearer sk-test')
     } finally {
-      localStorage.removeItem('9router_key')
+      setVolatileAPIKey('')
     }
   })
 
@@ -48,22 +58,18 @@ describe('dashboard API authentication and errors', () => {
     expect(isUsableAPIKey('sk-日本語')).toBe(false)
   })
 
-  it('omits Authorization when the stored value is masked', () => {
-    localStorage.setItem('9router_key', 'sk-8b7…e34f')
-    try {
-      expect(getAuthHeaders()).toEqual({ 'Content-Type': 'application/json' })
-    } finally {
-      localStorage.removeItem('9router_key')
-    }
+  it('omits Authorization when the volatile value is masked', () => {
+    setVolatileAPIKey('sk-8b7…e34f')
+    expect(getAuthHeaders()).toEqual({ 'Content-Type': 'application/json' })
   })
 
-  it('uses only the full stored key for media runners', () => {
-    localStorage.setItem('9router_key', ' sk-test-123 ')
+  it('uses only the full trimmed volatile key for media runners', () => {
+    setVolatileAPIKey(' sk-test-123 ')
     try {
       expect(getStoredAPIKey()).toBe('sk-test-123')
       expect(getAuthHeaders().Authorization).toBe('Bearer sk-test-123')
     } finally {
-      localStorage.removeItem('9router_key')
+      setVolatileAPIKey('')
     }
   })
 

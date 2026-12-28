@@ -104,11 +104,11 @@ func TestTargetPrivate_RespectsAllowPrivateNetworking(t *testing.T) {
 	}{
 		{"allowed: public name", "true", "example.com", false},
 		{"allowed: public literal", "true", "8.8.8.8", false},
-		{"allowed: loopback literal", "true", "127.0.0.1", false},
-		{"allowed: private literal", "true", "10.0.0.5", false},
-		{"allowed: ipv6 loopback literal", "true", "::1", false},
-		{"allowed: metadata literal", "true", "169.254.169.254", false},
-		{"allowed: loopback name", "true", "localhost", false},
+		{"always blocked even when allow=true: loopback literal", "true", "127.0.0.1", true},
+		{"always blocked even when allow=true: private literal", "true", "10.0.0.5", true},
+		{"always blocked even when allow=true: ipv6 loopback literal", "true", "::1", true},
+		{"always blocked even when allow=true: metadata literal", "true", "169.254.169.254", true},
+		{"always blocked even when allow=true: loopback name", "true", "localhost", true},
 
 		{"blocked: public name", "false", "example.com", false},
 		{"blocked: public literal", "false", "8.8.8.8", false},

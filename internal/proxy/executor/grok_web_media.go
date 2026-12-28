@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -313,7 +314,31 @@ func GenerateGrokMedia(ctx context.Context, reference *http.Client, cookieRaw, p
 	return results, nil
 }
 
+func isTrustedGrokAssetURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	// Allow explicit same-origin match only when grokAssetsBase was overridden (tests).
+	if base, berr := url.Parse(grokAssetsBase); berr == nil && base.Host != "" && !strings.EqualFold(base.Hostname(), "assets.grok.com") {
+		if strings.EqualFold(u.Scheme, base.Scheme) && strings.EqualFold(u.Host, base.Host) {
+			return true
+		}
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	return host == "grok.com" || strings.HasSuffix(host, ".grok.com") ||
+		host == "x.ai" || strings.HasSuffix(host, ".x.ai") ||
+		host == "twimg.com" || strings.HasSuffix(host, ".twimg.com")
+}
+
 func grokDownloadAsset(ctx context.Context, doer grokDoer, target, cookieHeader string) (string, string, error) {
+	// Never attach Grok session cookies to untrusted or non-HTTPS hosts.
+	if !isTrustedGrokAssetURL(target) {
+		return "", "", fmt.Errorf("untrusted grok asset URL refused")
+	}
 	callCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 	response, err := doer.do(callCtx, http.MethodGet, target, [][2]string{

@@ -68,7 +68,7 @@ func TestHTTPPusherSendsStatusWord(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
-	p := &HTTPPusher{URL: srv.URL}
+	p := &HTTPPusher{URL: srv.URL, Client: srv.Client()}
 	if err := p.Push(context.Background(), "up", ""); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
@@ -89,7 +89,7 @@ func TestHTTPPusherSendsNote(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
-	p := &HTTPPusher{URL: srv.URL}
+	p := &HTTPPusher{URL: srv.URL, Client: srv.Client()}
 	if err := p.Push(context.Background(), "down", "disk full\nretry"); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestHTTPPusherTrimsPastedStatus(t *testing.T) {
 	}))
 	defer srv.Close()
 	for _, pasted := range []string{srv.URL + "/up", srv.URL + "/up/"} {
-		p := &HTTPPusher{URL: pasted}
+		p := &HTTPPusher{URL: pasted, Client: srv.Client()}
 		if err := p.Push(context.Background(), "up", ""); err != nil {
 			t.Fatalf("Push(%q): %v", pasted, err)
 		}
@@ -135,7 +135,7 @@ func TestHTTPPusherSurfacesNonOK(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
-	p := &HTTPPusher{URL: srv.URL}
+	p := &HTTPPusher{URL: srv.URL, Client: srv.Client()}
 	if err := p.Push(context.Background(), "up", ""); err == nil {
 		t.Error("Push against a 500 monitor must fail")
 	}

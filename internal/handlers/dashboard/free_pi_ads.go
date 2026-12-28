@@ -181,11 +181,15 @@ func freePiFetchAd(ctx context.Context, token, baseURL, sessionID string) (*free
 		return nil, nil
 	}
 
+	clickURL := strings.TrimSpace(wire.ClickURL)
+	if !strings.HasPrefix(strings.ToLower(clickURL), "https://") {
+		clickURL = ""
+	}
 	return &freePiAd{
 		AdID:       wire.AdID,
 		ClickToken: wire.ClickToken,
 		ImpURL:     wire.ImpURL,
-		ClickURL:   wire.ClickURL,
+		ClickURL:   clickURL,
 		Source:     wire.Source,
 		Creative: freePiCreative{
 			Title:    wire.Creative.Title,

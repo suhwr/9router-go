@@ -63,7 +63,15 @@ func IsAlwaysProtectedPath(path string) bool {
 		// the setup response carries the pending secret, so a client API key
 		// must never reach it — an install with login disabled included.
 		"/api/security/lockouts",
-		"/api/auth/totp":
+		"/api/auth/totp",
+		// Browser cookie / local login extraction and master-key rotation read
+		// host credentials or rewrite encrypted connection DEKs; client API
+		// keys and requireLogin=false must never reach them.
+		"/api/providers/gemini-web/import-chrome",
+		"/api/providers/deepseek-web/import-chrome",
+		"/api/providers/gemini-web/browser-login",
+		"/api/providers/deepseek-web/browser-login",
+		"/api/vault/rotate":
 		return true
 	default:
 		return false
@@ -185,6 +193,9 @@ func RequireAdminAuth() func(http.Handler) http.Handler {
 			if auth.SessionValid(r) ||
 				auth.ValidCLIToken(r.Header.Get(auth.CLITokenHeader)) ||
 				allowsPasswordHeader(r.URL.Path) && r.Header.Get(DashboardPasswordHeader) != "" {
+				if RejectCrossSiteDashboardMutation(w, r) {
+					return
+				}
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -216,6 +227,9 @@ func RequireDashboardAuth(repo *db.Repo) func(http.Handler) http.Handler {
 				if auth.SessionValid(r) ||
 					auth.ValidCLIToken(r.Header.Get(auth.CLITokenHeader)) ||
 					allowsPasswordHeader(r.URL.Path) && r.Header.Get(DashboardPasswordHeader) != "" {
+					if RejectCrossSiteDashboardMutation(w, r) {
+						return
+					}
 					next.ServeHTTP(w, r)
 					return
 				}
@@ -225,6 +239,9 @@ func RequireDashboardAuth(repo *db.Repo) func(http.Handler) http.Handler {
 				// with buttons that can only ever answer 401. An install that
 				// requires a login keeps the full gate above.
 				if storageMaintenancePaths[r.URL.Path] && !auth.LoginRequiredFor(repo, r) {
+					if RejectCrossSiteDashboardMutation(w, r) {
+						return
+					}
 					next.ServeHTTP(w, r)
 					return
 				}
@@ -232,7 +249,17 @@ func RequireDashboardAuth(repo *db.Repo) func(http.Handler) http.Handler {
 				return
 			}
 
+			// POST /api/chat is an engine inference endpoint and must always
+			// authenticate with an API key, never ride requireLogin=false.
+			if r.Method == http.MethodPost && r.URL.Path == "/api/chat" {
+				engine.ServeHTTP(w, r)
+				return
+			}
+
 			if CallerIsDashboardPrivileged(repo, r) {
+				if RejectCrossSiteDashboardMutation(w, r) {
+					return
+				}
 				next.ServeHTTP(w, r)
 				return
 			}

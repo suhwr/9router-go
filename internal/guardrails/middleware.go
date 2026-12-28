@@ -48,12 +48,10 @@ func Inbound(store PolicyStore, audit Audit, sw Switch) func(http.Handler) http.
 				return
 			}
 
-			// A body whose declared size exceeds the cap is forwarded
-			// unscanned. The cap bounds memory; truncating instead would hand
-			// the handler a corrupt request while claiming to have inspected
-			// it.
+			// Fail closed when an active guardrail policy cannot inspect an
+			// oversized body, so callers cannot bypass blocking/masking via padding.
 			if r.ContentLength > maxScanBody {
-				next.ServeHTTP(w, r)
+				handlerutil.WriteJSONError(w, http.StatusRequestEntityTooLarge, "Request body exceeds guardrail scan limit.")
 				return
 			}
 
@@ -65,11 +63,8 @@ func Inbound(store PolicyStore, audit Audit, sw Switch) func(http.Handler) http.
 				return
 			}
 			if int64(len(body)) > maxScanBody {
-				// The length was unknown (chunked upload) and the body is over
-				// the cap: put the consumed prefix back in front of the live
-				// stream so the handler receives it byte for byte, unscanned.
-				r.Body = joinReadCloser{io.MultiReader(bytes.NewReader(body), r.Body), r.Body}
-				next.ServeHTTP(w, r)
+				_ = r.Body.Close()
+				handlerutil.WriteJSONError(w, http.StatusRequestEntityTooLarge, "Request body exceeds guardrail scan limit.")
 				return
 			}
 			_ = r.Body.Close()
@@ -114,7 +109,11 @@ func Inbound(store PolicyStore, audit Audit, sw Switch) func(http.Handler) http.
 			}
 			if len(decision.Restore) > 0 {
 				if sess := handlerutil.ExtractSessionID(r); sess != "" {
-					RecordMaskRestore(sess, decision.Restore)
+					keyID := ""
+					if k := middleware.AuthenticatedApiKeyFromContext(r.Context()); k != nil {
+						keyID = k.ID
+					}
+					RecordMaskRestoreForTenant(keyID, sess, decision.Restore)
 				}
 			}
 			if !decision.WasMutated() {

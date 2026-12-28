@@ -8,6 +8,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
+
+	"9router/proxy/internal/netguard"
 )
 
 var blockedHostnames = map[string]bool{
@@ -28,7 +31,51 @@ var blockedIPv4Ranges = []struct {
 	{ip4(127, 0, 0, 0), 8},    // Loopback
 	{ip4(169, 254, 0, 0), 16}, // Link-local (includes 169.254.169.254 cloud metadata)
 	{ip4(172, 16, 0, 0), 12},  // RFC 1918
-	{ip4(192, 168, 0, 0), 16}, // RFC 1918
+	{ip4(192, 0, 0, 0), 24},    // RFC 6890 incl. Oracle Cloud IMDS 192.0.0.192
+	{ip4(192, 168, 0, 0), 16},  // RFC 1918
+	{ip4(198, 18, 0, 0), 15},   // RFC 2544 benchmark / host-internal
+	{ip4(240, 0, 0, 0), 4},     // Reserved / broadcast (incl. 255.255.255.255)
+}
+
+// parseNonStandardIPv4 handles inet_aton-style IPv4 literals (single integer,
+// hex 0x..., octal leading zeros, 2- and 3-part shorthand like 127.1).
+func parseNonStandardIPv4(host string) net.IP {
+	parts := strings.Split(host, ".")
+	if len(parts) == 0 || len(parts) > 4 {
+		return nil
+	}
+	nums := make([]uint64, len(parts))
+	for i, p := range parts {
+		if p == "" {
+			return nil
+		}
+		v, err := strconv.ParseUint(p, 0, 32)
+		if err != nil {
+			return nil
+		}
+		nums[i] = v
+	}
+	var val uint32
+	switch len(nums) {
+	case 1:
+		val = uint32(nums[0])
+	case 2:
+		if nums[0] > 0xff || nums[1] > 0xffffff {
+			return nil
+		}
+		val = uint32(nums[0]<<24 | nums[1])
+	case 3:
+		if nums[0] > 0xff || nums[1] > 0xff || nums[2] > 0xffff {
+			return nil
+		}
+		val = uint32(nums[0]<<24 | nums[1]<<16 | nums[2])
+	case 4:
+		if nums[0] > 0xff || nums[1] > 0xff || nums[2] > 0xff || nums[3] > 0xff {
+			return nil
+		}
+		val = uint32(nums[0]<<24 | nums[1]<<16 | nums[2]<<8 | nums[3])
+	}
+	return net.IPv4(byte(val>>24), byte(val>>16), byte(val>>8), byte(val))
 }
 
 func ip4(a, b, c, d byte) uint32 {
@@ -242,14 +289,13 @@ func IsCloudMetadataURL(ctx context.Context, rawURL string) bool {
 		return false
 	}
 	trimmed := strings.Trim(host, "[]")
-	if ip := net.ParseIP(trimmed); ip != nil {
+	if ip := netguard.ParseIP(trimmed); ip != nil {
 		return isCloudMetadataIP(ip)
 	}
-	// 169.254.169.254 written as one decimal integer. inet_aton accepts it and
-	// so does the dialer, but net.ParseIP does not — so the literal branch above
-	// never sees it, and the request would reach the metadata service.
-	if n, err := strconv.ParseUint(trimmed, 10, 32); err == nil {
-		return isCloudMetadataIP(net.IPv4(byte(n>>24), byte(n>>16), byte(n>>8), byte(n)))
+	// Non-standard IPv4 (decimal integer, hex, octal, shorthand). inet_aton
+	// accepts them and so do some dialers/proxies, while net.ParseIP rejects them.
+	if ip := parseNonStandardIPv4(trimmed); ip != nil {
+		return isCloudMetadataIP(ip)
 	}
 	// A hostname reaches the same service just as directly: on GCP the
 	// documented name is metadata.google.internal, and a wildcard-DNS name
@@ -320,6 +366,10 @@ func AssertPublicURL(rawURL string) error {
 	if err != nil {
 		return fmt.Errorf("invalid URL: %w", err)
 	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("blocked URL: unsupported scheme %q", parsed.Scheme)
+	}
 	host := parsed.Hostname()
 	if host == "" {
 		return fmt.Errorf("blocked URL: empty host")
@@ -328,55 +378,46 @@ func AssertPublicURL(rawURL string) error {
 	if isBlockedHost(normalized) {
 		return fmt.Errorf("blocked URL: internal host")
 	}
-	// Also resolve the hostname and check resolved addresses so DNS-rebinding /
-	// wildcard DNS hostnames pointing at private IPs are rejected too.
-	// Literal IPs were already handled by isBlockedHost; skip DNS for them.
 	trimmed := strings.Trim(normalized, "[]")
-	if ipv4ToInt(trimmed) != nil || strings.Contains(trimmed, ":") {
-		if groups := parseIPv6ToGroups(trimmed); groups != nil {
-			// Already checked literal via isBlockedHost, but keep for safety:
-			// net.ParseIP path also covers textual bypasses.
-			return nil
+	if ip := netguard.ParseIP(trimmed); ip != nil {
+		if netguard.IsPrivateOrReserved(ip) {
+			return fmt.Errorf("blocked URL: internal host")
 		}
-		if ipv4ToInt(trimmed) != nil {
-			return nil
-		}
-		// If it looks like IP literal but failed to parse as blocked, still check via net.ParseIP
-		if ip := net.ParseIP(trimmed); ip != nil {
-			// Literal IP already validated; if not blocked, allow
-			return nil
-		}
-	}
-	// Non-literal hostname: DNS resolve and check all returned addresses
-	addrs, err := net.LookupIP(normalized)
-	if err != nil {
-		// Resolution failure isn't an SSRF signal by itself — let subsequent fetch fail with clearer error
 		return nil
 	}
+	if ip := parseNonStandardIPv4(trimmed); ip != nil {
+		if netguard.IsPrivateOrReserved(ip) {
+			return fmt.Errorf("blocked URL: internal host")
+		}
+		return nil
+	}
+	if strings.Contains(trimmed, ":") {
+		if groups := parseIPv6ToGroups(trimmed); groups != nil {
+			if isBlockedIpv6Groups(groups) {
+				return fmt.Errorf("blocked URL: internal host")
+			}
+			return nil
+		}
+		return fmt.Errorf("blocked URL: invalid IPv6 literal")
+	}
+	// Non-literal hostname: DNS resolve with bounded timeout and fail closed on error.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupIP(ctx, "ip", normalized)
+	if err != nil || len(addrs) == 0 {
+		return fmt.Errorf("blocked URL: hostname could not be resolved")
+	}
 	for _, ip := range addrs {
-		// Use Go's built-in checks plus custom ranges
-		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() {
+		if netguard.IsPrivateOrReserved(ip) {
 			return fmt.Errorf("blocked URL: hostname resolves to an internal host")
 		}
-		// Check private + custom ranges via IsPrivate fallback and explicit range
 		if v4 := ip.To4(); v4 != nil {
-			ipInt := ip4ToUint32(v4)
-			if isBlockedIpv4Int(ipInt) {
+			if isBlockedIpv4Int(ip4ToUint32(v4)) {
 				return fmt.Errorf("blocked URL: hostname resolves to an internal host")
 			}
-			if ip.IsPrivate() {
+		} else if groups := parseIPv6ToGroups(strings.ToLower(ip.String())); groups != nil {
+			if isBlockedIpv6Groups(groups) {
 				return fmt.Errorf("blocked URL: hostname resolves to an internal host")
-			}
-		} else {
-			h := strings.ToLower(ip.String())
-			if groups := parseIPv6ToGroups(h); groups != nil {
-				if isBlockedIpv6Groups(groups) {
-					return fmt.Errorf("blocked URL: hostname resolves to an internal host")
-				}
-			} else {
-				if ip.IsPrivate() {
-					return fmt.Errorf("blocked URL: hostname resolves to an internal host")
-				}
 			}
 		}
 	}

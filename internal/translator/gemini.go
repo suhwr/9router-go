@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 // GeminiStreamState holds translation state for Gemini stream chunks.
@@ -176,9 +175,7 @@ func remoteImageMimeType(rawURL string) string {
 	return "image/png"
 }
 
-var remoteMediaClient = &http.Client{
-	Timeout: 8 * time.Second,
-}
+var remoteMediaClient = newPrefetchClient(false)
 
 func isGoogleFileURI(rawURL string) bool {
 	return strings.Contains(rawURL, "generativelanguage.googleapis.com") ||
@@ -188,6 +185,9 @@ func isGoogleFileURI(rawURL string) bool {
 
 func fetchRemoteMediaInlineData(rawURL string) *GeminiInlineData {
 	if isGoogleFileURI(rawURL) {
+		return nil
+	}
+	if _, err := ValidatePrefetchURL(rawURL); err != nil {
 		return nil
 	}
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)

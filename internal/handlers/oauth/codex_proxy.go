@@ -388,11 +388,29 @@ func (p *codexProxy) writeResultPage(w http.ResponseWriter, ok bool, message str
 	_, _ = w.Write([]byte(page))
 }
 
+func validLoopbackPort(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	p := 0
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c < '0' || c > '9' {
+			return false
+		}
+		p = p*10 + int(c-'0')
+		if p > 65535 {
+			return false
+		}
+	}
+	return p >= 1 && p <= 65535
+}
+
 func (h *OAuthHandler) HandleCodexStartProxy(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	appPort := q.Get("app_port")
-	if appPort == "" {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, "missing app_port")
+	if !validLoopbackPort(appPort) {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid or missing app_port (must be 1..65535)")
 		return
 	}
 	state := q.Get("state")

@@ -88,7 +88,6 @@ func RunDeepSeek(ctx context.Context) (*DeepSeekResult, error) {
 	command := exec.CommandContext(ctx, binary,
 		fmt.Sprintf("--user-data-dir=%s", profile),
 		fmt.Sprintf("--remote-debugging-port=%d", port),
-		"--remote-allow-origins=*",
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--new-window",

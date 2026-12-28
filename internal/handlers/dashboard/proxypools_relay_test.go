@@ -34,6 +34,9 @@ func TestTestRelayPool(t *testing.T) {
 		w.Write([]byte(`{"ok":true}`))
 	}))
 	defer relay.Close()
+	prevRelayClient := relayProbeHTTPClient
+	relayProbeHTTPClient = relay.Client()
+	t.Cleanup(func() { relayProbeHTTPClient = prevRelayClient })
 
 	router := setupTestRouter(repo)
 

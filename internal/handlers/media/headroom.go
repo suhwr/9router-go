@@ -240,7 +240,12 @@ func (h *HeadroomHandler) HandleHeadroomExtras(w http.ResponseWriter, r *http.Re
 }
 
 func (h *HeadroomHandler) HandleHeadroomProxy(w http.ResponseWriter, r *http.Request) {
-	target, err := url.Parse(h.headroomURL())
+	rawURL := h.headroomURL()
+	if !headroom.IsLoopbackHeadroomUrl(rawURL) {
+		writeHeadroomError(w, http.StatusForbidden, "Headroom proxy only permits loopback Headroom URLs", "EXTERNAL_PROXY")
+		return
+	}
+	target, err := url.Parse(rawURL)
 	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" {
 		writeHeadroomError(w, http.StatusInternalServerError, "Headroom URL must use http or https with a non-empty host", "")
 		return
@@ -261,25 +266,21 @@ func (h *HeadroomHandler) HandleHeadroomProxy(w http.ResponseWriter, r *http.Req
 	if body != nil {
 		req.ContentLength = r.ContentLength
 	}
-	// Forward headers minus hop-by-hop + host.
+	// Forward headers minus hop-by-hop, host, and gateway credentials.
 	for k, vv := range r.Header {
 		lk := strings.ToLower(k)
-		if hopByHopHeaders[lk] || lk == "host" {
+		if hopByHopHeaders[lk] || lk == "host" || lk == "cookie" || lk == "authorization" ||
+			lk == "x-api-key" || lk == "x-9r-cli-token" || lk == "x-9r-password" || lk == "x-9r-totp" {
 			continue
 		}
 		for _, v := range vv {
 			req.Header.Add(k, v)
 		}
 	}
-	// Never leak viewer credentials to a non-loopback Headroom host.
-	if !proxyLoopbackHosts[strings.ToLower(target.Hostname())] {
-		req.Header.Del("Cookie")
-		req.Header.Del("Authorization")
-	}
 
 	resp, err := h.headroomHTTPClient().Do(req)
 	if err != nil {
-		writeHeadroomError(w, http.StatusBadGateway, err.Error(), "")
+		writeHeadroomError(w, http.StatusBadGateway, "headroom proxy request failed", "")
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -287,24 +288,28 @@ func (h *HeadroomHandler) HandleHeadroomProxy(w http.ResponseWriter, r *http.Req
 	if sub == "dashboard" && strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
 		html, err := io.ReadAll(io.LimitReader(resp.Body, maxHeadroomDashboardHTMLBytes))
 		if err != nil {
-			writeHeadroomError(w, http.StatusInternalServerError, err.Error(), "")
+			writeHeadroomError(w, http.StatusInternalServerError, "failed to read headroom dashboard", "")
 			return
 		}
 		resp.Header.Del("Content-Length")
 		copyProxyResponseHeaders(w, resp.Header)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; base-uri 'self'")
 		w.WriteHeader(resp.StatusCode)
-		w.Write([]byte(headroom.RewriteDashboardHTML(string(html))))
+		_, _ = w.Write([]byte(headroom.RewriteDashboardHTML(string(html))))
 		return
 	}
 
 	copyProxyResponseHeaders(w, resp.Header)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(resp.StatusCode)
-	io.Copy(w, resp.Body)
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, maxHeadroomDashboardHTMLBytes))
 }
 
 func copyProxyResponseHeaders(w http.ResponseWriter, hdr http.Header) {
 	for k, vv := range hdr {
-		if hopByHopHeaders[strings.ToLower(k)] {
+		lk := strings.ToLower(k)
+		if hopByHopHeaders[lk] || lk == "set-cookie" {
 			continue
 		}
 		for _, v := range vv {

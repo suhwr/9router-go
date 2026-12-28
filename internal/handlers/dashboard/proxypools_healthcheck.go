@@ -3,12 +3,14 @@ package dashboard
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"sync"
 	"time"
 
 	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/proxy"
 )
 
 const proxyPoolHealthConcurrency = 4
@@ -228,6 +230,14 @@ func (h *DashboardHandler) probeProxyPoolOutcome(ctx context.Context, id string)
 // x-relay-path headers (mirrors testVercelRelay in the Next.js dashboard).
 // A relay answers HTTP requests, not CONNECT tunnels, so dialing it through
 // http.ProxyURL fails with "malformed HTTP status code".
+var relayProbeHTTPClient = &http.Client{
+	Transport: proxy.NewStrictSafeRoundTripper(),
+	Timeout:   10 * time.Second,
+	CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
 func (h *DashboardHandler) probeRelayPool(ctx context.Context, relayURL string) (ok bool, latencyMs int64, errStr string) {
 	start := time.Now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, relayURL, nil)
@@ -236,24 +246,19 @@ func (h *DashboardHandler) probeRelayPool(ctx context.Context, relayURL string) 
 	}
 	req.Header.Set("x-relay-target", "https://httpbin.org")
 	req.Header.Set("x-relay-path", "/get")
-	tr := &http.Transport{
-		DisableKeepAlives: true,
-	}
-	defer tr.CloseIdleConnections()
-	client := &http.Client{
-		Transport: tr,
-		Timeout:   10 * time.Second,
-	}
-	resp, err := client.Do(req)
+	resp, err := relayProbeHTTPClient.Do(req)
 	if err != nil {
-		msg := err.Error()
+		msg := "Relay test failed"
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) && urlErr.Timeout() {
 			msg = "Relay test timed out"
+		} else if errors.Is(err, proxy.ErrSSRFBlocked) {
+			msg = "Relay URL blocked by SSRF protection"
 		}
 		return false, 0, msg
 	}
 	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode >= 400 {
 		return false, 0, "relay test failed with status " + resp.Status
 	}

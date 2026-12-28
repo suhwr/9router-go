@@ -10,6 +10,7 @@ import (
 
 	json "encoding/json/v2"
 
+	"9router/proxy/internal/auth"
 	"9router/proxy/internal/clientconfig"
 	"9router/proxy/internal/db"
 	chathandlers "9router/proxy/internal/handlers/chat"
@@ -238,13 +239,17 @@ func (h *CLIToolHandler) HandleCLIToolDelete(w http.ResponseWriter, r *http.Requ
 		scheme := "http"
 		if r.TLS != nil {
 			scheme = "https"
-		} else if proto := r.Header.Get("X-Forwarded-Proto"); strings.EqualFold(proto, "https") {
-			scheme = "https"
+		} else if auth.RequestIsFromTrustedProxy(r) {
+			if proto := r.Header.Get("X-Forwarded-Proto"); strings.EqualFold(proto, "https") {
+				scheme = "https"
+			}
 		}
 		host := r.Host
-		if fwd := r.Header.Get("X-Forwarded-Host"); fwd != "" {
-			if first := strings.TrimSpace(strings.Split(fwd, ",")[0]); first != "" {
-				host = first
+		if auth.RequestIsFromTrustedProxy(r) {
+			if fwd := r.Header.Get("X-Forwarded-Host"); fwd != "" {
+				if first := strings.TrimSpace(strings.Split(fwd, ",")[0]); first != "" {
+					host = first
+				}
 			}
 		}
 		if host != "" {
@@ -272,7 +277,8 @@ func (h *CLIToolHandler) HandleCLIToolDelete(w http.ResponseWriter, r *http.Requ
 func optionsFromQuery(r *http.Request) clientconfig.Options {
 	q := r.URL.Query()
 	return clientconfig.Options{
-		Home:    strings.TrimSpace(q.Get("home")),
+		// Never let remote callers override the target home directory via ?home=.
+		Home: "",
 		BaseURL: strings.TrimSpace(q.Get("baseUrl")),
 		APIKey:  strings.TrimSpace(q.Get("apiKey")),
 		Model:   strings.TrimSpace(q.Get("model")),

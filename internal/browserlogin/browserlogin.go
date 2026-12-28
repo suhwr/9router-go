@@ -175,7 +175,6 @@ func Run(ctx context.Context) (*Result, error) {
 	command := exec.CommandContext(ctx, binary,
 		fmt.Sprintf("--user-data-dir=%s", profile),
 		fmt.Sprintf("--remote-debugging-port=%d", port),
-		"--remote-allow-origins=*",
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--new-window",
@@ -258,7 +257,8 @@ func readSession(ctx context.Context, port int) (*Result, bool) {
 	seen := map[string]string{}
 	parts := make([]string, 0, 16)
 	for _, cookie := range payload.Cookies {
-		if !strings.HasSuffix(cookie.Domain, "google.com") || cookie.Name == "" || cookie.Value == "" {
+		host := strings.TrimPrefix(strings.ToLower(cookie.Domain), ".")
+		if (host != "google.com" && !strings.HasSuffix(host, ".google.com")) || cookie.Name == "" || cookie.Value == "" {
 			continue
 		}
 		if _, exists := seen[cookie.Name]; exists {

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	json "encoding/json/v2"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"9router/proxy/internal/db"
 	"9router/proxy/internal/log"
+	"9router/proxy/internal/proxy"
 )
 
 const (
@@ -41,7 +43,14 @@ var (
 	readAt time.Time
 	// dedupe maps "scope|event" to the time its window started.
 	dedupe     = map[string]time.Time{}
-	httpClient = &http.Client{Timeout: 10 * time.Second}
+	httpClient = &http.Client{
+		Transport: proxy.NewStrictSafeRoundTripper(),
+		Timeout:   10 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	notifySem = make(chan struct{}, 16)
 )
 
 // SetSource wires the settings reader used to resolve webhook configuration.
@@ -51,6 +60,20 @@ func SetSource(fn func() *db.SettingsData) {
 	defer mu.Unlock()
 	source = fn
 	cached = nil
+}
+
+// SetHTTPClientForTest swaps the outbound webhook HTTP client for unit tests
+// that bind httptest.Server on loopback (blocked by default SSRF protection).
+func SetHTTPClientForTest(c *http.Client) func() {
+	mu.Lock()
+	prev := httpClient
+	httpClient = c
+	mu.Unlock()
+	return func() {
+		mu.Lock()
+		httpClient = prev
+		mu.Unlock()
+	}
 }
 
 // ResetForTest clears the wired source, the config cache and the dedupe
@@ -105,8 +128,15 @@ func Notify(event string, payload map[string]any) {
 	// DB read or a locked mutex (the integration suite runs the whole chat
 	// path in-process; any caller-visible stall compounds there).
 	body := payload
+	select {
+	case notifySem <- struct{}{}:
+	default:
+		log.Warn("webhook", "dropping notification: worker pool saturated", "event", event)
+		return
+	}
 	go func() {
 		defer func() {
+			<-notifySem
 			if r := recover(); r != nil {
 				log.Warn("webhook", "notify panicked", "event", event, "panic", r)
 			}
@@ -166,11 +196,15 @@ func deliver(url, secret, event string, body []byte) {
 			_, _ = mac.Write(body)
 			req.Header.Set(SignatureHeader, "sha256="+hex.EncodeToString(mac.Sum(nil)))
 		}
-		resp, err := httpClient.Do(req)
+		mu.Lock()
+		client := httpClient
+		mu.Unlock()
+		resp, err := client.Do(req)
 		if err != nil {
 			log.Warn("webhook", "delivery failed", "event", event, "attempt", attempt+1, "error", err)
 			continue
 		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 		_ = resp.Body.Close()
 		switch {
 		case resp.StatusCode >= 200 && resp.StatusCode < 300:

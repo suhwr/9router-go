@@ -201,7 +201,29 @@ func proxyTrustFromEnv() (trusted []netip.Prefix, trustCloudflare bool) {
 	} else if trustProxy {
 		trusted = DefaultTrustedProxies()
 	}
-	return trusted, trustProxy || strings.EqualFold(strings.TrimSpace(os.Getenv("TRUST_CLOUDFLARE")), "true")
+	return trusted, strings.EqualFold(strings.TrimSpace(os.Getenv("TRUST_CLOUDFLARE")), "true")
+}
+
+// RequestIsFromTrustedProxy reports whether the direct socket peer of r is
+// listed in TRUSTED_PROXIES (or default private/loopback CIDRs when
+// TRUST_PROXY=true). Only then may X-Forwarded-* headers be trusted.
+func RequestIsFromTrustedProxy(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	trusted, _ := proxyTrustFromEnv()
+	if len(trusted) == 0 {
+		return false
+	}
+	remoteHost, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		remoteHost = r.RemoteAddr
+	}
+	remoteIP, err := netip.ParseAddr(strings.TrimSpace(remoteHost))
+	if err != nil {
+		return false
+	}
+	return IsIPInPrefixes(remoteIP, trusted)
 }
 
 // HidesClientBehindProxy reports that a local proxy forwarded the request but

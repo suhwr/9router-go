@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"9router/proxy/internal/constants"
@@ -366,10 +367,21 @@ func forwardOpencodeGoGemini(w http.ResponseWriter, req *Request, cleanModel, se
 		action = "streamGenerateContent?alt=sse"
 	}
 
-	geminiURL := fmt.Sprintf("https://opencode.ai/inference/go/v1/models/%s:%s", cleanModel, action)
-	if req.Config != nil && req.Config.BaseURL != "" && !strings.Contains(req.Config.BaseURL, "opencode.ai") {
-		base := strings.TrimSuffix(strings.TrimRight(req.Config.BaseURL, "/"), "/chat/completions")
-		geminiURL = fmt.Sprintf("%s/%s:%s", base, cleanModel, action)
+	modelSeg, err := proxy.ModelURLSegment(cleanModel)
+	if err != nil {
+		return fmt.Errorf("invalid opencode-go gemini model: %w", err)
+	}
+	geminiURL := fmt.Sprintf("https://opencode.ai/inference/go/v1/models/%s:%s", modelSeg, action)
+	if req.Config != nil && req.Config.BaseURL != "" {
+		isOpencodeHost := false
+		if u, parseErr := url.Parse(req.Config.BaseURL); parseErr == nil {
+			h := strings.ToLower(u.Hostname())
+			isOpencodeHost = h == "opencode.ai" || strings.HasSuffix(h, ".opencode.ai")
+		}
+		if !isOpencodeHost {
+			base := strings.TrimSuffix(strings.TrimRight(req.Config.BaseURL, "/"), "/chat/completions")
+			geminiURL = fmt.Sprintf("%s/%s:%s", base, modelSeg, action)
+		}
 	}
 
 	geminiBody, err := translator.TranslateOpenAIToGeminiWithSession(req.Body, req.SessionID, req.APIKeyID)

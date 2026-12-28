@@ -42,6 +42,38 @@ func comboBudgetKey(comboName string) string {
 	return comboName
 }
 
+// admitComboBudgetCall atomically checks the combo's call ceiling and consumes
+// one slot when admitted, eliminating check-then-record TOCTOU races.
+func (h *ChatHandler) admitComboBudgetCall(ctx context.Context, comboName string) bool {
+	settings := h.settingsForRequest(ctx)
+	if settings == nil {
+		return true
+	}
+	cfg, ok := settings.ComboStrategies[comboName]
+	if !ok || cfg.BudgetCalls <= 0 {
+		return true
+	}
+	key := comboBudgetKey(comboName)
+	window := time.Duration(budgetWindow(cfg)) * time.Millisecond
+	now := time.Now()
+
+	h.comboBudgetMu.Lock()
+	defer h.comboBudgetMu.Unlock()
+	if h.comboBudget == nil {
+		h.comboBudget = make(map[string]*comboBudgetCounter)
+	}
+	entry, ok := h.comboBudget[key]
+	if !ok || now.Sub(entry.WindowStart) >= window {
+		h.comboBudget[key] = &comboBudgetCounter{WindowStart: now, WindowMs: budgetWindow(cfg), Count: 1}
+		return true
+	}
+	if entry.Count >= cfg.BudgetCalls {
+		return false
+	}
+	entry.Count++
+	return true
+}
+
 func (h *ChatHandler) comboBudgetExhausted(ctx context.Context, comboName string) bool {
 	settings := h.settingsForRequest(ctx)
 	if settings == nil {

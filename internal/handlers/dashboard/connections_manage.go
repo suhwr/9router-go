@@ -67,7 +67,11 @@ func (h *DashboardHandler) HandleReorderConnection(w http.ResponseWriter, r *htt
 			handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok", "id": id, "connections": conns})
+		safe := make([]map[string]any, 0, len(conns))
+		for _, c := range conns {
+			safe = append(safe, sanitizeProviderConnection(c))
+		}
+		handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok", "id": id, "connections": safe})
 		return
 	}
 
@@ -102,7 +106,11 @@ func (h *DashboardHandler) HandleReorderConnection(w http.ResponseWriter, r *htt
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok", "id": id, "connections": conns})
+	safe := make([]map[string]any, 0, len(conns))
+	for _, c := range conns {
+		safe = append(safe, sanitizeProviderConnection(c))
+	}
+	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok", "id": id, "connections": safe})
 }
 
 func mergeMapField(target map[string]any, key string, source map[string]any) {

@@ -334,7 +334,6 @@
     let controller: AbortController | null = null
     let reconnectTimeout: ReturnType<typeof setTimeout> | null = null
 
-    const token = typeof localStorage !== 'undefined' ? localStorage.getItem('9router_key') || '' : ''
     let streamInitialized = false
     const seenRecentSignatures = new Set<string>()
     const reqSig = (r: RecentRequestItem) =>
@@ -345,9 +344,11 @@
       controller = new AbortController()
 
       try {
-        const streamUrl = token ? `/api/usage/stream?key=${encodeURIComponent(token)}` : '/api/usage/stream'
-        const res = await fetch(streamUrl, {
+        // Authenticate via HttpOnly session cookie / Authorization header,
+        // never a plaintext API key in the URL query string.
+        const res = await fetch('/api/usage/stream', {
           headers: getAuthHeaders(),
+          credentials: 'same-origin',
           signal: controller.signal,
         })
 

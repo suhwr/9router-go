@@ -14,6 +14,7 @@
   import { Loader2 } from 'lucide-svelte'
   import { api, ApiError } from '../../api/client'
   import { nextPollDelay, shouldStopPolling } from '../../lib/freepi-poll'
+  import { safeHttpsUrl } from '../../lib/safeUrl'
 
   interface Props {
     isOpen: boolean
@@ -347,7 +348,7 @@
                attempt mints a NEW code, landing on the bare page is how a user
                ends up authorising a stale one and waiting forever. -->
           <a
-            href={verificationUriComplete || verificationUri}
+            href={safeHttpsUrl(verificationUriComplete || verificationUri) || '#'}
             target="_blank"
             rel="noreferrer"
             class="flex w-full items-center justify-center gap-2 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-white hover:bg-primary-hover"

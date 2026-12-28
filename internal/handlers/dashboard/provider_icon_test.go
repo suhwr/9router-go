@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"9router/proxy/internal/handlerutil"
 )
 
 func httpResp(status int, ct string, body []byte) *http.Response {
@@ -102,6 +104,15 @@ func TestDetectImageAsset(t *testing.T) {
 
 func TestHandleDetectProviderNodeIcon_ClimbsToApexAndPrefersHD(t *testing.T) {
 	t.Setenv("DATA_DIR", t.TempDir())
+	prevAssert := iconAssertPublicURL
+	iconAssertPublicURL = func(raw string) error {
+		if raw == "https://api.vendor.test" || raw == "https://vendor.test" ||
+			strings.HasPrefix(raw, "https://api.vendor.test/") || strings.HasPrefix(raw, "https://vendor.test/") {
+			return nil
+		}
+		return handlerutil.AssertPublicURL(raw)
+	}
+	t.Cleanup(func() { iconAssertPublicURL = prevAssert })
 	repo, cleanup := setupNodeTestDB(t)
 	defer cleanup()
 

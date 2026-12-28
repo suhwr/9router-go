@@ -15,6 +15,7 @@ import (
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/providers"
+	"9router/proxy/internal/proxy"
 
 	xhtml "golang.org/x/net/html"
 )
@@ -63,9 +64,8 @@ func (h *MediaHandler) handleDirectWebFetch(w http.ResponseWriter, r *http.Reque
 	}
 
 	startTime := time.Now()
-	baseClient := h.webNoAuthClient("direct")
 	fetchClient := &http.Client{
-		Transport: baseClient.Transport,
+		Transport: proxy.NewStrictSafeRoundTripper(),
 		Timeout:   directFetchTimeout,
 		CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
 			if len(via) >= directFetchMaxRedirect {

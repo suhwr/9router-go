@@ -38,10 +38,9 @@ func Masking(store PolicyStore, audit Audit, sw Switch) func(http.Handler) http.
 				return
 			}
 			if r.ContentLength > maskingBodyCap {
-				// Over the cap, exactly as the inbound tap decides: the body is
-				// forwarded rather than truncated, and truncated would be a
-				// corrupt request claiming to have been inspected.
-				serveMasked(next, r)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"Request body exceeds guardrail scan limit."}}`))
 				return
 			}
 			body, err := io.ReadAll(io.LimitReader(r.Body, maskingBodyCap+1))
@@ -50,8 +49,10 @@ func Masking(store PolicyStore, audit Audit, sw Switch) func(http.Handler) http.
 				return
 			}
 			if int64(len(body)) > maskingBodyCap {
-				r.Body = joinReadCloser{io.MultiReader(bytes.NewReader(body), r.Body), r.Body}
-				serveMasked(next, r)
+				_ = r.Body.Close()
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"Request body exceeds guardrail scan limit."}}`))
 				return
 			}
 

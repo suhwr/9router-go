@@ -87,6 +87,7 @@ func ProvideRouter(repo *db.Repo, ts *handlers.TokenSaverConfig) (*chi.Mux, *cha
 		return nil, nil, err
 	}
 	r := chi.NewRouter()
+	r.Use(middleware.SecurityHeaders)
 	r.Use(middleware.RequestID)
 	// Body limits are path-aware: JSON APIs get the configurable ceiling
 	// (MAX_JSON_BODY_SIZE_MB, 10MB by default), the media endpoints that

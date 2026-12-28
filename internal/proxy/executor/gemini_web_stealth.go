@@ -126,6 +126,15 @@ var geminiWebSessionCarryingCookies = map[string]bool{
 	"__Secure-3PSIDTS": true,
 }
 
+func isTrustedGoogleHost(u *url.URL) bool {
+	if u == nil || !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	return host == "google.com" || strings.HasSuffix(host, ".google.com") ||
+		host == "googleapis.com" || strings.HasSuffix(host, ".googleapis.com")
+}
+
 func (s *geminiWebStealthClient) shareCredentialTo(target string) {
 	if s.origin == "" || strings.TrimSpace(target) == "" {
 		return
@@ -139,6 +148,19 @@ func (s *geminiWebStealthClient) shareCredentialTo(target string) {
 		return
 	}
 	if source.Host == destination.Host {
+		return
+	}
+	// Never copy Google session cookies to non-HTTPS or non-Google origins
+	// (except an explicit test upload endpoint override).
+	matchesOverride := false
+	if ov := geminiWebUploadEndpointOverride.Load(); ov != nil && *ov != "" {
+		if ovURL, oerr := url.Parse(*ov); oerr == nil &&
+			strings.EqualFold(ovURL.Scheme, destination.Scheme) &&
+			strings.EqualFold(ovURL.Host, destination.Host) {
+			matchesOverride = true
+		}
+	}
+	if !isTrustedGoogleHost(destination) && !matchesOverride {
 		return
 	}
 	shared := make([]*fhttp.Cookie, 0, 8)

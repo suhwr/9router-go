@@ -142,10 +142,12 @@ func TestHandleUpdateSettings_SSOOnlyGate(t *testing.T) {
 	})
 
 	t.Run("allows the switch after a passing test of the same configuration", func(t *testing.T) {
+		t.Setenv("ALLOW_PRIVATE_NETWORKING", "true")
 		repo, cleanup := setupSettingsTestDB(t)
 		defer cleanup()
 		router := ssoGateRouter(repo, NewDashboardHandler(repo))
 		idp := newFakeOIDC(t)
+		t.Cleanup(sso.SetHTTPClientForTest(idp.Client()))
 
 		testBody := `{"issuerUrl":"` + idp.URL + `","clientId":"` + clientID + `","clientSecret":"` + secretValue + `"}`
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/oidc/test", strings.NewReader(testBody))

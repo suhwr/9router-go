@@ -34,7 +34,7 @@ jobs:
     name: Lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # fetch-depth 0 so the baseline rev below is resolvable: a PR needs
           # origin/<base> for the merge-base, and a push needs HEAD~1, which a
@@ -55,7 +55,7 @@ jobs:
       # release must not redden this job without a commit here.
       - name: Cache lint tool binaries
         id: toolcache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/lint-tools
           key: lint-tools-govulncheck-1.9.0-actionlint-1.7.12-${{ runner.os }}
@@ -118,7 +118,7 @@ jobs:
       # without one unreviewable reformat commit that would conflict with every
       # open PR. Paying the baseline down is a separate, reviewable change.
       - name: golangci-lint (new findings only)
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
           version: v2.15.0
           args: --timeout 10m --new-from-rev=${{ steps.base.outputs.rev }}
@@ -137,7 +137,7 @@ jobs:
       # so warnings accumulated silently. --deny-warnings turns the three that
       # had collected into the reason this step exists.
       - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.2
 
@@ -174,7 +174,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The three-dot diff below needs a merge base, which a depth-1 clone
           # does not have.
@@ -261,10 +261,10 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.2
 
@@ -342,7 +342,7 @@ jobs:
       # drop is deliberate; this artifact is what makes that decision
       # reviewable.
       - name: Upload coverage profile
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-profile
           path: coverage.out
@@ -405,10 +405,10 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.2
 
@@ -452,7 +452,7 @@ jobs:
     name: Service tests (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Stub, not a build: this job tests internal/service, which does not
       # import web at all (verified: `go list -test -deps` is clean). The
@@ -529,7 +529,7 @@ jobs:
     name: Race detector
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Full history on PRs: the resolution step below merges against
           # the base branch. A conditional depth expression evaluated to
@@ -671,7 +671,7 @@ jobs:
     name: Integration tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Full history: the race-flag step below merges against the base
           # branch. A conditional expression evaluated to "1" on PRs
@@ -681,7 +681,7 @@ jobs:
       # The integration suite serves the dashboard SPA through
       # web/embed.go, so web/dist must exist before the package compiles.
       - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.2
 
@@ -768,16 +768,16 @@ jobs:
     name: Build Docker image (verify only)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Resolve pinned Go version from go.mod
         id: goversion
         run: echo "go-version=$(bash scripts/go-version.sh)" >> "$GITHUB_OUTPUT"
 
       - name: Build image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           platforms: linux/amd64
@@ -817,7 +817,7 @@ jobs:
     name: Cross-compile
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # web/dist is embedded into every one of the release binaries, and
       # `make cross` depends on the Makefile's web-build target. Seeding a
@@ -827,7 +827,7 @@ jobs:
       # is also the honest check for a job whose purpose is "the release
       # command works" — stubbing would prove less than release.yml runs.
       - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.2
 
@@ -966,7 +966,7 @@ jobs:
     name: Portability sweep
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # `make cross-check` depends on the Makefile's web-build target, which
       # rebuilds the SPA when the fingerprint is absent (always, on a fresh
@@ -974,7 +974,7 @@ jobs:
       # not apply in `cross`. Bun is setup for that, not for a build step
       # this job runs by hand.
       - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.2
 

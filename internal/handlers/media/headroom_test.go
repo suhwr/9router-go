@@ -118,8 +118,8 @@ func TestHandleHeadroomProxy_RejectsHostlessHeadroomURL(t *testing.T) {
 	rec := httptest.NewRecorder()
 
 	h.HandleHeadroomProxy(rec, req)
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500 for hostless headroomUrl: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403 for hostless headroomUrl: %s", rec.Code, rec.Body.String())
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/middleware"
 )
 
 type policyCtxKey struct{}
@@ -87,7 +88,11 @@ func ApplyBuffered(ctx context.Context, body []byte) ([]byte, error) {
 	p := PolicyFrom(ctx)
 	out := body
 	if p != nil && p.Engine.Enabled() && len(body) != 0 {
-		filtered, decision := ScanResponseBodyRestore(p.Engine, body, p.MaskAllow, MaskRestoreFor(handlerutil.GetSessionID(ctx)))
+		keyID := ""
+		if k := middleware.AuthenticatedApiKeyFromContext(ctx); k != nil {
+			keyID = k.ID
+		}
+		filtered, decision := ScanResponseBodyRestore(p.Engine, body, p.MaskAllow, MaskRestoreForTenant(keyID, handlerutil.GetSessionID(ctx)))
 		// A decision that found anything is reported, not only one that
 		// rewrote or refused: log_only and warn exist to record what they saw, so
 		// skipping the sink for them is the one outcome those actions cannot
@@ -140,7 +145,11 @@ func ApplyOutbound(ctx context.Context, w http.ResponseWriter, format StreamForm
 		// the stream ends: the text is accumulated as the frames arrive and
 		// validated once nothing can extend it.
 		out.schema = ResponseSchemaFrom(ctx)
-		if restore := MaskRestoreFor(handlerutil.GetSessionID(ctx)); len(restore) > 0 {
+		keyID := ""
+		if k := middleware.AuthenticatedApiKeyFromContext(ctx); k != nil {
+			keyID = k.ID
+		}
+		if restore := MaskRestoreForTenant(keyID, handlerutil.GetSessionID(ctx)); len(restore) > 0 {
 			out.restore = restore
 			out.maskAllow = allowUnion(out.maskAllow, restoreValues(restore))
 		}

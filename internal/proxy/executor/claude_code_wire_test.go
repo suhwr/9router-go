@@ -652,6 +652,8 @@ func TestClaudeCodeWireForward_DecodesGzipDespiteIdentity(t *testing.T) {
 // client, which must retire itself and replay the request on the shared
 // transport — the one path in this codebase that owns the insecure retry.
 func TestClaudeCodeWireForward_CertFailureFallsBackToTheSharedTransport(t *testing.T) {
+	t.Setenv("STRICT_SSL", "false")
+	t.Setenv("ALLOW_PRIVATE_NETWORKING", "true")
 	awaitClaudeWireReady(t)
 
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -46,6 +46,7 @@ func newTestIdP(t *testing.T) *testIdP {
 	})
 	idp.server = httptest.NewServer(mux)
 	t.Cleanup(idp.server.Close)
+	setOIDCHTTPClientForTest(t, idp.server.Client())
 	// The cache is keyed by URI; each test gets its own so they cannot share a
 	// key they did not mint.
 	jwksMu.Lock()

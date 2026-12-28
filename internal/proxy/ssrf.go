@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -87,16 +88,14 @@ func IsPrivateIP(ip net.IP) bool {
 // IsPrivateNetworkingAllowed reports whether connections to private/local IPs
 // are globally permitted via ALLOW_PRIVATE_NETWORKING.
 //
-// It defaults to TRUE: a gateway is normally run by an operator who controls
-// its upstreams, and self-hosted/LAN providers (ollama on loopback, a second
-// gateway on the LAN, a Tailscale peer) are a normal deployment rather than an
-// anomaly. Set ALLOW_PRIVATE_NETWORKING=false to restore the strict default,
-// which refuses private/reserved targets unless a request carries the
-// per-connection opt-in (WithAllowPrivateNetworking).
+// It defaults to FALSE (fail-closed) to prevent SSRF against loopback, LAN, and
+// cloud metadata services. Operators who run self-hosted/LAN providers can
+// enable per-connection opt-in (WithAllowPrivateNetworking / WithAllowLoopback)
+// or explicitly set ALLOW_PRIVATE_NETWORKING=true.
 func IsPrivateNetworkingAllowed() bool {
 	v, ok := os.LookupEnv("ALLOW_PRIVATE_NETWORKING")
 	if !ok {
-		return true
+		return false
 	}
 	b, err := strconv.ParseBool(strings.TrimSpace(v))
 	if err != nil {
@@ -377,6 +376,55 @@ func NewStrictSafeTransport() *http.Transport {
 	t.Proxy = proxyFromEnvironment
 	t.DialContext = newStrictSafeDialer(ambientProxyAllowlist()).DialContext
 	return t
+}
+
+// NewStrictSafeRoundTripper wraps NewStrictSafeTransport with a pre-flight
+// target check whenever an outbound proxy is configured for the request,
+// preventing HTTP_PROXY/HTTPS_PROXY from tunneling CONNECT requests to private
+// or cloud-metadata targets that bypass the local socket ControlContext.
+func NewStrictSafeRoundTripper() http.RoundTripper {
+	t := NewStrictSafeTransport()
+	return &strictProxyCheckRoundTripper{base: t}
+}
+
+type strictProxyCheckRoundTripper struct {
+	base *http.Transport
+}
+
+func (s *strictProxyCheckRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil || req.URL == nil {
+		return nil, fmt.Errorf("blocked request: missing URL")
+	}
+	scheme := strings.ToLower(req.URL.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return nil, fmt.Errorf("blocked URL: unsupported scheme %q", req.URL.Scheme)
+	}
+	if s.base.Proxy != nil {
+		if proxyURL, err := s.base.Proxy(req); err == nil && proxyURL != nil {
+			host := strings.Trim(strings.ToLower(req.URL.Hostname()), "[]")
+			if host == "" {
+				return nil, fmt.Errorf("blocked URL: empty host")
+			}
+			if ip := netguard.ParseIP(host); ip != nil {
+				if IsPrivateIP(ip) {
+					return nil, ErrSSRFBlocked
+				}
+			} else {
+				ctx, cancel := context.WithTimeout(req.Context(), 5*time.Second)
+				ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+				cancel()
+				if err != nil || len(ips) == 0 {
+					return nil, ErrSSRFBlocked
+				}
+				for _, ip := range ips {
+					if IsPrivateIP(ip) {
+						return nil, ErrSSRFBlocked
+					}
+				}
+			}
+		}
+	}
+	return s.base.RoundTrip(req)
 }
 
 // NewDirectSafeTransport is NewSafeTransport with the proxy disabled: it dials

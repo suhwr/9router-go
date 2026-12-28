@@ -62,6 +62,9 @@ func TestHandleGitlabPAT_AllowsValidSelfHostedBaseURL(t *testing.T) {
 		_, _ = w.Write([]byte(`{"message":"401 Unauthorized"}`))
 	}))
 	defer srv.Close()
+	prevClient := gitlabHTTPClient
+	gitlabHTTPClient = srv.Client()
+	t.Cleanup(func() { gitlabHTTPClient = prevClient })
 
 	payload, err := json.Marshal(map[string]string{
 		"token":   "glpat-test",

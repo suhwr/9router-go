@@ -10,6 +10,7 @@ import (
 )
 
 func TestAutoclawOAuthAuthorizeAndExchange(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_NETWORKING", "true")
 	oldOrigin := autoclawOAuthOrigin
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in map[string]any
@@ -46,6 +47,7 @@ func TestAutoclawOAuthAuthorizeAndExchange(t *testing.T) {
 }
 
 func TestAutoclawCaptchaConfigProofAndRedirectURI(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_NETWORKING", "true")
 	oldOrigin := autoclawOAuthOrigin
 	var proof, navigateURI string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -92,6 +94,7 @@ func TestAutoclawCaptchaConfigProofAndRedirectURI(t *testing.T) {
 }
 
 func TestAutoclawUserEmail(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_NETWORKING", "true")
 	oldOrigin := autoclawOAuthOrigin
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/userapi/v1/user-profile" {

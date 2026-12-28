@@ -431,7 +431,7 @@ func TestHandleCodexStartProxy_validations(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			handler.HandleCodexStartProxy(rec, httptest.NewRequest("GET", "/api/oauth/codex/start-proxy"+tt.query, nil))
+			handler.HandleCodexStartProxy(rec, httptest.NewRequest("POST", "/api/oauth/codex/start-proxy"+tt.query, nil))
 			if rec.Code != tt.wantStatus {
 				t.Errorf("status = %d, want %d: %s", rec.Code, tt.wantStatus, rec.Body.String())
 			}
@@ -487,7 +487,7 @@ func TestHandleCodexStopProxy_isIdempotent(t *testing.T) {
 	handler := NewOAuthHandler(nil)
 	for i := range 2 {
 		rec := httptest.NewRecorder()
-		handler.HandleCodexStopProxy(rec, httptest.NewRequest("GET", "/api/oauth/codex/stop-proxy", nil))
+		handler.HandleCodexStopProxy(rec, httptest.NewRequest("POST", "/api/oauth/codex/stop-proxy", nil))
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"success":true`) {
 			t.Errorf("call %d: %d %s", i, rec.Code, rec.Body.String())
 		}

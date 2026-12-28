@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/beevik/etree"
@@ -40,6 +41,10 @@ func (h *Handler) readSAMLSettings() (samlSettings, bool) {
 	if err != nil || raw == nil {
 		return samlSettings{}, false
 	}
+	// Refuse SAML login when authMode is explicitly password-only.
+	if mode := strings.ToLower(strings.TrimSpace(handlerutil.GetString(raw, "authMode"))); mode == "password" {
+		return samlSettings{}, false
+	}
 	cfg := samlSettings{
 		EntryPoint:     strings.TrimSpace(handlerutil.GetString(raw, "samlEntryPoint")),
 		Issuer:         strings.TrimSpace(handlerutil.GetString(raw, "samlIssuer")),
@@ -60,6 +65,10 @@ func (h *Handler) readSAMLSettings() (samlSettings, bool) {
 }
 
 func (h *Handler) HandleSAMLStart(w http.ResponseWriter, r *http.Request) {
+	if raw, err := h.Repo.GetSettingsRaw(); err == nil && raw != nil && auth.TunnelLoginBlocked(r, raw) {
+		redirectToLoginError(w, r, "tunnel_dashboard_disabled")
+		return
+	}
 	cfg, ok := h.readSAMLSettings()
 	if !ok {
 		redirectToLoginError(w, r, "saml_not_configured")
@@ -107,9 +116,15 @@ func (h *Handler) HandleSAMLStart(w http.ResponseWriter, r *http.Request) {
 	encoded := base64.StdEncoding.EncodeToString([]byte(deflated.String()))
 
 	secure := isSecureRequest(r)
+	sameSite := http.SameSiteLaxMode
+	if secure {
+		// Cross-site POST from the IdP to ACS requires SameSite=None; Secure so
+		// the state cookie arrives and InResponseTo can be enforced.
+		sameSite = http.SameSiteNoneMode
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name: samlStateCookie, Value: requestID, Path: "/", HttpOnly: true,
-		Secure: secure, SameSite: http.SameSiteLaxMode, MaxAge: samlFlowMaxAge,
+		Secure: secure, SameSite: sameSite, MaxAge: samlFlowMaxAge,
 	})
 
 	target := cfg.EntryPoint
@@ -121,6 +136,10 @@ func (h *Handler) HandleSAMLStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) HandleSAMLACS(w http.ResponseWriter, r *http.Request) {
+	if raw, err := h.Repo.GetSettingsRaw(); err == nil && raw != nil && auth.TunnelLoginBlocked(r, raw) {
+		redirectToLoginError(w, r, "tunnel_dashboard_disabled")
+		return
+	}
 	storedRequestID, _ := readCookie(r, samlStateCookie)
 	http.SetCookie(w, &http.Cookie{
 		Name: samlStateCookie, Value: "", Path: "/", HttpOnly: true,
@@ -150,6 +169,14 @@ func (h *Handler) HandleSAMLACS(w http.ResponseWriter, r *http.Request) {
 	if !originIsTrustworthy(r) {
 		log.Warn("sso", "saml acs refused: BASE_URL is unset and the request did not arrive over TLS")
 		redirectToLoginError(w, r, "saml_base_url_required")
+		return
+	}
+
+	rawSettings, _ := h.Repo.GetSettingsRaw()
+	allowIdpInitiated, _ := rawSettings["samlAllowIdpInitiated"].(bool)
+	if storedRequestID == "" && !allowIdpInitiated {
+		log.Warn("sso", "saml acs refused: missing state cookie (SP-initiated flow required)")
+		redirectToLoginError(w, r, "saml_invalid_state")
 		return
 	}
 
@@ -199,6 +226,52 @@ type samlAssertionDoc struct {
 	} `xml:"AttributeStatement"`
 }
 
+var (
+	samlReplayMu     sync.Mutex
+	samlSeenIDs      = map[string]time.Time{}
+	samlMaxReplayIDs = 4096
+)
+
+func claimSAMLAssertionID(id string, notOnOrAfter time.Time) bool {
+	if id == "" {
+		return false
+	}
+	now := time.Now().UTC()
+	exp := notOnOrAfter
+	if exp.IsZero() || exp.Before(now) {
+		exp = now.Add(10 * time.Minute)
+	}
+	samlReplayMu.Lock()
+	defer samlReplayMu.Unlock()
+	for k, until := range samlSeenIDs {
+		if now.After(until) {
+			delete(samlSeenIDs, k)
+		}
+	}
+	if _, exists := samlSeenIDs[id]; exists {
+		return false
+	}
+	if len(samlSeenIDs) >= samlMaxReplayIDs {
+		return false
+	}
+	samlSeenIDs[id] = exp
+	return true
+}
+
+func countAssertions(el *etree.Element) int {
+	if el == nil {
+		return 0
+	}
+	n := 0
+	if el.Tag == "Assertion" {
+		n = 1
+	}
+	for _, child := range el.ChildElements() {
+		n += countAssertions(child)
+	}
+	return n
+}
+
 func verifySAMLAssertion(raw []byte, cfg samlSettings, acsURL, expectedRequestID string) (*samlProfile, error) {
 	cert, err := parseSAMLcert(cfg.Cert)
 	if err != nil {
@@ -219,23 +292,28 @@ func verifySAMLAssertion(raw []byte, cfg samlSettings, acsURL, expectedRequestID
 	ctx := dsig.NewDefaultValidationContext(certStore)
 
 	// goxmldsig validates every signed element it finds and refuses a document
-	// whose signature does not cover the element it claims to. A response can
-	// carry a signed Response wrapping an unsigned Assertion, or the reverse;
-	// both are handled by validating what is actually signed and then reading
-	// from the validated tree.
+	// whose signature does not cover the element it claims to.
 	validated, err := ctx.Validate(root)
 	if err != nil {
 		return nil, fmt.Errorf("saml: signature does not verify: %w", err)
 	}
 
+	if statusEls := validated.FindElements("//StatusCode"); len(statusEls) > 0 {
+		val := strings.TrimSpace(statusEls[0].SelectAttrValue("Value", ""))
+		if val != "" && val != "urn:oasis:names:tc:SAML:2.0:status:Success" {
+			return nil, fmt.Errorf("saml: IdP returned non-success status %q", val)
+		}
+	}
+
+	if countAssertions(validated) != 1 {
+		return nil, fmt.Errorf("saml: response must contain exactly one assertion")
+	}
 	assertionEl := findAssertion(validated)
 	if assertionEl == nil {
 		return nil, fmt.Errorf("saml: response carries no assertion")
 	}
 
 	var assertion samlAssertionDoc
-	// etree's Element.WriteTo dereferences the settings pointer, so the element
-	// is serialized through a Document instead.
 	tmp := etree.NewDocument()
 	tmp.SetRoot(assertionEl.Copy())
 	assertionXML, err := tmp.WriteToString()
@@ -246,13 +324,9 @@ func verifySAMLAssertion(raw []byte, cfg samlSettings, acsURL, expectedRequestID
 		return nil, fmt.Errorf("saml: parse assertion: %w", err)
 	}
 
-	// Replay: an assertion from a different login attempt is not this login. The
-	// check is fail-closed — an assertion that does not name the request this
-	// server started was not minted for it, so it cannot be honoured.
+	// Read InResponseTo from the VALIDATED tree (never unvalidated root).
 	if expectedRequestID != "" {
-		// goxmldsig's Validate(root) requires the signature to reference root
-		// itself, so root is already verified when execution reaches here.
-		inResponseTo := findInResponseTo(root)
+		inResponseTo := findInResponseTo(validated)
 		if inResponseTo == "" {
 			return nil, fmt.Errorf("saml: assertion carries no InResponseTo")
 		}
@@ -265,6 +339,10 @@ func verifySAMLAssertion(raw []byte, cfg samlSettings, acsURL, expectedRequestID
 	}
 	if err := checkAudience(assertionEl, acsURL); err != nil {
 		return nil, err
+	}
+	notAfter, _ := time.Parse(time.RFC3339, strings.TrimSpace(assertion.Conditions.NotOnOrAfter))
+	if assertion.ID != "" && !claimSAMLAssertionID(assertion.ID, notAfter) {
+		return nil, fmt.Errorf("saml: assertion ID replay detected")
 	}
 
 	profile := &samlProfile{NameID: strings.TrimSpace(assertion.Subject.NameID)}

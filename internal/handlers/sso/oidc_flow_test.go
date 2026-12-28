@@ -60,6 +60,7 @@ func TestHandleOIDCStart_Flow(t *testing.T) {
 			}
 		}))
 		defer idpServer.Close()
+		setOIDCHTTPClientForTest(t, idpServer.Client())
 
 		t.Setenv("BASE_URL", "https://gateway.example.com")
 		_ = repo.UpdateSettingsRaw(map[string]any{

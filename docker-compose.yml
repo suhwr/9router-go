@@ -10,7 +10,11 @@ services:
         GO_VERSION: ${GO_VERSION:?GO_VERSION is not set - run via make docker, or export GO_VERSION from scripts/go-version.sh}
     container_name: 9router-go
     ports:
-      - "20130:20130"
+      - "127.0.0.1:20130:20130"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - 9router-data:/data
     environment:

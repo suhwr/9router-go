@@ -176,13 +176,13 @@ func TestExpandChatTemplatesMissingParamIs400(t *testing.T) {
 	mustSaveTemplate(t, repo, "greeting", "Hello {{name}} from {{city}}")
 	t.Setenv("9ROUTER_PROMPT_TEMPLATES", "1")
 	_, ok, errMsg := h.expandChatTemplates([]byte(`{"model":"m","messages":[{"role":"user","content":"template://greeting"}],"template_params":{"name":"Ada"}}`))
-	if ok || errMsg != "Missing template parameters: city" {
-		t.Fatalf("missing param = (%v,%q), want Missing template parameters: city", ok, errMsg)
+	if ok || errMsg != "Missing required template parameters" {
+		t.Fatalf("missing param = (%v,%q), want sanitized error", ok, errMsg)
 	}
-	// Several missing slots list in sorted order.
+	// Missing slot errors must not leak internal template parameter names.
 	_, ok, errMsg = h.expandChatTemplates([]byte(`{"model":"m","messages":[{"role":"user","content":"template://greeting"}]}`))
-	if ok || errMsg != "Missing template parameters: city, name" {
-		t.Fatalf("missing params = (%v,%q), want sorted list", ok, errMsg)
+	if ok || errMsg != "Missing required template parameters" {
+		t.Fatalf("missing params = (%v,%q), want sanitized error", ok, errMsg)
 	}
 }
 

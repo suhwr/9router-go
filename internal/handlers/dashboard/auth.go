@@ -60,7 +60,6 @@ func (h *DashboardHandler) HandleAuthLogin(w http.ResponseWriter, r *http.Reques
 	}
 
 	if h.verifyDashboardPassword(payload.Password) {
-		auth.RecordLoginSuccess(ip)
 		// The fresh-install guard runs before ANY post-login branch: a remote
 		// caller on the well-known default must not sidestep it by posting
 		// newPassword together with the default password (issue #2832,
@@ -75,6 +74,27 @@ func (h *DashboardHandler) HandleAuthLogin(w http.ResponseWriter, r *http.Reques
 			})
 			return
 		}
+		// TOTP second factor MUST be verified BEFORE clearing the lockout
+		// bucket or allowing a password change: otherwise a caller with only
+		// the password can brute-force TOTP indefinitely and change the admin
+		// password (revoking all sessions) without the second factor.
+		if auth.TotpEnabled(h.Repo) && !auth.TotpVerifyLogin(h.Repo, payload.TotpCode) {
+			remaining := auth.RecordLoginFail(ip)
+			if locked, retryAfter := auth.LoginLocked(ip); locked {
+				h.RecordLogin(r, http.StatusTooManyRequests, "")
+				writeLoginLocked(w, retryAfter)
+				return
+			}
+			h.RecordLogin(r, http.StatusUnauthorized, "")
+			noStore(w)
+			handlerutil.WriteJSON(w, http.StatusUnauthorized, map[string]any{
+				"error":               "Invalid authenticator code. " + strconv.Itoa(remaining) + " attempt(s) left before lockout.",
+				"remainingBeforeLock": remaining,
+				"totpRequired":        true,
+			})
+			return
+		}
+		auth.RecordLoginSuccess(ip)
 		// `9router-go reset-password` writes the store from another process.
 		// Re-reading the epoch here drops every session from before the reset.
 		h.refreshSessionEpoch()
@@ -88,20 +108,6 @@ func (h *DashboardHandler) HandleAuthLogin(w http.ResponseWriter, r *http.Reques
 				return
 			}
 			raw = settingsOrEmpty(h)
-		}
-		// TOTP second factor (Pro v0.5.109-pro.38 login parity): no session
-		// cookie is issued until the code passes. A backup code (XXXX-XXXX)
-		// works in place of an authenticator code and is consumed on use.
-		if auth.TotpEnabled(h.Repo) && !auth.TotpVerifyLogin(h.Repo, payload.TotpCode) {
-			remaining := auth.RecordLoginFail(ip)
-			h.RecordLogin(r, http.StatusUnauthorized, "")
-			noStore(w)
-			handlerutil.WriteJSON(w, http.StatusUnauthorized, map[string]any{
-				"error":               "Invalid authenticator code. " + strconv.Itoa(remaining) + " attempt(s) left before lockout.",
-				"remainingBeforeLock": remaining,
-				"totpRequired":        true,
-			})
-			return
 		}
 		h.upgradePasswordHash(payload.Password, raw)
 		ttl := auth.SessionTTL(h.Repo)
@@ -158,6 +164,7 @@ func (h *DashboardHandler) HandleAuthLogout(w http.ResponseWriter, r *http.Reque
 	// Audit the logout before clearing the cookie: the actor is read from the
 	// session that is about to disappear.
 	h.RecordLogout(r)
+	auth.RevokeRequestSession(r)
 	auth.ClearCookie(w, r)
 	noStore(w)
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"success": true})

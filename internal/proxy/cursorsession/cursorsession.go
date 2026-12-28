@@ -459,14 +459,16 @@ func TrailerError(payload []byte) (message string, auth bool, ok bool) {
 	return message, code == "ERROR_NOT_LOGGED_IN" || doc.Error.Code == "unauthenticated", true
 }
 
+const maxCursorSessionDecompressedBytes = 16 << 20 // 16 MiB cap against decompression bombs
+
 func gunzip(b []byte) ([]byte, bool) {
 	r, err := gzip.NewReader(bytes.NewReader(b))
 	if err != nil {
 		return nil, false
 	}
 	defer func() { _ = r.Close() }()
-	out, err := io.ReadAll(r)
-	if err != nil {
+	out, err := io.ReadAll(io.LimitReader(r, maxCursorSessionDecompressedBytes+1))
+	if err != nil || len(out) > maxCursorSessionDecompressedBytes {
 		return nil, false
 	}
 	return out, true

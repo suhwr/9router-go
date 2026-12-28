@@ -29,6 +29,7 @@ func webhookReceiver(t *testing.T, count int) (*httptest.Server, chan webhookDel
 		ch <- webhookDelivery{body: payload}
 		w.WriteHeader(http.StatusOK)
 	}))
+	t.Cleanup(webhook.SetHTTPClientForTest(srv.Client()))
 	t.Cleanup(srv.Close)
 	return srv, ch
 }

@@ -173,6 +173,7 @@ fi
 # accounting for every `&`, `=` and `%` in a changelog entry, and one miss
 # there corrupts the message rather than failing visibly.
 payload_file="$(mktemp)"
+trap 'rm -f "$payload_file"' EXIT
 {
   # `&` separates the fields, not a newline. Telegram's form parser ignores a
   # newline-separated body and answers "message text is empty" while the
@@ -190,20 +191,15 @@ payload_file="$(mktemp)"
   fi
 } > "$payload_file"
 
-# --fail is deliberately NOT used. It aborts curl on a 4xx and hands back exit
-# 22 instead of the body, which loses Telegram's own error description — the
-# one line that says whether the token, the chat id or the topic id was
-# wrong. Reading the body and branching on it keeps that message and lets this
-# script own the exit status: a failed notification must look like a failed
-# notification in the job log, not like a curl transport error.
-response="$(curl -sS --max-time 20 \
-  -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+# Pass the bot token URL via stdin (-K -) so it never appears in process argv.
+response="$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TELEGRAM_BOT_TOKEN" | \
+  curl -sS --max-time 20 -K - \
+  -X POST \
   --data-binary "@${payload_file}" \
   -H 'Content-Type: application/x-www-form-urlencoded')" || {
     echo "notify-telegram: could not reach the Telegram API" >&2
     exit 1
   }
-rm -f "$payload_file"
 
 echo "$response"
 case "$response" in

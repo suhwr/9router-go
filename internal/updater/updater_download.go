@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -58,6 +60,9 @@ func PerformSelfUpdate(downloadURL, expectedSHA256 string) error {
 	RecoverInterruptedSwap()
 	if downloadURL == "" {
 		return fmt.Errorf("missing download URL for platform %s_%s", runtime.GOOS, runtime.GOARCH)
+	}
+	if !isAllowedUpdateURL(downloadURL) {
+		return fmt.Errorf("refusing to download update over insecure scheme: %s", downloadURL)
 	}
 	// Renaming over the running executable with no digest is exactly the
 	// unverified install this refuses, so it is checked before any request.
@@ -178,6 +183,28 @@ func PerformSelfUpdate(downloadURL, expectedSHA256 string) error {
 // extractExecutableBytes handles .tar.gz, .zip, and raw binaries.
 // Uses a scoring heuristic to prefer the actual executable binary over
 // README, LICENSE, checksum, or other non-executable files in the archive.
+const maxExtractedBinaryBytes = 200 << 20
+
+func isAllowedUpdateURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return true
+	}
+	if strings.EqualFold(u.Scheme, "http") {
+		h := strings.Trim(strings.ToLower(u.Hostname()), "[]")
+		if h == "localhost" {
+			return true
+		}
+		if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+			return true
+		}
+	}
+	return false
+}
+
 func extractExecutableBytes(data []byte, filenameOrURL string) ([]byte, error) {
 	lower := strings.ToLower(filenameOrURL)
 
@@ -200,8 +227,8 @@ func extractExecutableBytes(data []byte, filenameOrURL string) ([]byte, error) {
 				if header.Typeflag != tar.TypeReg {
 					continue
 				}
-				extracted, err := io.ReadAll(tarReader)
-				if err != nil {
+				extracted, err := io.ReadAll(io.LimitReader(tarReader, maxExtractedBinaryBytes+1))
+				if err != nil || len(extracted) > maxExtractedBinaryBytes {
 					continue
 				}
 				score := scoreArchiveEntry(header.Name, extracted)
@@ -230,9 +257,9 @@ func extractExecutableBytes(data []byte, filenameOrURL string) ([]byte, error) {
 				if err != nil {
 					continue
 				}
-				extracted, err := io.ReadAll(rc)
+				extracted, err := io.ReadAll(io.LimitReader(rc, maxExtractedBinaryBytes+1))
 				_ = rc.Close()
-				if err != nil {
+				if err != nil || len(extracted) > maxExtractedBinaryBytes {
 					continue
 				}
 				score := scoreArchiveEntry(file.Name, extracted)

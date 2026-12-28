@@ -87,13 +87,15 @@ var (
 	insecureClients   = make(map[string]*http.Client)
 )
 
-// strictTLSRequested reports whether the operator opted out of the insecure
-// TLS fallback with STRICT_SSL=true or =1, matching upstream's opt-out. Read
-// per request rather than cached at init: upstream reads process.env on every
-// call, and a test that flips the flag must not need a new process.
+// strictTLSRequested reports whether TLS certificate verification is enforced.
+// It defaults to TRUE (fail-closed) to prevent active MITM downgrade attacks;
+// only an explicit STRICT_SSL=false or STRICT_SSL=0 opts into the insecure retry.
 func strictTLSRequested() bool {
-	v := strings.TrimSpace(os.Getenv("STRICT_SSL"))
-	return v == "true" || v == "1"
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("STRICT_SSL")))
+	if v == "false" || v == "0" {
+		return false
+	}
+	return true
 }
 
 // InsecureClientFor returns the cached client that reaches proxyURL with

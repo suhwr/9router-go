@@ -104,17 +104,14 @@ func TestInboundOversizedBodyIsForwardedUntouched(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			req.ContentLength = tc.length
-			Inbound(store, nil, nil)(next).ServeHTTP(httptest.NewRecorder(), req)
+			rec := httptest.NewRecorder()
+			Inbound(store, nil, nil)(next).ServeHTTP(rec, req)
 
-			if len(seen) != len(body) {
-				t.Fatalf("handler saw %d bytes, want %d", len(seen), len(body))
+			if rec.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("status = %d, want 413 Request Entity Too Large for oversized body under active policy", rec.Code)
 			}
-			if !bytes.Equal(seen, []byte(body)) {
-				t.Error("oversized body was modified in transit")
-			}
-			at := bytes.Index(seen, []byte(tailMarker))
-			if at <= maxScanBody {
-				t.Errorf("tail marker at %d, want past the %d-byte cap", at, maxScanBody)
+			if len(seen) != 0 {
+				t.Fatalf("handler must not see unscanned oversized body, saw %d bytes", len(seen))
 			}
 		})
 	}

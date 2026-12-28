@@ -1,6 +1,8 @@
 package executor
 
 import (
+	"crypto/rand"
+	"math/big"
 	"regexp"
 	"strings"
 	"sync"
@@ -50,32 +52,18 @@ func deepSeekToolNonce(tools []deepSeekToolSpec) string {
 	return string(nonce)
 }
 
-// deepSeekFastRand is a cheap per-call randomness source.
-//
-// crypto/rand would be correct and needless here: the nonce is a prompt binding,
-// not a secret, and upstream derives it from Math.random for the same reason.
-// A package-level xorshift keeps it allocation-free on the hot path.
+// deepSeekFastRand uses crypto/rand so tool-binding nonces are unpredictable
+// across restarts and cannot be precomputed to forge bound tool calls.
 func deepSeekFastRand(n int64) int64 {
-	deepSeekRandStateMu.Lock()
-	state := deepSeekRandState
-	state ^= state << 13
-	state ^= state >> 7
-	state ^= state << 17
-	deepSeekRandState = state
-	deepSeekRandStateMu.Unlock()
 	if n <= 0 {
 		return 0
 	}
-	// The state is signed and its sign bit carries no entropy: shift it out
-	// before the remainder, because a signed remainder of a negative state is
-	// negative — an index out of range.
-	return (state & 0x7fffffffffffffff) % n
+	v, err := rand.Int(rand.Reader, big.NewInt(n))
+	if err != nil {
+		return 0
+	}
+	return v.Int64()
 }
-
-var (
-	deepSeekRandState   int64 = 1
-	deepSeekRandStateMu sync.Mutex
-)
 
 // deepSeekFinalizeBoundCalls applies the binding contract to the calls of one
 // answer, mirroring upstream's finalizeBoundCalls.

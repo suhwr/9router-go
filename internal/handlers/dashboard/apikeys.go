@@ -263,6 +263,9 @@ func (h *DashboardHandler) HandleCreateApiKey(w http.ResponseWriter, r *http.Req
 	}
 	if req.Key == "" {
 		req.Key = "sk-" + strings.ReplaceAll(uuid.New().String(), "-", "")
+	} else if len(strings.TrimSpace(req.Key)) < 16 {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "custom api key must be at least 16 characters")
+		return
 	}
 
 	// The key, its display mask, and any initial ceilings are written

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
+
 	"9router/proxy/internal/auth"
 	"9router/proxy/internal/vault"
 )
@@ -149,5 +151,34 @@ func TestBackupHeaderSharesTheLoginLockout(t *testing.T) {
 	rec := backupAs(t, router, http.MethodGet, "", func(r *http.Request) { r.Header.Set(passwordHeader, "correct-horse") })
 	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("after five wrong guesses the export answered %d, want 401", rec.Code)
+	}
+}
+
+// K-04: reordering connections must never return plaintext credentials.
+func TestReorderConnectionsSanitizesSecrets(t *testing.T) {
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+	if err := repo.CreateProviderConnectionFull(t.Context(), "c1", "openai", "apiKey", "One", nil,
+		`{"apiKey":"sk-secret-reorder-1234","accessToken":"at-secret-1234","refreshToken":"rt-secret-1234","idToken":"id-secret-1234","providerSpecificData":{"cookie":"sess=secret"}}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CreateProviderConnectionFull(t.Context(), "c2", "openai", "apiKey", "Two", nil,
+		`{"apiKey":"sk-secret-reorder-5678"}`); err != nil {
+		t.Fatal(err)
+	}
+	r := chi.NewRouter()
+	r.Post("/api/connections/{id}/reorder", NewDashboardHandler(repo).HandleReorderConnection)
+	req := httptest.NewRequest(http.MethodPost, "/api/connections/c1/reorder", strings.NewReader(`{"direction":"down"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reorder status = %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, secret := range []string{"sk-secret-reorder-1234", "sk-secret-reorder-5678", "at-secret-1234", "rt-secret-1234", "id-secret-1234", "sess=secret"} {
+		if strings.Contains(body, secret) {
+			t.Errorf("reorder response leaked secret %q", secret)
+		}
 	}
 }

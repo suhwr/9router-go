@@ -106,7 +106,7 @@ func Verify(ctx context.Context, repo chainReader, key []byte) (VerifyReport, er
 				e := rows[i]
 				rep.Entries++
 				switch {
-				case entryHash(key, e) != e.Hash:
+				case !hmac.Equal([]byte(entryHash(key, e)), []byte(e.Hash)):
 					rep.addBreak(e, "hash mismatch: row was modified")
 				case prev != nil && e.ChainSeq != prev.ChainSeq+1:
 					rep.addBreak(e, "sequence gap: "+strconv.FormatInt(e.ChainSeq-prev.ChainSeq-1, 10)+" row(s) missing before this one")

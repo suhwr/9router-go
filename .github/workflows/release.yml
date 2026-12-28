@@ -7,8 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 env:
   REGISTRY_IMAGE: luqmenul/9router-go
@@ -123,6 +122,8 @@ jobs:
     name: Build release binaries
     needs: channel
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -399,4 +400,5 @@ jobs:
     uses: ./.github/workflows/dispatch-org.yml
     with:
       tag: ${{ github.ref_name }}
-    secrets: inherit
+    secrets:
+      APP_DISPATCH_TOKEN: ${{ secrets.APP_DISPATCH_TOKEN }}

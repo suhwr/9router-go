@@ -26,7 +26,7 @@ func TestHandleCommandcodeAutoImport_Found(t *testing.T) {
 	}
 
 	handler := NewOAuthHandler(nil)
-	req := httptest.NewRequest("GET", "/api/oauth/commandcode/auto-import", nil)
+	req := httptest.NewRequest("POST", "/api/oauth/commandcode/auto-import", nil)
 	rec := httptest.NewRecorder()
 	handler.HandleCommandcodeAutoImport(rec, req)
 
@@ -64,7 +64,7 @@ func TestHandleCommandcodeAutoImport_MissingFile(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 
 	handler := NewOAuthHandler(nil)
-	req := httptest.NewRequest("GET", "/api/oauth/commandcode/auto-import", nil)
+	req := httptest.NewRequest("POST", "/api/oauth/commandcode/auto-import", nil)
 	rec := httptest.NewRecorder()
 	handler.HandleCommandcodeAutoImport(rec, req)
 
@@ -106,7 +106,7 @@ func TestHandleCommandcodeAutoImport_UnusableFiles(t *testing.T) {
 			}
 
 			handler := NewOAuthHandler(nil)
-			req := httptest.NewRequest("GET", "/api/oauth/commandcode/auto-import", nil)
+			req := httptest.NewRequest("POST", "/api/oauth/commandcode/auto-import", nil)
 			rec := httptest.NewRecorder()
 			handler.HandleCommandcodeAutoImport(rec, req)
 

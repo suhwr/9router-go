@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	json "encoding/json/v2"
@@ -43,8 +44,11 @@ type TotpConfig struct {
 	BackupHashes        []string `json:"backupHashes"`
 	PendingSecret       string   `json:"pendingSecret"`
 	PendingBackupHashes []string `json:"pendingBackupHashes"`
+	LastUsedStep        int64    `json:"lastUsedStep,omitempty"`
 	CreatedAt           string   `json:"createdAt,omitempty"`
 }
+
+var totpMu sync.Mutex
 
 // TotpLoadConfig reads the config, degrading to disabled on any read or parse
 // failure — an unreadable row must not lock the operator out, and a missing
@@ -117,16 +121,14 @@ func TotpCode(secret string, t time.Time) (string, error) {
 	return fmt.Sprintf("%0*d", TotpDigits, code%mod), nil
 }
 
-// VerifyTotp accepts the current step plus one step each side (clock skew).
-// The code must be exactly 6 digits; anything else fails closed.
-func VerifyTotp(secret, code string, t time.Time) bool {
+func verifyTotpStep(secret, code string, t time.Time) (int64, bool) {
 	clean := strings.Join(strings.Fields(strings.TrimSpace(code)), "")
 	if len(clean) != TotpDigits {
-		return false
+		return 0, false
 	}
 	for _, r := range clean {
 		if r < '0' || r > '9' {
-			return false
+			return 0, false
 		}
 	}
 	for delta := -1; delta <= 1; delta++ {
@@ -139,10 +141,17 @@ func VerifyTotp(secret, code string, t time.Time) bool {
 			continue
 		}
 		if subtle.ConstantTimeCompare([]byte(clean), []byte(expected)) == 1 {
-			return true
+			return step.Unix() / TotpStepSeconds, true
 		}
 	}
-	return false
+	return 0, false
+}
+
+// VerifyTotp accepts the current step plus one step each side (clock skew).
+// The code must be exactly 6 digits; anything else fails closed.
+func VerifyTotp(secret, code string, t time.Time) bool {
+	_, ok := verifyTotpStep(secret, code, t)
+	return ok
 }
 
 // GenerateTotpSecret returns a fresh 20-byte base32 secret (Pro parity).
@@ -257,8 +266,10 @@ func TotpDisable(repo *db.Repo, codeOrBackup string) bool {
 }
 
 // TotpConsumeBackupCode verifies a backup code and removes its hash when it
-// matches: single use.
+// matches: single use, serialized under totpMu.
 func TotpConsumeBackupCode(repo *db.Repo, code string) bool {
+	totpMu.Lock()
+	defer totpMu.Unlock()
 	cfg := TotpLoadConfig(repo)
 	if !cfg.Enabled {
 		return false
@@ -292,7 +303,7 @@ func backupHashesInclude(hashes []string, code string) bool {
 
 // TotpVerifyLogin is the login-route check ported from Pro: a code containing a
 // dash is a backup code (consumed on use), anything else must verify against
-// the active secret. An empty code fails.
+// the active secret and strictly advance LastUsedStep to prevent replay.
 func TotpVerifyLogin(repo *db.Repo, code string) bool {
 	code = strings.TrimSpace(code)
 	if code == "" {
@@ -301,6 +312,16 @@ func TotpVerifyLogin(repo *db.Repo, code string) bool {
 	if strings.Contains(code, "-") {
 		return TotpConsumeBackupCode(repo, code)
 	}
+	totpMu.Lock()
+	defer totpMu.Unlock()
 	cfg := TotpLoadConfig(repo)
-	return VerifyTotp(cfg.Secret, code, time.Now())
+	if !cfg.Enabled || cfg.Secret == "" {
+		return false
+	}
+	step, ok := verifyTotpStep(cfg.Secret, code, time.Now())
+	if !ok || step <= cfg.LastUsedStep {
+		return false
+	}
+	cfg.LastUsedStep = step
+	return totpSaveConfig(repo, cfg) == nil
 }

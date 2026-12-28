@@ -16,7 +16,7 @@ import (
 // corporate middlebox that re-signs TLS presents a certificate no public root
 // vouches for. The request must still get through, exactly once more.
 func TestDoRequestRetriesWithInsecureTLS(t *testing.T) {
-	t.Setenv("STRICT_SSL", "")
+	t.Setenv("STRICT_SSL", "false")
 	t.Setenv("ALLOW_PRIVATE_NETWORKING", "true")
 
 	var hits atomic.Int64
@@ -184,7 +184,7 @@ func TestInsecureClientKeepsCurveFallbacks(t *testing.T) {
 // new process.
 func TestStrictTLSRequestedFollowsEnv(t *testing.T) {
 	cases := map[string]bool{
-		"":      false,
+		"":      true,
 		"0":     false,
 		"false": false,
 		"true":  true,

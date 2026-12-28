@@ -243,9 +243,89 @@ func SignWith(secret string, now time.Time, extra SessionClaims, ttl time.Durati
 	return signingInput + "." + b64(mac.Sum(nil)), nil
 }
 
+var (
+	revokedTokensMu sync.Mutex
+	revokedTokens   = map[string]int64{} // sha256(token) -> expiry unix (0 => 24h TTL)
+)
+
+const maxRevokedTokens = 10000
+
+func tokenDigest(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// RevokeToken records a logged-out JWT hash in memory so replaying the cookie
+// before its exp fails immediately.
+func RevokeToken(token string) {
+	if token == "" {
+		return
+	}
+	now := time.Now().Unix()
+	exp := now + int64(TokenTTL.Seconds())
+	if parts := strings.Split(token, "."); len(parts) == 3 {
+		if raw, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {
+			var c SessionClaims
+			if json.Unmarshal(raw, &c) == nil && c.Exp > now {
+				exp = c.Exp
+			}
+		}
+	}
+	key := tokenDigest(token)
+	revokedTokensMu.Lock()
+	defer revokedTokensMu.Unlock()
+	if len(revokedTokens) >= maxRevokedTokens {
+		for k, v := range revokedTokens {
+			if v <= now {
+				delete(revokedTokens, k)
+			}
+		}
+		if len(revokedTokens) >= maxRevokedTokens {
+			var oldestK string
+			var oldestV int64
+			for k, v := range revokedTokens {
+				if oldestK == "" || v < oldestV {
+					oldestK, oldestV = k, v
+				}
+			}
+			delete(revokedTokens, oldestK)
+		}
+	}
+	revokedTokens[key] = exp
+}
+
+// RevokeRequestSession revokes the session cookie carried by r, if present.
+func RevokeRequestSession(r *http.Request) {
+	if r == nil {
+		return
+	}
+	if c, err := r.Cookie(CookieName); err == nil && c.Value != "" {
+		RevokeToken(c.Value)
+	}
+}
+
+func isTokenRevoked(token string) bool {
+	if token == "" {
+		return false
+	}
+	key := tokenDigest(token)
+	now := time.Now().Unix()
+	revokedTokensMu.Lock()
+	defer revokedTokensMu.Unlock()
+	exp, ok := revokedTokens[key]
+	if !ok {
+		return false
+	}
+	if exp <= now {
+		delete(revokedTokens, key)
+		return false
+	}
+	return true
+}
+
 // Verify checks a session token's signature, authenticated claim and expiry.
 func Verify(token, secret string) bool {
-	if token == "" || secret == "" {
+	if token == "" || secret == "" || isTokenRevoked(token) {
 		return false
 	}
 	parts := strings.Split(token, ".")
@@ -297,7 +377,7 @@ func SessionClaimSet(r *http.Request) *SessionClaims {
 }
 
 func decodeClaims(token, secret string) *SessionClaims {
-	if token == "" || secret == "" {
+	if token == "" || secret == "" || isTokenRevoked(token) {
 		return nil
 	}
 	parts := strings.Split(token, ".")
@@ -328,10 +408,10 @@ func decodeClaims(token, secret string) *SessionClaims {
 	return &claims
 }
 
-// secureCookie mirrors upstream shouldUseSecureCookie: secure when forced by
-// env, or when the request reached us over HTTPS via a reverse proxy.
+// secureCookie sets Secure when forced by env, when served directly over TLS,
+// or when X-Forwarded-Proto: https arrives from a configured trusted proxy.
 func secureCookie(r *http.Request) bool {
-	if strings.EqualFold(r.Header.Get("x-forwarded-proto"), "https") {
+	if r != nil && (r.TLS != nil || (RequestIsFromTrustedProxy(r) && strings.EqualFold(r.Header.Get("x-forwarded-proto"), "https"))) {
 		return true
 	}
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("AUTH_COOKIE_SECURE")), "true")

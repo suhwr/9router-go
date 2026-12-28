@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"9router/proxy/internal/log"
+	"9router/proxy/internal/proxy"
 )
 
 // DefaultInterval is how often a heartbeat is pushed when the operator has not
@@ -18,6 +19,14 @@ import (
 const DefaultInterval = 60 * time.Second
 
 const pushTimeout = 10 * time.Second
+
+var defaultUptimeHTTPClient = &http.Client{
+	Transport: proxy.NewStrictSafeRoundTripper(),
+	Timeout:   pushTimeout,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 // Config is the operator's monitoring settings.
 type Config struct {
@@ -83,7 +92,7 @@ func (p *HTTPPusher) Push(ctx context.Context, status, msg string) error {
 	}
 	client := p.Client
 	if client == nil {
-		client = &http.Client{Timeout: pushTimeout}
+		client = defaultUptimeHTTPClient
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {

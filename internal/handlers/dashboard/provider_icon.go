@@ -324,11 +324,13 @@ func providerIconCandidateOrigins(rawBaseURL string) []string {
 	return out
 }
 
+var iconAssertPublicURL = handlerutil.AssertPublicURL
+
 func isAllowedIconTarget(ctx context.Context, rawURL, baseHost string, allowPrivate bool) bool {
 	if !isValidHTTPURL(rawURL) || handlerutil.IsCloudMetadataURL(ctx, rawURL) {
 		return false
 	}
-	if err := handlerutil.AssertPublicURL(rawURL); err == nil {
+	if err := iconAssertPublicURL(rawURL); err == nil {
 		return true
 	}
 	if !allowPrivate || baseHost == "" {

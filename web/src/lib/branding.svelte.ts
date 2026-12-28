@@ -30,8 +30,23 @@ function initStoredAccent(): string {
   return localStorage.getItem(ACCENT_COLOR_KEY) || ''
 }
 
+function readEmbeddedBranding(): Partial<BrandConfig> {
+  if (typeof document !== 'undefined') {
+    const el = document.getElementById('initial-branding')
+    if (el?.textContent) {
+      try {
+        const parsed = JSON.parse(el.textContent)
+        if (parsed && typeof parsed === 'object') return parsed as Partial<BrandConfig>
+      } catch {
+        // Ignore malformed embedded branding JSON.
+      }
+    }
+  }
+  return (typeof window !== 'undefined' && window.__INITIAL_BRANDING__) || {}
+}
+
 function initInitialBrand(): BrandConfig {
-  const initial = (typeof window !== 'undefined' && window.__INITIAL_BRANDING__) || {}
+  const initial = readEmbeddedBranding()
   const storedAccent = initStoredAccent()
   return {
     ...initial,

@@ -108,7 +108,8 @@ func decodeVerifier(encoded string) (memory uint32, iterations uint32, paralleli
 	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" {
 		return 0, 0, 0, nil, nil, false
 	}
-	if !strings.HasPrefix(parts[2], "v=") {
+	var ver int
+	if _, err := fmt.Sscanf(parts[2], "v=%d", &ver); err != nil || ver != argon2.Version {
 		return 0, 0, 0, nil, nil, false
 	}
 	var mem, t uint64
@@ -116,12 +117,23 @@ func decodeVerifier(encoded string) (memory uint32, iterations uint32, paralleli
 	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &mem, &t, &p); err != nil {
 		return 0, 0, 0, nil, nil, false
 	}
+	// Cap PHC parameters to prevent memory/CPU exhaustion on untrusted rows.
+	const (
+		maxMemoryKiB   = 256 * 1024 // 256 MiB
+		maxIterations  = 10
+		maxParallelism = 16
+		maxSaltBytes   = 128
+		maxKeyBytes    = 128
+	)
+	if mem == 0 || mem > maxMemoryKiB || t == 0 || t > maxIterations || p == 0 || p > maxParallelism {
+		return 0, 0, 0, nil, nil, false
+	}
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
-	if err != nil || len(salt) == 0 {
+	if err != nil || len(salt) == 0 || len(salt) > maxSaltBytes {
 		return 0, 0, 0, nil, nil, false
 	}
 	want, err = base64.RawStdEncoding.DecodeString(parts[5])
-	if err != nil || len(want) == 0 {
+	if err != nil || len(want) == 0 || len(want) > maxKeyBytes {
 		return 0, 0, 0, nil, nil, false
 	}
 	return uint32(mem), uint32(t), uint8(p), salt, want, true

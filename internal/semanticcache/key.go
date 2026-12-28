@@ -19,12 +19,25 @@ import (
 // every pre-steer key byte-identical. namespace segments the key per caller
 // (the X-9Router-Cache-Namespace control, #2687); an empty namespace adds
 // nothing either, so session scoping is never replaced — only layered on top.
+// BuildCacheKey generates a deterministic, collision-resistant cache key.
+// Callers serving multi-tenant traffic must use BuildCacheKeyForTenant.
 func BuildCacheKey(sessionID string, req *translator.OpenAIRequest, steer []byte, namespace string) string {
+	return BuildCacheKeyForTenant("", sessionID, req, steer, namespace)
+}
+
+// BuildCacheKeyForTenant isolates cache entries by authenticated API key ID
+// (tenantID) in addition to sessionID, namespace, steer, model, and prompt fields.
+func BuildCacheKeyForTenant(tenantID, sessionID string, req *translator.OpenAIRequest, steer []byte, namespace string) string {
 	if req == nil {
 		return ""
 	}
 
 	h := keyedhash.NewHash()
+
+	// Mandatory tenant isolation segment when authenticated.
+	if tenantID != "" {
+		writeFramed(h, "tenant", []byte(tenantID))
+	}
 
 	// Tenant / session isolation
 	if sessionID != "" {
@@ -76,6 +89,9 @@ func BuildCacheKey(sessionID string, req *translator.OpenAIRequest, steer []byte
 				// the hash too: two requests that differ only in their image bytes
 				// would otherwise share a key and serve each other's responses.
 				writeContentBlock(h, blockType, text, nestedString(bm, "image_url", "url"), nestedString(bm, "file", "file_data"))
+				if blockType == "input_audio" {
+					writeFramed(h, "input_audio", []byte(nestedString(bm, "input_audio", "data")+":"+nestedString(bm, "input_audio", "format")))
+				}
 			}
 		}
 	}

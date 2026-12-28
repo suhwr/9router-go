@@ -37,7 +37,7 @@ if ($arch -ne 'AMD64') {
 
 $Asset = '9router-go-windows-amd64.exe'
 if ($Version -eq 'latest') {
-  $Url = "https://github.com/$Repo/releases/latest/download/$Asset"
+  $BaseUrl = "https://github.com/$Repo/releases/latest/download"
 } elseif ($Version -eq 'exp' -or $Version -eq 'experimental') {
   # GitHub's releases/latest skips pre-releases. Resolve the newest one by
   # publish date (the API orders by created_at, which can put a late-published
@@ -48,10 +48,12 @@ if ($Version -eq 'latest') {
     Sort-Object -Property published_at -Descending | Select-Object -First 1
   if (-not $exp) { throw "No experimental pre-release found — see https://github.com/$Repo/releases" }
   Write-Info "newest experimental release: $($exp.tag_name)"
-  $Url = "https://github.com/$Repo/releases/download/$($exp.tag_name)/$Asset"
+  $BaseUrl = "https://github.com/$Repo/releases/download/$($exp.tag_name)"
 } else {
-  $Url = "https://github.com/$Repo/releases/download/$Version/$Asset"
+  $BaseUrl = "https://github.com/$Repo/releases/download/$Version"
 }
+$Url = "$BaseUrl/$Asset"
+$SumsUrl = "$BaseUrl/SHA256SUMS.txt"
 
 if (Get-Process -Name '9router-go' -ErrorAction SilentlyContinue) {
   throw '9router-go is currently running — stop it first (Ctrl+C in its terminal), then re-run the installer.'
@@ -61,11 +63,27 @@ if (-not (Test-Path $InstallDir)) {
   New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 }
 $Dest = Join-Path $InstallDir '9router-go.exe'
-$Tmp = Join-Path $env:TEMP '9router-go-download.exe'
+$TempDir = Join-Path $env:TEMP ("9router-go-" + [System.Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
+$Tmp = Join-Path $TempDir $Asset
+$SumsPath = Join-Path $TempDir 'SHA256SUMS.txt'
 
-Write-Info "downloading $Url ..."
-Invoke-WebRequest -Uri $Url -OutFile $Tmp -UseBasicParsing
-Move-Item -Path $Tmp -Destination $Dest -Force
+try {
+  Write-Info "downloading $Url ..."
+  Invoke-WebRequest -Uri $Url -OutFile $Tmp -UseBasicParsing
+  Write-Info "verifying SHA256SUMS.txt ..."
+  Invoke-WebRequest -Uri $SumsUrl -OutFile $SumsPath -UseBasicParsing
+  $expectedLine = Get-Content $SumsPath | Where-Object { $_ -match ("\s\*?" + [regex]::Escape($Asset) + "$") } | Select-Object -First 1
+  if (-not $expectedLine) { throw "Checksum entry for $Asset not found in SHA256SUMS.txt" }
+  $expectedHash = ($expectedLine -split '\s+')[0].ToLowerInvariant()
+  $actualHash = (Get-FileHash -Path $Tmp -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($actualHash -ne $expectedHash) {
+    throw "SHA-256 mismatch for $Asset (expected $expectedHash, got $actualHash)"
+  }
+  Move-Item -Path $Tmp -Destination $Dest -Force
+} finally {
+  if (Test-Path $TempDir) { Remove-Item -Path $TempDir -Recurse -Force -ErrorAction SilentlyContinue }
+}
 
 # Add install dir to the *user* PATH so `9router-go` works in new terminals.
 $currentUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')

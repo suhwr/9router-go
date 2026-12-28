@@ -248,7 +248,8 @@ var geminiWebImageClient = sync.OnceValue(func() *http.Client {
 })
 
 var geminiWebConfiguredImageClient = sync.OnceValue(func() *http.Client {
-	return newGeminiWebImageClient(proxy.NewSafeTransport())
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	return newGeminiWebImageClient(tr)
 })
 
 func newGeminiWebImageClient(transport *http.Transport) *http.Client {
@@ -401,6 +402,10 @@ func (s *geminiWebSession) uploadResumable(ctx context.Context, image geminiWebI
 	if uploadURL == "" {
 		return geminiWebAttachment{}, fmt.Errorf("gemini-web: the resumable upload returned no target URL")
 	}
+	if parsedUpload, parseErr := url.Parse(uploadURL); parseErr != nil ||
+		(!isTrustedGoogleHost(parsedUpload) && !geminiWebConfiguredImageOrigin(parsedUpload, s.endpoints.origin)) {
+		return geminiWebAttachment{}, fmt.Errorf("gemini-web: untrusted resumable upload target URL refused")
+	}
 	putHeaders := map[string]string{
 		"content-type":          "application/x-www-form-urlencoded;charset=UTF-8",
 		"origin":                s.endpoints.origin,
@@ -431,11 +436,22 @@ func (s *geminiWebSession) uploadResumable(ctx context.Context, image geminiWebI
 	return geminiWebAttachment{Path: path, Name: image.Name}, nil
 }
 
+func sanitizeGeminiWebMIME(raw string) string {
+	cleaned := strings.NewReplacer("\r", "", "\n", "").Replace(strings.TrimSpace(raw))
+	if semi := strings.IndexByte(cleaned, ';'); semi >= 0 {
+		cleaned = strings.TrimSpace(cleaned[:semi])
+	}
+	if !strings.HasPrefix(strings.ToLower(cleaned), "image/") {
+		return "application/octet-stream"
+	}
+	return cleaned
+}
+
 func geminiWebMultipartBody(boundary string, image geminiWebImage) string {
 	var b strings.Builder
 	b.WriteString("--" + boundary + "\r\n")
-	b.WriteString("Content-Disposition: form-data; name=\"file\"; filename=\"" + image.Name + "\"\r\n")
-	b.WriteString("Content-Type: " + image.MIME + "\r\n\r\n")
+	b.WriteString("Content-Disposition: form-data; name=\"file\"; filename=\"" + sanitizedGeminiWebFileName(image.Name) + "\"\r\n")
+	b.WriteString("Content-Type: " + sanitizeGeminiWebMIME(image.MIME) + "\r\n\r\n")
 	b.Write(image.Data)
 	b.WriteString("\r\n--" + boundary + "--\r\n")
 	return b.String()

@@ -10,6 +10,7 @@ import (
 
 	"9router/proxy/internal/db"
 	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/middleware"
 )
 
 // FileHandler handles file-related API endpoints for batch processing.
@@ -21,12 +22,19 @@ func NewFileHandler(repo *db.Repo) *FileHandler {
 	return &FileHandler{repo: repo}
 }
 
+func requestAPIKeyID(r *http.Request) string {
+	if k := middleware.GetAuthenticatedApiKey(r); k != nil {
+		return k.ID
+	}
+	return ""
+}
+
 func (h *FileHandler) HandleCreateFile(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	err := r.ParseMultipartForm(32 << 20) // 32 MB max
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Failed to parse multipart form: "+err.Error())
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Failed to parse multipart form")
 		return
 	}
 	defer func() {
@@ -49,7 +57,7 @@ func (h *FileHandler) HandleCreateFile(w http.ResponseWriter, r *http.Request) {
 
 	content, err := io.ReadAll(file)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to read file content: "+err.Error())
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to read file content")
 		return
 	}
 
@@ -58,6 +66,7 @@ func (h *FileHandler) HandleCreateFile(w http.ResponseWriter, r *http.Request) {
 
 	f := &db.File{
 		ID:        fileID,
+		APIKeyID:  requestAPIKeyID(r),
 		Filename:  header.Filename,
 		Bytes:     int64(len(content)),
 		Purpose:   purpose,
@@ -66,7 +75,7 @@ func (h *FileHandler) HandleCreateFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.repo.SaveFile(ctx, f); err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to save file: "+err.Error())
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to save file")
 		return
 	}
 
@@ -87,9 +96,9 @@ func (h *FileHandler) HandleListFiles(w http.ResponseWriter, r *http.Request) {
 
 	purpose := r.URL.Query().Get("purpose")
 
-	files, err := h.repo.ListFiles(ctx, purpose)
+	files, err := h.repo.ListFilesForKey(ctx, requestAPIKeyID(r), purpose)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to list files: "+err.Error())
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to list files")
 		return
 	}
 
@@ -126,12 +135,12 @@ func (h *FileHandler) HandleGetFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	f, err := h.repo.GetFile(ctx, fileID)
-	if err != nil {
-		if errors.Is(err, db.ErrFileNotFound) {
+	if err != nil || (f != nil && f.APIKeyID != requestAPIKeyID(r)) {
+		if err == nil || errors.Is(err, db.ErrFileNotFound) {
 			handlerutil.WriteJSONError(w, http.StatusNotFound, "File not found")
 			return
 		}
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to get file: "+err.Error())
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to get file")
 		return
 	}
 
@@ -159,17 +168,19 @@ func (h *FileHandler) HandleGetFileContent(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	content, err := h.repo.GetFileContent(ctx, fileID)
+	content, err := h.repo.GetFileContentForKey(ctx, fileID, requestAPIKeyID(r))
 	if err != nil {
 		if errors.Is(err, db.ErrFileNotFound) {
 			handlerutil.WriteJSONError(w, http.StatusNotFound, "File not found")
 			return
 		}
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to get file content: "+err.Error())
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to get file content")
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/binary")
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Disposition", "attachment")
 	_, _ = w.Write(content)
 }
 
@@ -185,13 +196,13 @@ func (h *FileHandler) HandleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err := h.repo.DeleteFile(ctx, fileID)
+	err := h.repo.DeleteFileForKey(ctx, fileID, requestAPIKeyID(r))
 	if err != nil {
 		if errors.Is(err, db.ErrFileNotFound) {
 			handlerutil.WriteJSONError(w, http.StatusNotFound, "File not found")
 			return
 		}
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to delete file: "+err.Error())
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to delete file")
 		return
 	}
 

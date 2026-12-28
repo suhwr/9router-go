@@ -404,10 +404,14 @@ func TestBuildArgs(t *testing.T) {
 	t.Run("named tunnel", func(t *testing.T) {
 		args := buildArgs(SpawnOptions{QuickTunnel: false, Token: "tok-123"})
 		joined := strings.Join(args, " ")
-		for _, want := range []string{"tunnel run", "--dns-resolver-addrs 1.1.1.1:53", "--token tok-123"} {
+		for _, want := range []string{"tunnel run", "--dns-resolver-addrs 1.1.1.1:53"} {
 			if !strings.Contains(joined, want) {
 				t.Errorf("named-tunnel args %q missing %q", joined, want)
 			}
+		}
+		// Security: token is passed via TUNNEL_TOKEN env var, never on argv.
+		if strings.Contains(joined, "--token") || strings.Contains(joined, "tok-123") {
+			t.Errorf("named-tunnel args must not expose token on argv: %q", joined)
 		}
 	})
 }

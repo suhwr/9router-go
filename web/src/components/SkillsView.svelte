@@ -1,6 +1,7 @@
 <script lang="ts">
   import { copyToClipboard } from '../lib/clipboard'
   import { api, type FeaturedSkill, type SkillSearchHit } from '../api/client'
+  import { safeHttpsUrl } from '../lib/safeUrl'
 
   interface Skill {
     id: string
@@ -291,7 +292,7 @@
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-2 flex-wrap">
             <a
-              href={hit.url}
+              href={safeHttpsUrl(hit.url) || '#'}
               target="_blank"
               rel="noreferrer"
               class="text-xs font-semibold text-text-main hover:text-brand-500 transition-colors truncate"

@@ -11,8 +11,18 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 
+	"9router/proxy/internal/auth"
 	"9router/proxy/internal/db"
 )
+
+type mcpGatewayPrivilegedKey struct{}
+
+func mcpGatewayPrivileged(ctx context.Context) bool {
+	if v, ok := ctx.Value(mcpGatewayPrivilegedKey{}).(bool); ok {
+		return v
+	}
+	return false
+}
 
 const mcpProtocolVersion = "2024-11-05"
 
@@ -143,7 +153,11 @@ func (s *MCPServer) HandlePOST(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, rpcErr := s.dispatch(r.Context(), &req)
+	privileged := auth.SessionValid(r) ||
+		auth.ValidCLIToken(r.Header.Get(auth.CLITokenHeader)) ||
+		(s.repo != nil && !auth.LoginRequiredFor(s.repo, r))
+	ctx := context.WithValue(r.Context(), mcpGatewayPrivilegedKey{}, privileged)
+	result, rpcErr := s.dispatch(ctx, &req)
 	if rpcErr != nil {
 		s.writeMCP(w, s.errorResponse(req.ID, rpcErr.Code, rpcErr.Message))
 		return
@@ -238,12 +252,24 @@ func (s *MCPServer) handleToolsCall(ctx context.Context, rawParams jsontext.Valu
 	case "headroom_stats":
 		return s.toolStats()
 	case "gateway_list_combos":
+		if !mcpGatewayPrivileged(ctx) {
+			return nil, rpcError(mcpErrInvalidReq, "dashboard session or CLI token required for gateway tools")
+		}
 		return s.toolListCombos(ctx)
 	case "gateway_list_providers":
+		if !mcpGatewayPrivileged(ctx) {
+			return nil, rpcError(mcpErrInvalidReq, "dashboard session or CLI token required for gateway tools")
+		}
 		return s.toolListProviders(ctx)
 	case "gateway_usage_summary":
+		if !mcpGatewayPrivileged(ctx) {
+			return nil, rpcError(mcpErrInvalidReq, "dashboard session or CLI token required for gateway tools")
+		}
 		return s.toolUsageSummary(params.Arguments)
 	case "gateway_health":
+		if !mcpGatewayPrivileged(ctx) {
+			return nil, rpcError(mcpErrInvalidReq, "dashboard session or CLI token required for gateway tools")
+		}
 		return s.toolGatewayHealth(ctx)
 	case "":
 		return nil, rpcError(mcpErrInvalidParams, "missing tool name")

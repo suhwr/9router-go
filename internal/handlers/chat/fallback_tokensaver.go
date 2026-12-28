@@ -20,18 +20,11 @@ func (h *ChatHandler) claudeCacheTTL() string {
 }
 
 func (h *ChatHandler) applyTokenSavers(ctx context.Context, body []byte, claudeNative bool, provider, model, keyID string) ([]byte, int, int, int, string) {
-	// X-9Router-Token-Saver: off|0|false|bypass opts the whole request out of
-	// every token saver — RTK, Caveman, Ponytail, ADHD, Headroom, system prompt
-	// prefix/suffix — and the body is forwarded untouched with 0 tokens saved.
-	if TokenSaverBypassEnabled(ctx) {
-		return body, 0, 0, 0, ""
-	}
 	if h.TokenSaver == nil {
 		return body, 0, 0, 0, ""
 	}
-	// Prompt-injection guard: tag (never block) flagged user content. Early
-	// detection here means operators can see abuse before it reaches upstream.
-	// Toggle via settings.injectionGuardEnabled (off bypasses the scan).
+	// Prompt-injection guard ALWAYS runs regardless of X-9Router-Token-Saver: bypass
+	// so untrusted clients can never disable security scanning with a request header.
 	if h.TokenSaver.InjectionGuardEnabled() {
 		if inj := tokensaver.DetectInjection(body); inj.Flagged {
 			log.Warn("guard", "prompt injection flagged", "reasons", inj.Reasons, "messageId", inj.MessageID)
@@ -40,7 +33,10 @@ func (h *ChatHandler) applyTokenSavers(ctx context.Context, body []byte, claudeN
 	out := body
 	var origTokens, savedTokens, savedPct int
 	var rtkCategoryCounts string
-	if h.TokenSaver.ReaAllowEnabled() {
+	// X-9Router-Token-Saver: off|0|false|bypass skips compression savers only;
+	// operator security controls (injection guard & global system prompt) stay active.
+	if !TokenSaverBypassEnabled(ctx) {
+		if h.TokenSaver.ReaAllowEnabled() {
 		format := detectReaFormat(out, claudeNative)
 		if next, did := tokensaver.ApplyReaAllow(out, format); did {
 			out = next
@@ -268,6 +264,7 @@ func (h *ChatHandler) applyTokenSavers(ctx context.Context, body []byte, claudeN
 				out = next
 			}
 		}
+	}
 	}
 	// Global system prompt, last in the chain so the prefix stays the first
 	// thing the model reads and the suffix its last word — after every style

@@ -192,17 +192,23 @@ func cursorDecodeFrames(buf []byte) (frames []cursorFrame, rest []byte) {
 	return frames, buf
 }
 
+const cursorMaxDecompressedBytes = 32 << 20 // 32 MiB cap against decompression bombs
+
+func cursorReadAllLimited(r io.Reader) ([]byte, bool) {
+	out, err := io.ReadAll(io.LimitReader(r, cursorMaxDecompressedBytes+1))
+	if err != nil || len(out) > cursorMaxDecompressedBytes {
+		return nil, false
+	}
+	return out, true
+}
+
 func cursorGunzip(b []byte) ([]byte, bool) {
 	r, err := gzip.NewReader(bytes.NewReader(b))
 	if err != nil {
 		return nil, false
 	}
 	defer func() { _ = r.Close() }()
-	out, err := io.ReadAll(r)
-	if err != nil {
-		return nil, false
-	}
-	return out, true
+	return cursorReadAllLimited(r)
 }
 
 // cursorDecompressPayload mirrors upstream decompressPayload: a GZIP-flagged
@@ -229,19 +235,13 @@ func cursorZlibInflate(b []byte) ([]byte, bool) {
 		return nil, false
 	}
 	defer func() { _ = r.Close() }()
-	out, err := io.ReadAll(r)
-	if err != nil {
-		return nil, false
-	}
-	return out, true
+	return cursorReadAllLimited(r)
 }
 
 func cursorRawInflate(b []byte) ([]byte, bool) {
-	out, err := io.ReadAll(flate.NewReader(bytes.NewReader(b)))
-	if err != nil {
-		return nil, false
-	}
-	return out, true
+	r := flate.NewReader(bytes.NewReader(b))
+	defer func() { _ = r.Close() }()
+	return cursorReadAllLimited(r)
 }
 
 // Field numbers, upstream FIELD map in cursorProtobuf.js.

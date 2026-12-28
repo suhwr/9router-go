@@ -45,7 +45,7 @@ func Export(ctx context.Context, sqlitePath, outDir string) ([]string, error) {
 	if err := db.PingContext(ctx); err != nil {
 		return nil, fmt.Errorf("dbmigrate: sqlite %s unreachable: %w", sqlitePath, err)
 	}
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
+	if err := os.MkdirAll(outDir, 0o700); err != nil {
 		return nil, fmt.Errorf("dbmigrate: create out dir: %w", err)
 	}
 	tables, err := userTables(ctx, db)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -39,8 +40,8 @@ func (h *DashboardHandler) HandleGeminiWebImportChrome(w http.ResponseWriter, r 
 	defer cancel()
 
 	profile := strings.TrimSpace(request.Profile)
-	if strings.Contains(profile, "..") {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, "profile must not contain path traversal segments")
+	if isUnsafeChromeProfileHint(profile) {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "profile must be a browser or profile name, not a filesystem path")
 		return
 	}
 	dbPath, err := browserCookiesFindDB(profile)
@@ -105,4 +106,13 @@ func importChromeWarning(dbPath string, result *browsercookies.Result) string {
 			"this router renews — sign in through a throwaway browser instead, or close the browser first"
 	}
 	return ""
+}
+
+func isUnsafeChromeProfileHint(profile string) bool {
+	if profile == "" {
+		return false
+	}
+	return filepath.IsAbs(profile) ||
+		strings.Contains(profile, "..") ||
+		strings.ContainsAny(profile, `/\`)
 }

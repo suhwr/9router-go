@@ -25,10 +25,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  # contents: write lets the build commit a regenerated wiki/team.md back to
-  # main when the contributors list moved. The push carries GITHUB_TOKEN, which
-  # by design does not re-trigger workflows, so this cannot loop.
-  contents: write
+  contents: read
 
 concurrency:
   group: pages-${{ github.ref }}
@@ -37,6 +34,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

@@ -151,6 +151,9 @@ func TestProxyPoolTestAllBackgroundRun(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer relay.Close()
+	prevRelayClient := relayProbeHTTPClient
+	relayProbeHTTPClient = relay.Client()
+	t.Cleanup(func() { relayProbeHTTPClient = prevRelayClient })
 
 	h := NewDashboardHandler(repo)
 	h.PrimaryProbeURL = probe.URL + "/primary"

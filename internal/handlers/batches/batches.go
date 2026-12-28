@@ -34,7 +34,7 @@ func (h *BatchHandler) HandleCreateBatch(w http.ResponseWriter, r *http.Request)
 
 	var req CreateBatchRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Invalid JSON: "+err.Error())
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
 
@@ -50,18 +50,20 @@ func (h *BatchHandler) HandleCreateBatch(w http.ResponseWriter, r *http.Request)
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Missing required field: completion_window")
 		return
 	}
-	if _, err := h.repo.GetFile(ctx, req.InputFileID); err != nil {
-		if errors.Is(err, db.ErrFileNotFound) {
+	apiKeyID := requestAPIKeyID(r)
+	f, err := h.repo.GetFile(ctx, req.InputFileID)
+	if err != nil || f == nil || f.APIKeyID != apiKeyID {
+		if err == nil || errors.Is(err, db.ErrFileNotFound) {
 			handlerutil.WriteJSONError(w, http.StatusBadRequest, "Invalid file_id: file not found")
 			return
 		}
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to validate input file: "+err.Error())
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to validate input file")
 		return
 	}
 
-	batch, err := h.repo.CreateBatch(ctx, req.InputFileID, req.Endpoint, req.CompletionWindow, req.Metadata)
+	batch, err := h.repo.CreateBatchForKey(ctx, apiKeyID, req.InputFileID, req.Endpoint, req.CompletionWindow, req.Metadata)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to create batch: "+err.Error())
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to create batch")
 		return
 	}
 
@@ -75,7 +77,7 @@ func (h *BatchHandler) HandleListBatches(w http.ResponseWriter, r *http.Request)
 	limit := 20
 	if v := r.URL.Query().Get("limit"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			limit = n
+			limit = min(n, 100)
 		}
 	}
 
@@ -83,14 +85,16 @@ func (h *BatchHandler) HandleListBatches(w http.ResponseWriter, r *http.Request)
 	status := r.URL.Query().Get("status")
 
 	filter := db.BatchFilter{
-		Limit:  limit,
-		After:  after,
-		Status: status,
+		Limit:    limit,
+		After:    after,
+		Status:   status,
+		APIKeyID: requestAPIKeyID(r),
+		ScopeKey: true,
 	}
 
 	batches, err := h.repo.ListBatches(ctx, filter)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to list batches: "+err.Error())
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to list batches")
 		return
 	}
 
@@ -121,10 +125,10 @@ func (h *BatchHandler) HandleGetBatch(w http.ResponseWriter, r *http.Request) {
 
 	batch, err := h.repo.GetBatch(ctx, batchID)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to get batch: "+err.Error())
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to get batch")
 		return
 	}
-	if batch == nil {
+	if batch == nil || batch.APIKeyID != requestAPIKeyID(r) {
 		handlerutil.WriteJSONError(w, http.StatusNotFound, "Batch not found")
 		return
 	}
@@ -145,19 +149,20 @@ func (h *BatchHandler) HandleCancelBatch(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	err := h.repo.CancelBatch(ctx, batchID)
+	apiKeyID := requestAPIKeyID(r)
+	err := h.repo.CancelBatchForKey(ctx, batchID, apiKeyID)
 	if err != nil {
 		if errors.Is(err, db.ErrBatchNotFound) {
 			handlerutil.WriteJSONError(w, http.StatusNotFound, "Batch not found or not cancellable")
 			return
 		}
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to cancel batch: "+err.Error())
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to cancel batch")
 		return
 	}
 
 	// Return the updated batch
 	batch, err := h.repo.GetBatch(ctx, batchID)
-	if err != nil || batch == nil {
+	if err != nil || batch == nil || batch.APIKeyID != apiKeyID {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to get batch after cancellation")
 		return
 	}

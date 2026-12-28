@@ -75,12 +75,15 @@ func TestHandlerWithSettings_DynamicBranding(t *testing.T) {
 			t.Errorf("missing custom favicon link in head")
 		}
 
-		// Initial branding script
-		if !strings.Contains(body, `window.__INITIAL_BRANDING__ =`) {
-			t.Errorf("missing window.__INITIAL_BRANDING__ injection")
+		// Initial branding JSON block (CSP-safe, no inline executable script)
+		if !strings.Contains(body, `<script id="initial-branding" type="application/json">`) {
+			t.Errorf("missing CSP-safe initial-branding JSON block")
+		}
+		if strings.Contains(body, `window.__INITIAL_BRANDING__ =`) {
+			t.Errorf("unexpected inline executable window.__INITIAL_BRANDING__ script")
 		}
 		if !strings.Contains(body, `"appName":"Shiroine Router"`) {
-			t.Errorf("missing appName in window.__INITIAL_BRANDING__")
+			t.Errorf("missing appName in initial-branding JSON")
 		}
 	})
 

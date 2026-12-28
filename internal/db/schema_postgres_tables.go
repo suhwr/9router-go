@@ -359,6 +359,7 @@ var postgresTables = []pgTableDef{
 		name: "files",
 		columns: []pgColumn{
 			{"id", "TEXT PRIMARY KEY"},
+			{"api_key_id", "TEXT NOT NULL DEFAULT ''"},
 			{"filename", "TEXT NOT NULL"},
 			{"bytes", "BIGINT NOT NULL"},
 			{"purpose", "TEXT NOT NULL"},
@@ -367,6 +368,7 @@ var postgresTables = []pgTableDef{
 		},
 		indexes: []string{
 			"CREATE INDEX IF NOT EXISTS idx_files_purpose ON files(purpose)",
+			"CREATE INDEX IF NOT EXISTS idx_files_api_key ON files(api_key_id, created_at DESC)",
 			"CREATE INDEX IF NOT EXISTS idx_files_created ON files(created_at DESC)",
 		},
 	},
@@ -374,6 +376,7 @@ var postgresTables = []pgTableDef{
 		name: "batches",
 		columns: []pgColumn{
 			{"id", "TEXT PRIMARY KEY"},
+			{"api_key_id", "TEXT NOT NULL DEFAULT ''"},
 			{"input_file_id", "TEXT NOT NULL"},
 			{"endpoint", "TEXT NOT NULL"},
 			{"completion_window", "TEXT NOT NULL"},
@@ -387,6 +390,7 @@ var postgresTables = []pgTableDef{
 		},
 		indexes: []string{
 			"CREATE INDEX IF NOT EXISTS idx_batches_status ON batches(status)",
+			"CREATE INDEX IF NOT EXISTS idx_batches_api_key ON batches(api_key_id, created_at DESC)",
 			"CREATE INDEX IF NOT EXISTS idx_batches_created ON batches(created_at DESC)",
 			"CREATE INDEX IF NOT EXISTS idx_batches_input_file ON batches(input_file_id)",
 		},

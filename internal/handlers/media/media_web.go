@@ -12,6 +12,7 @@ import (
 
 	"9router/proxy/internal/handlers/chat"
 	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/netguard"
 	"9router/proxy/internal/providers"
 	"9router/proxy/internal/proxy"
 
@@ -48,15 +49,19 @@ func (h *MediaHandler) HandleImageJobGet(w http.ResponseWriter, r *http.Request)
 		nodeID = "openai"
 	}
 
+	if h.ChatH != nil && !h.ChatH.EnforceModelAccess(w, r, nodeID) {
+		return
+	}
+
 	conn, connData, err := h.ChatH.GetBestConnectionWithContext(r.Context(), nodeID, "", nil, "")
 	if err != nil || connData == nil {
-		handlerutil.WriteJSONError(w, http.StatusNotFound, fmt.Sprintf("no active connection found for image provider: %v", err))
+		handlerutil.WriteJSONError(w, http.StatusNotFound, "no active connection found for image provider")
 		return
 	}
 
 	providerCfg, err := h.ChatH.GetProviderConfig(nodeID, connData)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "provider configuration unavailable")
 		return
 	}
 
@@ -71,7 +76,7 @@ func (h *MediaHandler) HandleImageJobGet(w http.ResponseWriter, r *http.Request)
 
 	client, err := h.ChatH.GetClientForConnection(connData)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
+		handlerutil.WriteJSONError(w, http.StatusBadGateway, "upstream client unavailable")
 		return
 	}
 
@@ -79,21 +84,23 @@ func (h *MediaHandler) HandleImageJobGet(w http.ResponseWriter, r *http.Request)
 	if connData != nil && connData.BaseURL != "" {
 		baseURL = strings.TrimRight(connData.BaseURL, "/")
 	}
-	targetURL := cleanMediaBaseURL(baseURL) + "/v1/images/jobs/" + id
+	targetURL := cleanMediaBaseURL(baseURL) + "/v1/images/jobs/" + url.PathEscape(id)
 
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, targetURL, nil)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "failed to create upstream request")
 		return
 	}
-	for k, v := range r.Header {
-		req.Header[k] = v
+	for _, k := range []string{"Accept", "Accept-Language", "User-Agent"} {
+		if v := r.Header.Get(k); v != "" {
+			req.Header.Set(k, v)
+		}
 	}
 	handlerutil.SetAuthHeader(req, apiKey, providerCfg.AuthHeader, providerCfg.AuthScheme)
 
 	resp, err := client.Do(req)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadGateway, fmt.Sprintf("failed to query image job: %v", err))
+		handlerutil.WriteJSONError(w, http.StatusBadGateway, "failed to query image job")
 		return
 	}
 	defer resp.Body.Close()
@@ -202,12 +209,31 @@ func (h *MediaHandler) HandleSearch(w http.ResponseWriter, r *http.Request) {
 
 func (h *MediaHandler) HandleScrape(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(handlerutil.WithServiceKind(r.Context(), "webFetch"))
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1024*1024))
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "failed to read body")
 		return
 	}
 	defer func() { _ = r.Body.Close() }()
+
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil || strings.TrimSpace(req.URL) == "" {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "missing or invalid url")
+		return
+	}
+	parsedURL, err := url.Parse(strings.TrimSpace(req.URL))
+	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid url format")
+		return
+	}
+	if targetPrivate(r.Context(), parsedURL.Hostname()) {
+		handlerutil.WriteJSON(w, http.StatusForbidden, map[string]any{
+			"error": map[string]string{"message": "private IP blocked by SSRF protection", "type": "permission_denied", "code": "address_forbidden"},
+		})
+		return
+	}
 	h.forwardMediaRequest(w, r, body, h.defaultWebFetchModel(), "/v1/scrape")
 }
 
@@ -264,21 +290,24 @@ var lookupTargetIP = func(ctx context.Context, host string) ([]net.IP, error) {
 	return net.DefaultResolver.LookupIP(ctx, "ip", host)
 }
 
+// targetPrivate unconditionally rejects private, loopback, link-local,
+// cloud-metadata, zoned IPv6, and unresolvable hostnames for caller-supplied
+// web fetch/scrape URLs — ignoring ALLOW_PRIVATE_NETWORKING so an API key
+// holder can never reach IMDS or the local loopback dashboard.
 func targetPrivate(ctx context.Context, host string) bool {
-	if host == "" {
+	trimmed := strings.Trim(strings.TrimSpace(host), "[]")
+	if trimmed == "" {
 		return true
 	}
-	if proxy.IsPrivateNetworkingAllowed() {
-		return false
-	}
-	if ip := net.ParseIP(host); ip != nil {
+	if ip := netguard.ParseIP(trimmed); ip != nil {
 		return proxy.IsPrivateIP(ip)
 	}
-	ips, err := lookupTargetIP(ctx, host)
-	if err != nil {
-		// Unresolvable is not this check's call to make: let the dispatch
-		// produce the transport error, which names the real problem.
-		return false
+	if err := handlerutil.AssertPublicURL("https://" + trimmed); err != nil {
+		return true
+	}
+	ips, err := lookupTargetIP(ctx, trimmed)
+	if err != nil || len(ips) == 0 {
+		return true
 	}
 	for _, ip := range ips {
 		if proxy.IsPrivateIP(ip) {

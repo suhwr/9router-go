@@ -6,6 +6,7 @@
   // renders a creative served by the gateway, reporting the impression only
   // after the creative is rendered on screen.
   import { api } from '../../api/client'
+  import { safeHexColor, safeHttpsUrl } from '../../lib/safeUrl'
 
   interface Props {
     connectionId: string
@@ -95,13 +96,13 @@
           <p class="line-clamp-2 text-[11px] text-text-muted">{ad.creative.body}</p>
         {/if}
       </div>
-      {#if ad.creative.cta && ad.clickUrl}
+      {#if ad.creative.cta && safeHttpsUrl(ad.clickUrl)}
         <a
-          href={ad.clickUrl}
+          href={safeHttpsUrl(ad.clickUrl)}
           target="_blank"
           rel="noreferrer sponsored"
           class="shrink-0 self-center rounded-lg border border-border px-2.5 py-1 text-[11px] font-medium text-text-main hover:bg-surface-3"
-          style={ad.creative.brandColor ? `border-color: ${ad.creative.brandColor}` : undefined}
+          style={safeHexColor(ad.creative.brandColor) ? `border-color: ${safeHexColor(ad.creative.brandColor)}` : undefined}
         >
           {ad.creative.cta}
         </a>

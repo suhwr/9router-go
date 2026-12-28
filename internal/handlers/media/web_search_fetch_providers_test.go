@@ -251,17 +251,8 @@ func TestHandleWebFetch_DirectAndKeylessJinaReader(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		handler.HandleWebFetch(rec, req)
 
-		if rec.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-		}
-		var resp map[string]any
-		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
-		if resp["title"] != "Shiroine News" {
-			t.Fatalf("expected title 'Shiroine News', got %v", resp["title"])
-		}
-		content, _ := resp["content"].(string)
-		if !strings.Contains(content, "# Headline Today") || !strings.Contains(content, "[details](https://example.com/more)") || strings.Contains(content, "alert(1)") {
-			t.Fatalf("unexpected extracted markdown: %q", content)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 SSRF block for loopback direct fetch target, got %d: %s", rec.Code, rec.Body.String())
 		}
 	})
 

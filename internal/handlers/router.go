@@ -61,8 +61,8 @@ func mountOAuthRoutes(r interface {
 	r.Post("/api/oauth/kiro/social-exchange", oauthH.HandleOAuthKiroSocialExchange)
 	r.Post("/api/oauth/kiro/import", oauthH.HandleKiroImport)
 	r.Post("/api/oauth/kiro/import-cli-proxy", oauthH.HandleKiroImportCliProxy)
-	r.Get("/api/oauth/kiro/auto-import", oauthH.HandleKiroAutoImport)
-	r.Get("/api/oauth/commandcode/auto-import", oauthH.HandleCommandcodeAutoImport)
+	r.Post("/api/oauth/kiro/auto-import", oauthH.HandleKiroAutoImport)
+	r.Post("/api/oauth/commandcode/auto-import", oauthH.HandleCommandcodeAutoImport)
 	r.Post("/api/oauth/kiro/api-key", oauthH.HandleKiroAPIKey)
 	r.Post("/api/oauth/codex/bulk-import", oauthH.HandleOAuthCodexBulkImport)
 	r.Post("/api/oauth/grok-cli/bulk-import", oauthH.HandleOAuthGrokCliBulkImport)
@@ -92,15 +92,15 @@ func mountOAuthRoutes(r interface {
 	// Codex's OAuth client only accepts its registered loopback redirect URI,
 	// so the callback is served by a dedicated fixed-port listener rather than
 	// the dashboard's /callback page. See internal/handlers/oauth/codex_proxy.go.
-	r.Get("/api/oauth/codex/start-proxy", oauthH.HandleCodexStartProxy)
+	r.Post("/api/oauth/codex/start-proxy", oauthH.HandleCodexStartProxy)
 	r.Get("/api/oauth/codex/poll-status", oauthH.HandleCodexPollStatus)
-	r.Get("/api/oauth/codex/stop-proxy", oauthH.HandleCodexStopProxy)
+	r.Post("/api/oauth/codex/stop-proxy", oauthH.HandleCodexStopProxy)
 	// ChatGPT (SIWC) runs the same fixed-port loopback pattern on 1456: the
 	// authorize redirect is validated by OpenAI and the token exchange needs
 	// the client id the callback carries. See internal/handlers/oauth/chatgpt_proxy.go.
-	r.Get("/api/oauth/chatgpt/start-proxy", oauthH.HandleChatGptStartProxy)
+	r.Post("/api/oauth/chatgpt/start-proxy", oauthH.HandleChatGptStartProxy)
 	r.Get("/api/oauth/chatgpt/poll-status", oauthH.HandleChatGptPollStatus)
-	r.Get("/api/oauth/chatgpt/stop-proxy", oauthH.HandleChatGptStopProxy)
+	r.Post("/api/oauth/chatgpt/stop-proxy", oauthH.HandleChatGptStopProxy)
 	r.Get("/api/oauth/callback-result", oauthH.HandleCallbackResult)
 	r.Get("/api/oauth/authcode/authorize", oauthH.HandleAuthCodeAuthorize)
 	r.Post("/api/oauth/authcode/exchange", oauthH.HandleAuthCodeExchange)
@@ -116,7 +116,7 @@ func mountOAuthRoutes(r interface {
 	r.Post("/api/oauth/device/start", oauthH.HandleDeviceStart)
 	r.Post("/api/oauth/device/poll", oauthH.HandleDevicePoll)
 	r.Post("/api/oauth/cursor/import", oauthH.HandleCursorImport)
-	r.Get("/api/oauth/cursor/auto-import", oauthH.HandleCursorAutoImport)
+	r.Post("/api/oauth/cursor/auto-import", oauthH.HandleCursorAutoImport)
 	r.Get("/api/oauth/kimchi/authorize", oauthH.HandleKimchiAuthorize)
 	r.Post("/api/oauth/kimchi/exchange", oauthH.HandleKimchiExchange)
 	r.Post("/api/oauth/gitlab/pat", oauthH.HandleGitlabPAT)
@@ -295,7 +295,6 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 	r.Post("/api/auth/saml/acs", ssoPubH.HandleSAMLACS)
 	r.Get("/api/auth/saml/metadata", ssoPubH.HandleSamlMetadata)
 	r.Get("/api/settings/require-login", dashH.HandleRequireLogin)
-	r.Get("/api/tunnel/status", dashH.HandleTunnelStatus)
 
 	// Admin-only operations (health reset, shutdown, update) - strictly requires session cookie or CLI token.
 	// Standard client API keys are rejected, matching upstream ALWAYS_PROTECTED.

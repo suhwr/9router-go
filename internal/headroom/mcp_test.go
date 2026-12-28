@@ -11,8 +11,15 @@ import (
 )
 
 func mcpRoundTrip(t *testing.T, srv *MCPServer, method, body string) map[string]any {
+	return mcpRoundTripWithHeader(t, srv, method, body, "", "")
+}
+
+func mcpRoundTripWithHeader(t *testing.T, srv *MCPServer, method, body, hk, hv string) map[string]any {
 	t.Helper()
 	req := httptest.NewRequest(method, "/mcp", strings.NewReader(body))
+	if hk != "" {
+		req.Header.Set(hk, hv)
+	}
 	rec := httptest.NewRecorder()
 	srv.HandlePOST(rec, req)
 

@@ -96,7 +96,8 @@ const oauthEndpoints = {
     })
     if (params.name) q.set('name', params.name)
     return request<{ success: boolean; serverSide?: boolean; port?: number; reason?: string }>(
-      `/api/oauth/codex/start-proxy?${q.toString()}`
+      `/api/oauth/codex/start-proxy?${q.toString()}`,
+      { method: 'POST' }
     )
   },
   codexPollStatus: (state: string) =>
@@ -107,7 +108,7 @@ const oauthEndpoints = {
     request<{ found: boolean; state?: string; raw?: string; error?: string; errorDesc?: string }>(
       `/api/oauth/callback-result?state=${encodeURIComponent(state)}`
     ),
-  codexStopProxy: () => request<{ success: boolean }>('/api/oauth/codex/stop-proxy'),
+  codexStopProxy: () => request<{ success: boolean }>('/api/oauth/codex/stop-proxy', { method: 'POST' }),
   // ChatGPT (SIWC): same fixed-port loopback shape as codex, on port 1456.
   // The nonce rides along so the server-side session can bind the returned
   // id_token to this attempt.
@@ -121,14 +122,15 @@ const oauthEndpoints = {
     if (params.nonce) q.set('nonce', params.nonce)
     if (params.name) q.set('name', params.name)
     return request<{ success: boolean; serverSide?: boolean; port?: number; reason?: string }>(
-      `/api/oauth/chatgpt/start-proxy?${q.toString()}`
+      `/api/oauth/chatgpt/start-proxy?${q.toString()}`,
+      { method: 'POST' }
     )
   },
   chatgptPollStatus: (state: string) =>
     request<{ status: string; connectionId?: string; email?: string; error?: string }>(
       `/api/oauth/chatgpt/poll-status?state=${encodeURIComponent(state)}`
     ),
-  chatgptStopProxy: () => request<{ success: boolean }>('/api/oauth/chatgpt/stop-proxy'),
+  chatgptStopProxy: () => request<{ success: boolean }>('/api/oauth/chatgpt/stop-proxy', { method: 'POST' }),
   authcodeAuthorize: (provider: string, redirectUri?: string, reconnectConnectionId?: string) => {
     const q = new URLSearchParams({ provider })
     if (redirectUri) q.set('redirect_uri', redirectUri)
@@ -273,12 +275,12 @@ const oauthEndpoints = {
       body: JSON.stringify({ json: jsonPayload }),
     }),
   kiroAutoImport: () =>
-    request<{ found: boolean; refreshToken?: string; error?: string }>('/api/oauth/kiro/auto-import'),
+    request<{ found: boolean; refreshToken?: string; error?: string }>('/api/oauth/kiro/auto-import', { method: 'POST' }),
   // Command Code CLI credential (upstream decolua/9router@b114fa9f): reads
   // ~/.commandcode/auth.json on the server host and returns the apiKey the
   // API-key form is filled with.
   commandcodeAutoImport: () =>
-    request<{ found: boolean; apiKey?: string; userId?: string | null; userName?: string | null; keyName?: string | null; authenticatedAt?: string | null; source?: string; error?: string }>('/api/oauth/commandcode/auto-import'),
+    request<{ found: boolean; apiKey?: string; userId?: string | null; userName?: string | null; keyName?: string | null; authenticatedAt?: string | null; source?: string; error?: string }>('/api/oauth/commandcode/auto-import', { method: 'POST' }),
   kiroApiKey: (apiKey: string, region?: string) =>
     request<{ success: boolean; id?: string; error?: string }>('/api/oauth/kiro/api-key', {
       method: 'POST',
@@ -296,7 +298,7 @@ const oauthEndpoints = {
       method: 'POST',
       body: JSON.stringify({ accessToken, machineId }),
     }),
-  cursorAutoImport: () => request<{ success: boolean; id: string; error?: string }>('/api/oauth/cursor/auto-import'),
+  cursorAutoImport: () => request<{ success: boolean; id: string; error?: string }>('/api/oauth/cursor/auto-import', { method: 'POST' }),
   kimchiAuthorize: (redirectUri?: string) => request<{ url: string; authUrl: string; state: string }>(`/api/oauth/kimchi/authorize${redirectUri ? `?redirect_uri=${encodeURIComponent(redirectUri)}` : ''}`),
   kimchiExchange: (code: string) =>
     request<{ status: string; connectionId: string; error?: string }>('/api/oauth/kimchi/exchange', {

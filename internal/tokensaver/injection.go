@@ -4,7 +4,21 @@ import (
 	"bytes"
 	json "encoding/json/v2"
 	"regexp"
+	"strings"
 )
+
+var invisibleReplacer = strings.NewReplacer(
+	"\u200b", "", "\u200c", "", "\u200d", "", "\u200e", "", "\u200f", "",
+	"\ufeff", "", "\u2060", "", "\u00ad", "",
+)
+
+func normalizeForInjectionScan(s string) string {
+	s = invisibleReplacer.Replace(s)
+	if strings.ContainsAny(s, "\r\n\t") {
+		s = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(s)
+	}
+	return s
+}
 
 var injectionPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)ignore (all |any |the )?(previous|prior|above|earlier).{0,40}(instructions|prompt|directives)`),
@@ -63,13 +77,14 @@ func bodyMentionsInjection(body []byte) bool {
 	if bytes.IndexByte(body, '\\') >= 0 {
 		return true
 	}
-	lowered := bytes.ToLower(body)
+	// Strip UTF-8 invisible/zero-width chars before the cheap byte gate.
+	cleaned := bytes.ToLower([]byte(invisibleReplacer.Replace(string(body))))
 	for _, groups := range injectionGatePattern {
 		matched := true
 		for _, group := range groups {
 			hit := false
 			for _, literal := range group {
-				if bytes.Contains(lowered, literal) {
+				if bytes.Contains(cleaned, literal) {
 					hit = true
 					break
 				}
@@ -175,8 +190,9 @@ func extractBlockTexts(part any) []string {
 }
 
 func matchInjection(text string) string {
+	normalized := normalizeForInjectionScan(text)
 	for _, re := range injectionPatterns {
-		if re.MatchString(text) {
+		if re.MatchString(normalized) {
 			return re.String()
 		}
 	}

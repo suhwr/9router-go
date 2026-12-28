@@ -69,6 +69,25 @@ func (c *Cache) Enabled() bool {
 	return c.cfg.Enabled
 }
 
+type tenantIDContextKey struct{}
+
+// WithTenantID attaches the authenticated API key ID (plus optional policy
+// fingerprint) to ctx so semanticcache entries never leak across tenants.
+func WithTenantID(ctx context.Context, tenantID string) context.Context {
+	if ctx == nil || tenantID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, tenantIDContextKey{}, tenantID)
+}
+
+func tenantIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(tenantIDContextKey{}).(string)
+	return id
+}
+
 func (c *Cache) Lookup(ctx context.Context, req *translator.OpenAIRequest) (*Entry, float64, bool) {
 	if !c.Enabled() || req == nil || req.Stream {
 		return nil, 0, false
@@ -85,7 +104,7 @@ func (c *Cache) Lookup(ctx context.Context, req *translator.OpenAIRequest) (*Ent
 
 	sessionID := handlerutil.GetSessionID(ctx)
 	steer := steerFromContext(ctx)
-	key := BuildCacheKey(sessionID, req, steer, cc.Namespace)
+	key := BuildCacheKeyForTenant(tenantIDFromContext(ctx), sessionID, req, steer, cc.Namespace)
 	if key == "" {
 		c.misses.Add(1)
 		return nil, 0, false
@@ -139,7 +158,7 @@ func (c *Cache) Store(ctx context.Context, req *translator.OpenAIRequest, respon
 	}
 
 	sessionID := handlerutil.GetSessionID(ctx)
-	key := BuildCacheKey(sessionID, req, steerFromContext(ctx), cc.Namespace)
+	key := BuildCacheKeyForTenant(tenantIDFromContext(ctx), sessionID, req, steerFromContext(ctx), cc.Namespace)
 	if key == "" {
 		return nil
 	}

@@ -41,7 +41,14 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 # Stage 3: Minimal runtime image for target platform
 FROM alpine:3.25
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache ca-certificates tzdata && \
+    addgroup -S -g 10001 router && \
+    adduser -S -u 10001 -G router -h /data router && \
+    mkdir -p /data && chown -R router:router /data
 COPY --from=builder /app/9router-go /usr/local/bin/9router-go
+USER router
+ENV DATA_DIR=/data
 EXPOSE 20130
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD wget -q -O /dev/null http://127.0.0.1:20130/health || exit 1
 ENTRYPOINT ["9router-go"]

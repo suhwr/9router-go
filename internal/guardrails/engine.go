@@ -2,6 +2,12 @@ package guardrails
 
 import (
 	"regexp"
+	"strings"
+)
+
+var invisibleGuardrailReplacer = strings.NewReplacer(
+	"\u200b", "", "\u200c", "", "\u200d", "", "\u200e", "", "\u200f", "",
+	"\ufeff", "", "\u2060", "", "\u00ad", "",
 )
 
 // Engine applies a resolved policy to text. It holds no state, so it is safe
@@ -139,7 +145,11 @@ func (e *Engine) scanDetected(text string, allow map[string]struct{}) *Decision 
 		findings = append(findings, run(piiDetectors, text)...)
 	}
 	if e.runs("injection") {
-		findings = append(findings, run(injectionDetectors, text)...)
+		norm := invisibleGuardrailReplacer.Replace(text)
+		if strings.ContainsAny(norm, "\r\n\t") {
+			norm = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(norm)
+		}
+		findings = append(findings, run(injectionDetectors, norm)...)
 	}
 	if e.runs("secrets") {
 		findings = append(findings, run(secretDetectors, text)...)

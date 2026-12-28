@@ -28,6 +28,7 @@ func receiver(t *testing.T, count int) (*httptest.Server, chan delivered) {
 		ch <- delivered{body: body, signature: r.Header.Get(SignatureHeader)}
 		w.WriteHeader(http.StatusOK)
 	}))
+	t.Cleanup(SetHTTPClientForTest(srv.Client()))
 	t.Cleanup(srv.Close)
 	return srv, ch
 }

@@ -138,6 +138,13 @@ func freebuffFetchAd(ctx context.Context, token, baseURL string) (*freebuffAd, e
 	if clickURL == "" {
 		clickURL = first.URL
 	}
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(clickURL)), "https://") {
+		clickURL = ""
+	}
+	brandColor := strings.TrimSpace(first.BrandColor)
+	if !validHexColor(brandColor) {
+		brandColor = ""
+	}
 
 	return &freebuffAd{
 		AdID:     freebuffAdIDForImpURL(first.ImpURL),
@@ -148,11 +155,24 @@ func freebuffFetchAd(ctx context.Context, token, baseURL string) (*freebuffAd, e
 			CTA:         first.CTA,
 			ImageURL:    first.Favicon,
 			SponsorName: first.SponsorName,
-			BrandColor:  first.BrandColor,
+			BrandColor:  brandColor,
 		},
 		ImpURL:    first.ImpURL,
 		FetchedAt: time.Now(),
 	}, nil
+}
+
+func validHexColor(s string) bool {
+	if len(s) < 4 || len(s) > 9 || s[0] != '#' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 // freebuffReportImpression acknowledges one impression with upstream.

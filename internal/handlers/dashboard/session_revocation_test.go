@@ -79,7 +79,7 @@ func TestPasswordChangeBumpsEpochPerChange(t *testing.T) {
 	t.Cleanup(func() { auth.SetSessionEpoch(0, "") })
 
 	h := NewDashboardHandler(repo)
-	storePassword(t, repo, "pw-one")
+	storePassword(t, repo, "pw-one-123")
 
 	change := func(current, next string) {
 		t.Helper()
@@ -100,8 +100,8 @@ func TestPasswordChangeBumpsEpochPerChange(t *testing.T) {
 		}
 	}
 
-	change("pw-one", "pw-two")
-	change("pw-two", "pw-three")
+	change("pw-one-123", "pw-two-123")
+	change("pw-two-123", "pw-three-123")
 }
 
 // The epoch is the one setting a client must never be able to write: doing so
@@ -114,14 +114,14 @@ func TestTokenVersionIsNotWritable(t *testing.T) {
 	t.Cleanup(func() { auth.SetSessionEpoch(0, "") })
 
 	h := NewDashboardHandler(repo)
-	storePassword(t, repo, "pw-one")
-	if err := h.changeDashboardPassword("pw-one", "pw-two"); err != nil {
+	storePassword(t, repo, "pw-one-123")
+	if err := h.changeDashboardPassword("pw-one-123", "pw-two-123"); err != nil {
 		t.Fatalf("setup change: %v", err)
 	}
 
 	cases := []struct{ name, body string }{
 		{"direct write", `{"tokenVersion":0}`},
-		{"write beside a password change", `{"currentPassword":"pw-two","newPassword":"pw-three","tokenVersion":0}`},
+		{"write beside a password change", `{"currentPassword":"pw-two-123","newPassword":"pw-three-123","tokenVersion":0}`},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
@@ -163,7 +163,7 @@ func TestPasswordChangeKeepsSSOClaims(t *testing.T) {
 	t.Cleanup(func() { auth.SetSessionEpoch(0, "") })
 
 	h := NewDashboardHandler(repo)
-	storePassword(t, repo, "pw-one")
+	storePassword(t, repo, "pw-one-123")
 
 	sso, err := auth.SignWith(auth.Secret(), time.Now(), auth.SessionClaims{
 		Oidc:      true,
@@ -175,7 +175,7 @@ func TestPasswordChangeKeepsSSOClaims(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodPut, "/api/settings",
-		strings.NewReader(`{"currentPassword":"pw-one","newPassword":"pw-two"}`))
+		strings.NewReader(`{"currentPassword":"pw-one-123","newPassword":"pw-two-123"}`))
 	req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: sso})
 	rec := httptest.NewRecorder()
 	h.HandleUpdateSettings(rec, req)

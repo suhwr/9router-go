@@ -68,6 +68,50 @@ func Reserve(dims []string, micros int64) int64 {
 	return id
 }
 
+// DimBudgetCheck describes one dimension checked atomically under resMu
+// before recording a reservation hold.
+type DimBudgetCheck struct {
+	Dim           string
+	SettledMicros int64
+	LimitMicros   int64
+	Hard          bool
+}
+
+// CheckAndReserve atomically checks every hard-cutoff dimension against
+// settled + currently held micros under resMu, clamps hold to the smallest
+// remaining room across hard dimensions, and records the reservation.
+// Returns (holdID, refusedIndex, admitted). refusedIndex is >= 0 when denied.
+func CheckAndReserve(checks []DimBudgetCheck, hold int64) (int64, int, bool) {
+	if hold <= 0 || len(checks) == 0 {
+		return 0, -1, true
+	}
+	resMu.Lock()
+	defer resMu.Unlock()
+	clamped := hold
+	for i, c := range checks {
+		if !c.Hard || c.LimitMicros <= 0 {
+			continue
+		}
+		room := c.LimitMicros - c.SettledMicros - resDims[c.Dim]
+		if room <= 0 {
+			return 0, i, false
+		}
+		if room < clamped {
+			clamped = room
+		}
+	}
+	resNext++
+	id := resNext
+	dims := make([]string, len(checks))
+	for i, c := range checks {
+		dims[i] = c.Dim
+		resDims[c.Dim] += clamped
+	}
+	resHolds[id] = &reservationHold{dims: dims, micros: clamped}
+	resZero.Add(1)
+	return id, -1, true
+}
+
 // Settle releases the hold and returns what it held. Idempotent: an unknown
 // id is a no-op, so the handler's release-on-return backstop and any explicit
 // settle cannot double-release.

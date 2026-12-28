@@ -198,6 +198,7 @@ func TestHandleTunnelEndpoints(t *testing.T) {
 	})
 
 	t.Run("TailscaleEnable_NeedsLoginIsNotAnError", func(t *testing.T) {
+		_ = repo.UpdateSettingsRaw(map[string]any{"requireApiKey": true, "requireLogin": true})
 		// Installed but logged out is not a failure: the dashboard needs the
 		// auth URL to render its login button, so upstream answers 200 with
 		// needsLogin. Collapsing it into a 400 would break that flow.

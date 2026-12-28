@@ -10,9 +10,11 @@ import (
 	"sync"
 	"time"
 
+	"9router/proxy/internal/budget"
 	"9router/proxy/internal/db"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
+	"9router/proxy/internal/middleware"
 	"9router/proxy/internal/providers"
 	internalproxy "9router/proxy/internal/proxy"
 	"9router/proxy/internal/tokensaver"
@@ -218,6 +220,28 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 			modelInfo := h.resolveModelEntry(ctx, entry)
 			if modelInfo == nil {
 				continue
+			}
+			// Enforce per-candidate model access and per-model budget inside
+			// the combo loop so denied/exhausted models cannot be reached via
+			// combo membership.
+			if key := middleware.AuthenticatedApiKeyFromContext(ctx); key != nil && key.Key != "" {
+				candidateRef := modelInfo.Model
+				if modelInfo.Provider != "" {
+					candidateRef = modelInfo.Provider + "/" + modelInfo.Model
+				}
+				if err := h.checkModelAccessCtx(ctx, key, candidateRef); err != nil {
+					log.Info("combo", "skipping candidate denied by api key allowlist", "model", candidateRef)
+					continue
+				}
+				if settings != nil && len(settings.ModelBudgets) > 0 && h.Repo != nil {
+					if _, cfg, ok := modelBudgetEntry(settings.ModelBudgets, candidateRef, modelInfo); ok && cfg.LimitMicros > 0 {
+						limits := budget.Limits{LimitMicros: cfg.LimitMicros, Period: cfg.Period, HardCutoff: true}
+						if d := budget.CheckModel(ctx, h.Repo, key.Key, modelBudgetLedgerSpellings(modelInfo), limits, time.Now()); d.Refuse {
+							log.Warn("combo", "skipping candidate with exhausted model budget", "model", candidateRef)
+							continue
+						}
+					}
+				}
 			}
 			isLastModel := i == lastTried.index(excludeIDs)
 

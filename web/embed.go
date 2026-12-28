@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"9router/proxy/internal/auth"
 	"github.com/andybalholm/brotli"
 )
 
@@ -58,9 +59,9 @@ func HandlerWithSettings(settingsFn SettingsProvider) http.Handler {
 		// Dynamic Favicon redirect if a custom favicon or logo is configured
 		if settingsFn != nil && (name == "favicon.ico" || name == "favicon.svg") {
 			settings := settingsFn()
-			fav := getSettingString(settings, "faviconUrl")
+			fav := safeBrandingURL(getSettingString(settings, "faviconUrl"))
 			if fav == "" {
-				fav = getSettingString(settings, "appLogoUrl")
+				fav = safeBrandingURL(getSettingString(settings, "appLogoUrl"))
 			}
 			if fav != "" && fav != "/favicon.ico" && fav != "/favicon.svg" && fav != name && fav != "/"+name {
 				w.Header().Set("Cache-Control", "no-cache, must-revalidate")
@@ -230,7 +231,7 @@ var (
 	reOG          = regexp.MustCompile(`(?i)<meta\s+property=["']og:[^"']+["'][^>]*>`)
 	reTwitter     = regexp.MustCompile(`(?i)<meta\s+name=["']twitter:[^"']+["'][^>]*>`)
 	reCanonical   = regexp.MustCompile(`(?i)<link\s+rel=["']canonical["'][^>]*>`)
-	reInitScript  = regexp.MustCompile(`(?i)<script>\s*window\.__INITIAL_BRANDING__\s*=\s*[\s\S]*?</script>`)
+	reInitScript  = regexp.MustCompile(`(?i)<script(?:\s+id=["']initial-branding["']\s+type=["']application/json["'])?>\s*(?:window\.__INITIAL_BRANDING__\s*=\s*)?[\s\S]*?</script>`)
 )
 
 type cachedPage struct {
@@ -268,7 +269,7 @@ func (c *brandingIndexCache) set(key string, page cachedPage) {
 
 func requestOrigin(r *http.Request) string {
 	scheme := "http"
-	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+	if r.TLS != nil || (auth.RequestIsFromTrustedProxy(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
 		scheme = "https"
 	}
 	host := r.Host
@@ -311,6 +312,27 @@ func hasCustomBranding(settings map[string]any) bool {
 }
 
 // injectBranding injects operator branding into the raw index.html document.
+func safeBrandingURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "//") {
+		if strings.ContainsAny(s, "\r\n") {
+			return ""
+		}
+		return s
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
+		if strings.ContainsAny(s, "\r\n") {
+			return ""
+		}
+		return s
+	}
+	return ""
+}
+
 func injectBranding(rawHTML []byte, settings map[string]any, fullURL, origin string) []byte {
 	htmlStr := string(rawHTML)
 
@@ -319,8 +341,8 @@ func injectBranding(rawHTML []byte, settings map[string]any, fullURL, origin str
 		appName = "9router-go"
 	}
 	appSubtitle := getSettingString(settings, "appSubtitle")
-	appLogoUrl := getSettingString(settings, "appLogoUrl")
-	faviconUrl := getSettingString(settings, "faviconUrl")
+	appLogoUrl := safeBrandingURL(getSettingString(settings, "appLogoUrl"))
+	faviconUrl := safeBrandingURL(getSettingString(settings, "faviconUrl"))
 	if faviconUrl == "" {
 		faviconUrl = appLogoUrl
 	}
@@ -328,7 +350,7 @@ func injectBranding(rawHTML []byte, settings map[string]any, fullURL, origin str
 		faviconUrl = "/favicon.svg"
 	}
 
-	loginBgUrl := getSettingString(settings, "loginBgUrl")
+	loginBgUrl := safeBrandingURL(getSettingString(settings, "loginBgUrl"))
 	accentColor := getSettingString(settings, "accentColor")
 	if accentColor == "" {
 		accentColor = "#0b0e13"
@@ -440,7 +462,9 @@ func injectBranding(rawHTML []byte, settings map[string]any, fullURL, origin str
 		"loginCardStyle":               getSettingString(settings, "loginCardStyle"),
 	}
 	if bJSON, err := json.Marshal(initBranding); err == nil {
-		metaBuilder.WriteString("    <script>window.__INITIAL_BRANDING__ = " + string(bJSON) + ";</script>\n")
+		// Emit non-executable JSON so CSP can disallow 'unsafe-inline' scripts.
+		// json.Marshal escapes <, >, & as \u003c, \u003e, \u0026 to prevent tag breakout.
+		metaBuilder.WriteString(`    <script id="initial-branding" type="application/json">` + string(bJSON) + "</script>\n")
 	}
 
 	// Insert before </head>
@@ -542,9 +566,9 @@ func serveDynamicManifest(w http.ResponseWriter, r *http.Request, settings map[s
 	if accentColor == "" {
 		accentColor = "#0b0e13"
 	}
-	fav := getSettingString(settings, "faviconUrl")
+	fav := safeBrandingURL(getSettingString(settings, "faviconUrl"))
 	if fav == "" {
-		fav = getSettingString(settings, "appLogoUrl")
+		fav = safeBrandingURL(getSettingString(settings, "appLogoUrl"))
 	}
 
 	manifest := map[string]any{

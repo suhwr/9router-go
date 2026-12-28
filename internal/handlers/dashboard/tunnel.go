@@ -70,6 +70,7 @@ func (h *DashboardHandler) HandleTunnelStatus(w http.ResponseWriter, r *http.Req
 	// they are what makes a restore usable: without them the operator sees
 	// blank token fields next to a connected tunnel and has to find the token
 	// again before restarting anything.
+	// Never return raw tunnel/API/Tailscale secrets to browser sessions.
 	tunnelToken, _ := raw["tunnelToken"].(string)
 	cfApiToken, _ := raw["tunnelCfApiToken"].(string)
 	tailscaleKey, _ := raw["tailscaleAuthKey"].(string)
@@ -88,8 +89,8 @@ func (h *DashboardHandler) HandleTunnelStatus(w http.ResponseWriter, r *http.Req
 			"rotatedAt":       ts.RotatedAt,
 			"state":           ts.State,
 			"reconnecting":    tunnel.IsReconnecting(),
-			"token":           tunnelToken,
-			"cfApiToken":      cfApiToken,
+			"hasToken":        strings.TrimSpace(tunnelToken) != "",
+			"hasCfApiToken":   strings.TrimSpace(cfApiToken) != "",
 		},
 		"tailscale": map[string]any{
 			"enabled":         tailscaleEnabled,
@@ -97,7 +98,7 @@ func (h *DashboardHandler) HandleTunnelStatus(w http.ResponseWriter, r *http.Req
 			"tunnelUrl":       tailscaleURL,
 			"running":         tailscaleRunning && tailscaleEnabled,
 			"loggedIn":        tailscaleLoggedIn,
-			"authKey":         tailscaleKey,
+			"hasAuthKey":      strings.TrimSpace(tailscaleKey) != "",
 		},
 		"download": map[string]any{
 			"downloading": false,

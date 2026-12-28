@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"9router/proxy/internal/auth"
 	"9router/proxy/internal/db"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
@@ -62,7 +63,7 @@ func (h *DashboardHandler) HandleExportDatabase(w http.ResponseWriter, r *http.R
 }
 
 func (h *DashboardHandler) HandleImportDatabase(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "failed to read body")
 		return
@@ -71,8 +72,15 @@ func (h *DashboardHandler) HandleImportDatabase(w http.ResponseWriter, r *http.R
 
 	var payload map[string]any
 
-	// Support zip archives (PK\x03\x04 header)
-	if len(body) >= 4 && body[0] == 'P' && body[1] == 'K' && body[2] == 3 && body[3] == 4 {
+	// Authenticate ZIP archives BEFORE decompressing (prevents unauthenticated
+	// zip-bomb / CPU / memory exhaustion). Plain JSON still supports a legacy
+	// body-carried `password` field below.
+	isZip := len(body) >= 4 && body[0] == 'P' && body[1] == 'K' && body[2] == 3 && body[3] == 4
+	if isZip {
+		if !trustedRequest(r) && !auth.SessionValid(r) && !h.verifyStepUpPassword(r, r.Header.Get(passwordHeader)) {
+			writePlainError(w, http.StatusUnauthorized, "Invalid password")
+			return
+		}
 		zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
 		if err != nil {
 			writePlainError(w, http.StatusBadRequest, "Invalid zip archive")
@@ -111,7 +119,7 @@ func (h *DashboardHandler) HandleImportDatabase(w http.ResponseWriter, r *http.R
 	if password == "" {
 		password = r.Header.Get(passwordHeader)
 	}
-	if !trustedRequest(r) && !h.verifyStepUpPassword(r, password) {
+	if !trustedRequest(r) && !auth.SessionValid(r) && !h.verifyStepUpPassword(r, password) {
 		writePlainError(w, http.StatusUnauthorized, "Invalid password")
 		return
 	}
@@ -126,7 +134,7 @@ func (h *DashboardHandler) HandleImportDatabase(w http.ResponseWriter, r *http.R
 		return
 	}
 	dryRun := isDryRun(r)
-	report, err := h.importDatabase(r.Context(), payload, scope, dryRun)
+	report, err := h.importDatabase(r.Context(), payload, scope, dryRun, trustedRequest(r), auth.RequestIsLocal(r))
 	if errors.Is(err, errSafetySnapshot) {
 		writePlainError(w, http.StatusInternalServerError, "Failed to write safety snapshot")
 		return
@@ -136,17 +144,13 @@ func (h *DashboardHandler) HandleImportDatabase(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	// Re-apply the global outbound proxy from the restored settings (#3120):
-	// a backup that carries outboundProxyUrl/outboundNoProxy takes effect on
-	// this restore, matching pro's applyOutboundProxyEnv call at the same
-	// site — without it the restored control sat inert until a restart. The
-	// payload's settings block is what the import wrote (the proxy keys are
-	// not secrets, so nothing was merged over them), and reading the map
-	// here keeps the re-apply from opening a fresh DB connection.
+	// Re-apply the global outbound proxy and refresh the session revocation
+	// epoch from the restored settings.
 	if !dryRun {
 		if restoredSettings, ok := payload["settings"].(map[string]any); ok {
 			outboundproxy.Apply(restoredSettings)
 		}
+		h.refreshSessionEpoch()
 	}
 
 	if dryRun {
@@ -396,7 +400,9 @@ func readLiveConnections(tx *sql.Tx) (map[string]liveConnection, error) {
 
 var errSafetySnapshot = errors.New("write safety snapshot")
 
-func (h *DashboardHandler) importDatabase(ctx context.Context, payload map[string]any, scope backupScope, dryRun bool) (map[string]any, error) {
+func (h *DashboardHandler) importDatabase(ctx context.Context, payload map[string]any, scope backupScope, dryRun bool, flags ...bool) (map[string]any, error) {
+	isTrusted := len(flags) > 0 && flags[0]
+	isLocal := isTrusted || (len(flags) > 1 && flags[1])
 	if !dryRun {
 		// Keep concurrent restores from snapshotting the same pre-import state.
 		snapshotMu.Lock()
@@ -456,10 +462,29 @@ func (h *DashboardHandler) importDatabase(ctx context.Context, payload map[strin
 	}
 
 	if settings, ok := payload["settings"].(map[string]any); ok && (len(settings) > 0 || len(scope.Sections) > 0) {
+		currentSettings, _ := getSettingsRawTx(ctx, tx)
 		restored := make(map[string]any, len(settings)+len(liveSecrets))
 		for k, v := range settings {
 			restored[k] = v
 		}
+		// Never let a web-uploaded backup overwrite server-managed security keys
+		// (audit_chain_key, tokenVersion, ssoLastTestOk, mitmSudoEncrypted).
+		if !isTrusted {
+			for _, pk := range protectedSettingKeys {
+				if cur, exists := currentSettings[pk]; exists && cur != nil {
+					restored[pk] = cur
+				} else {
+					delete(restored, pk)
+				}
+			}
+		}
+		// Reject disabling login from a remote backup upload (same rule as PUT /api/settings).
+		if v, ok := restored["requireLogin"].(bool); ok && !v && !isLocal {
+			delete(restored, "requireLogin")
+		}
+		// Normalize white-label branding URLs on restore just as PUT /api/settings does,
+		// preventing stored open redirects in /favicon.ico or unvalidated branding URLs.
+		applyWhitelabelUpdate(restored)
 		// A backup that predates the export sanitiser — or one taken from a
 		// different runtime — still wins; only a missing key falls back to
 		// the live value. An empty value means "no password here", not

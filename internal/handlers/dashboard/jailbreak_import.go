@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"9router/proxy/internal/db"
+	"9router/proxy/internal/netguard"
 	"context"
 	"errors"
 	"fmt"
@@ -114,7 +115,7 @@ func (imp *jailbreakImporter) dialControl(_, address string, _ syscall.RawConn) 
 	if err != nil {
 		return fmt.Errorf("jailbreak import: %w", err)
 	}
-	ip := net.ParseIP(host)
+	ip := netguard.ParseIP(host)
 	if ip == nil {
 		return fmt.Errorf("jailbreak import: unresolved address %q", host)
 	}
@@ -125,39 +126,10 @@ func (imp *jailbreakImporter) dialControl(_, address string, _ syscall.RawConn) 
 }
 
 func jailbreakImportPublicIP(ip net.IP) bool {
-	if ip == nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() ||
-		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() {
+	if ip == nil {
 		return false
 	}
-	if ip4 := ip.To4(); ip4 != nil {
-		switch {
-		case ip4[0] == 10, ip4[0] == 127:
-			return false
-		case ip4[0] == 172 && ip4[1]&0xf0 == 16:
-			return false
-		case ip4[0] == 192 && ip4[1] == 168:
-			return false
-		case ip4[0] == 100 && ip4[1]&0xc0 == 64: // 100.64.0.0/10 CGNAT
-			return false
-		case ip4[0] == 169 && ip4[1] == 254: // includes 169.254.169.254 metadata
-			return false
-		case ip4[0] == 192 && ip4[1] == 0 && ip4[2] == 2: // TEST-NET-1
-			return false
-		case ip4[0] == 198 && ip4[1] == 51 && ip4[2] == 100: // TEST-NET-2
-			return false
-		case ip4[0] == 203 && ip4[1] == 0 && ip4[2] == 113: // TEST-NET-3
-			return false
-		case ip4[0] >= 240: // reserved, includes 255.255.255.255
-			return false
-		}
-		return true
-	}
-	// Unique-local fc00::/7 is not global unicast, so it is excluded here and
-	// IsGlobalUnicast covers the rest of the IPv6 space.
-	if len(ip) == net.IPv6len && ip[0]&0xfe == 0xfc {
-		return false
-	}
-	return ip.IsGlobalUnicast()
+	return !netguard.IsPrivateOrReserved(ip) && ip.IsGlobalUnicast()
 }
 
 func validateJailbreakImportURL(u *url.URL) error {

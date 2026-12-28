@@ -54,11 +54,14 @@ func (h *Handler) HandleOidcTest(w http.ResponseWriter, r *http.Request) {
 		settings = map[string]any{}
 	}
 
-	issuerURL := firstNonEmpty(body.IssuerURL, handlerutil.GetString(settings, "oidcIssuerUrl"))
+	savedIssuer := handlerutil.GetString(settings, "oidcIssuerUrl")
+	issuerURL := firstNonEmpty(body.IssuerURL, savedIssuer)
 	clientID := firstNonEmpty(body.ClientID, handlerutil.GetString(settings, "oidcClientId"))
 	scopes := firstNonEmpty(body.Scopes, handlerutil.GetString(settings, "oidcScopes"), defaultScopes)
 	clientSecret := body.ClientSecret
-	if clientSecret == "" {
+	// Never send the stored oidcClientSecret to a caller-supplied issuer that
+	// differs from the saved one (prevents secret exfiltration via /oidc/test).
+	if clientSecret == "" && strings.TrimRight(issuerURL, "/") == strings.TrimRight(savedIssuer, "/") && savedIssuer != "" {
 		clientSecret = handlerutil.GetString(settings, "oidcClientSecret")
 	}
 
@@ -195,7 +198,7 @@ func (h *Handler) HandleSamlMetadata(w http.ResponseWriter, r *http.Request) {
 func spMetadataXML(issuer, acsURL string) string {
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>`+"\n"+
 		`<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="%s">`+"\n"+
-		`  <md:SPSSODescriptor AuthnRequestsSigned="false" WantAssertionsSigned="false" protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">`+"\n"+
+		`  <md:SPSSODescriptor AuthnRequestsSigned="false" WantAssertionsSigned="true" protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">`+"\n"+
 		`    <md:NameIDFormat>urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress</md:NameIDFormat>`+"\n"+
 		`    <md:AssertionConsumerService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="%s" index="0"/>`+"\n"+
 		`  </md:SPSSODescriptor>`+"\n"+

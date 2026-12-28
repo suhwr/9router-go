@@ -156,6 +156,16 @@ func (h *DashboardHandler) HandleTailscaleEnable(w http.ResponseWriter, r *http.
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 16<<10))
 		_ = json.Unmarshal(body, &req)
 	}
+	// Refuse exposing an unauthenticated or default-password gateway via
+	// Tailscale Funnel, matching HandleTunnelEnable's safety gate.
+	raw, sErr := h.Repo.GetSettingsRaw()
+	if sErr != nil || raw == nil {
+		raw = map[string]any{}
+	}
+	if gateErr := tunnelSafetyGate(raw); gateErr != nil {
+		writePlainError(w, http.StatusBadRequest, gateErr.Error())
+		return
+	}
 	authKey := strings.TrimSpace(req.AuthKey)
 
 	// A key supplied now is persisted so the watchdog can re-authenticate a

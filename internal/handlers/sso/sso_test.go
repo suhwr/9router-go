@@ -244,6 +244,7 @@ func TestOIDC_FetchDiscoveryAndProbeHonorContextCancel(t *testing.T) {
 
 	t.Run("fetchDiscovery honors canceled context", func(t *testing.T) {
 		server := newBlockingServer(t)
+		setOIDCHTTPClientForTest(t, server.Client())
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 		defer cancel()
 
@@ -259,6 +260,7 @@ func TestOIDC_FetchDiscoveryAndProbeHonorContextCancel(t *testing.T) {
 
 	t.Run("probeClientSecret honors canceled context", func(t *testing.T) {
 		server := newBlockingServer(t)
+		setOIDCHTTPClientForTest(t, server.Client())
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 		defer cancel()
 

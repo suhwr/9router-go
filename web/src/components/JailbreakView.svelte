@@ -4,7 +4,7 @@
   import { api, type APIKey, type JailbreakDoc, type JailbreakImportEntry, type JailbreakImportResult, type JailbreakMatch, type JailbreakKeyword, type JailbreakModelConfig, type JailbreakSyncSource } from '../api/client'
   import { matchesAnyJailbreakKeyword } from '../lib/jailbreakKeywords'
   import { buildFuzzyIndex, filterFuzzyIndexed, type FuzzyIndexEntry } from '../lib/fuzzyMatch'
-  import { marked } from 'marked'
+  import { renderMarkdown } from '../lib/markdown'
   import { syncLabel, syncPassSummary, syncRelTime, syncSummaryText } from '../lib/presetSync'
   import KeywordRules from './KeywordRules.svelte'
   import Pagination from './Pagination.svelte'
@@ -1945,7 +1945,7 @@ import JailbreakTester from './jailbreak/JailbreakTester.svelte'
         {#if promptPreviewOpen && presetForm.prompt.trim()}
           <div class="mt-1 p-3 rounded-[10px] bg-surface-2 border border-border-subtle max-h-60 overflow-y-auto">
             <div class="prose-jailbreak text-xs text-text-main leading-relaxed">
-              {@html marked.parse(presetForm.prompt, { async: false }) as string}
+              {@html renderMarkdown(presetForm.prompt)}
             </div>
           </div>
         {/if}

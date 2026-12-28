@@ -43,7 +43,7 @@ esac
 
 ASSET="9router-go-${OS}-${ARCH}${VARIANT:+-${VARIANT}}"
 if [ "$VERSION" = "latest" ]; then
-  URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
+  BASE_URL="https://github.com/${REPO}/releases/latest/download"
 elif [ "$VERSION" = "exp" ] || [ "$VERSION" = "experimental" ]; then
   # Experimental builds are GitHub pre-releases, which releases/latest skips.
   # The API orders by created_at, not published_at — an old draft published
@@ -60,16 +60,32 @@ elif [ "$VERSION" = "exp" ] || [ "$VERSION" = "experimental" ]; then
         END {print besttag}')"
   [ -n "$TAG" ] || fatal "no experimental pre-release found — check https://github.com/$REPO/releases"
   info "newest experimental release: $TAG"
-  URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET}"
+  BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 else
-  URL="https://github.com/${REPO}/releases/download/${VERSION}/${ASSET}"
+  BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 fi
+URL="${BASE_URL}/${ASSET}"
+SUMS_URL="${BASE_URL}/SHA256SUMS.txt"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 info "downloading $URL ..."
-curl -fsSL --retry 3 -o "$TMP/9router-go" "$URL" \
+curl -fsSL --retry 3 -o "$TMP/${ASSET}" "$URL" \
   || fatal "download failed — check https://github.com/$REPO/releases"
+info "verifying SHA256SUMS.txt ..."
+curl -fsSL --retry 3 -o "$TMP/SHA256SUMS.txt" "$SUMS_URL" \
+  || fatal "checksum download failed — refusing to install unverified binary"
+EXPECTED="$(awk -v asset="$ASSET" '$2 == asset || $2 == "*"asset {print $1; exit}' "$TMP/SHA256SUMS.txt")"
+[ -n "$EXPECTED" ] || fatal "checksum entry for ${ASSET} not found in SHA256SUMS.txt"
+if command -v sha256sum >/dev/null 2>&1; then
+  ACTUAL="$(sha256sum "$TMP/${ASSET}" | awk '{print $1}')"
+elif command -v shasum >/dev/null 2>&1; then
+  ACTUAL="$(shasum -a 256 "$TMP/${ASSET}" | awk '{print $1}')"
+else
+  fatal "no sha256sum or shasum available to verify binary integrity"
+fi
+[ "$ACTUAL" = "$EXPECTED" ] || fatal "SHA-256 mismatch for ${ASSET} (expected ${EXPECTED}, got ${ACTUAL})"
+mv "$TMP/${ASSET}" "$TMP/9router-go"
 chmod +x "$TMP/9router-go"
 
 if [ -w "$BINDIR" ]; then

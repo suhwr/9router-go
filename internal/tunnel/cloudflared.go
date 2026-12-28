@@ -251,15 +251,16 @@ func downloadAndExtract(ctx context.Context, url string) (string, error) {
 	}
 
 	dest := BinPath()
-	out, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+	outTmp, err := os.CreateTemp(binDir(), ".cloudflared-bin-*.tmp")
 	if err != nil {
-		return "", fmt.Errorf("tunnel.downloadAndExtract: create binary: %w", err)
+		return "", fmt.Errorf("tunnel.downloadAndExtract: create temp binary: %w", err)
 	}
+	outTmpName := outTmp.Name()
+	defer func() { _ = os.Remove(outTmpName) }()
 
 	gz, err := gzip.NewReader(tmp)
 	if err != nil {
-		_ = out.Close()
-		_ = os.Remove(dest)
+		_ = outTmp.Close()
 		return "", fmt.Errorf("tunnel.downloadAndExtract: gunzip: %w", err)
 	}
 	defer func() { _ = gz.Close() }()
@@ -272,35 +273,43 @@ func downloadAndExtract(ctx context.Context, url string) (string, error) {
 			break
 		}
 		if err != nil {
-			_ = out.Close()
-			_ = os.Remove(dest)
+			_ = outTmp.Close()
 			return "", fmt.Errorf("tunnel.downloadAndExtract: untar: %w", err)
 		}
 		if hdr.Typeflag != tar.TypeReg || filepath.Base(hdr.Name) != binBaseName {
 			continue
 		}
-		if _, err := io.Copy(out, tr); err != nil {
-			_ = out.Close()
-			_ = os.Remove(dest)
+		written, err := io.Copy(outTmp, io.LimitReader(tr, maxCloudflaredBytes+1))
+		if err != nil {
+			_ = outTmp.Close()
 			return "", fmt.Errorf("tunnel.downloadAndExtract: extract: %w", err)
+		}
+		if written > maxCloudflaredBytes {
+			_ = outTmp.Close()
+			return "", fmt.Errorf("tunnel.downloadAndExtract: extracted binary exceeds size limit")
 		}
 		found = true
 		break
 	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(dest)
+	if err := outTmp.Close(); err != nil {
 		return "", fmt.Errorf("tunnel.downloadAndExtract: close binary: %w", err)
 	}
 	if !found {
-		_ = os.Remove(dest)
 		return "", fmt.Errorf("tunnel.downloadAndExtract: no %s member in %s", binBaseName, url)
 	}
-	if !isValidBinary(dest) {
-		_ = os.Remove(dest)
+	if !isValidBinary(outTmpName) {
 		return "", fmt.Errorf("tunnel.downloadAndExtract: extracted binary is not valid for %s", runtime.GOOS)
+	}
+	if err := os.Chmod(outTmpName, 0o755); err != nil {
+		return "", fmt.Errorf("tunnel.downloadAndExtract: chmod: %w", err)
+	}
+	if err := os.Rename(outTmpName, dest); err != nil {
+		return "", fmt.Errorf("tunnel.downloadAndExtract: install: %w", err)
 	}
 	return dest, nil
 }
+
+const maxCloudflaredBytes = 150 << 20
 
 func fetchToFile(ctx context.Context, url string, w io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
@@ -325,9 +334,12 @@ func fetchToFile(ctx context.Context, url string, w io.Writer) error {
 		return fmt.Errorf("tunnel.fetchToFile: %s returned %s", url, resp.Status)
 	}
 
-	n, err := io.Copy(w, resp.Body)
+	n, err := io.Copy(w, io.LimitReader(resp.Body, maxCloudflaredBytes+1))
 	if err != nil {
 		return fmt.Errorf("tunnel.fetchToFile: %s after %d bytes: %w", url, n, err)
+	}
+	if n > maxCloudflaredBytes {
+		return fmt.Errorf("tunnel.fetchToFile: %s exceeds maximum allowed size", url)
 	}
 	if n < minBinarySize {
 		return fmt.Errorf("tunnel.fetchToFile: %s returned only %d bytes", url, n)

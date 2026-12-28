@@ -42,6 +42,18 @@ export default async function handler(req) {
       headers: { "content-type": "application/json" },
     });
   }
+  const expectedSecret = (typeof process !== "undefined" && process.env && process.env.RELAY_SECRET) || "";
+  if (expectedSecret) {
+    const provided = req.headers.get("x-relay-secret") || "";
+    if (provided.length !== expectedSecret.length) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { "content-type": "application/json" } });
+    }
+    let diff = 0;
+    for (let i = 0; i < expectedSecret.length; i++) diff |= provided.charCodeAt(i) ^ expectedSecret.charCodeAt(i);
+    if (diff !== 0) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { "content-type": "application/json" } });
+    }
+  }
 
   const targetUrl = target.replace(/\/$/, "") + relayPath;
 
@@ -51,6 +63,7 @@ export default async function handler(req) {
   for (const [k, v] of req.headers.entries()) rawHeaders[k] = v;
   delete rawHeaders["x-relay-target"];
   delete rawHeaders["x-relay-path"];
+  delete rawHeaders["x-relay-secret"];
   delete rawHeaders["host"];
   const headers = rawHeaders;
 
@@ -80,12 +93,24 @@ export default {
         headers: { "content-type": "application/json" },
       });
     }
+    const expectedSecret = (env && env.RELAY_SECRET) || "";
+    if (expectedSecret) {
+      const provided = request.headers.get("x-relay-secret") || "";
+      if (provided.length !== expectedSecret.length) {
+        return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { "content-type": "application/json" } });
+      }
+      let diff = 0;
+      for (let i = 0; i < expectedSecret.length; i++) diff |= provided.charCodeAt(i) ^ expectedSecret.charCodeAt(i);
+      if (diff !== 0) {
+        return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { "content-type": "application/json" } });
+      }
+    }
 
     const targetUrl = target.replace(/\/$/, "") + relayPath;
     const DROP_HEADERS = new Set([
       "host", "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
       "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade",
-      "content-length", "x-relay-target", "x-relay-path", "x-real-ip",
+      "content-length", "x-relay-target", "x-relay-path", "x-relay-secret", "x-real-ip",
     ]);
     const headers = new Headers();
     for (const [name, value] of request.headers) {
@@ -130,6 +155,18 @@ const denoRelayCode = `Deno.serve(async (request) => {
       status: 400,
       headers: { "content-type": "application/json" },
     });
+  }
+  const expectedSecret = (typeof process !== "undefined" && process.env && process.env.RELAY_SECRET) || "";
+  if (expectedSecret) {
+    const provided = req.headers.get("x-relay-secret") || "";
+    if (provided.length !== expectedSecret.length) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { "content-type": "application/json" } });
+    }
+    let diff = 0;
+    for (let i = 0; i < expectedSecret.length; i++) diff |= provided.charCodeAt(i) ^ expectedSecret.charCodeAt(i);
+    if (diff !== 0) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { "content-type": "application/json" } });
+    }
   }
 
   const targetUrl = target.replace(/\/$/, "") + relayPath;

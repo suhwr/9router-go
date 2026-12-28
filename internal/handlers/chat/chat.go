@@ -25,6 +25,8 @@ type cacheCaptureWriter struct {
 	http.ResponseWriter
 	body       bytes.Buffer
 	statusCode int
+	maxBytes   int64
+	overflow   bool
 }
 
 func (c *cacheCaptureWriter) WriteHeader(code int) {
@@ -36,8 +38,17 @@ func (c *cacheCaptureWriter) Write(b []byte) (int, error) {
 	if c.statusCode == 0 {
 		c.statusCode = http.StatusOK
 	}
-	if c.statusCode == http.StatusOK {
-		c.body.Write(b)
+	if c.statusCode == http.StatusOK && !c.overflow {
+		limit := c.maxBytes
+		if limit <= 0 {
+			limit = 4 << 20
+		}
+		if int64(c.body.Len())+int64(len(b)) <= limit {
+			c.body.Write(b)
+		} else {
+			c.overflow = true
+			c.body.Reset()
+		}
 	}
 	if c.ResponseWriter.Header().Get("Content-Type") == "" {
 		c.ResponseWriter.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -67,14 +78,6 @@ func (h *ChatHandler) HandleChatCompletions(w http.ResponseWriter, r *http.Reque
 	// keys, resolution, translation, upstream dispatch — sees one body that
 	// no longer carries the client-only field.
 	prefs, body := takeProviderPreferences(body)
-	// Opt-in prompt templates (issue #2706): a message whose whole content is
-	// template://<slug> expands here, before anything keys on the body — the
-	// caches and resolution must see the expanded content, not the ref.
-	expanded, ok := h.expandChatTemplatesOr400(w, body)
-	if !ok {
-		return
-	}
-	body = expanded
 	// The steer's canonical bytes: both cache keys fold them in, so a
 	// request steered away from a provider can never be answered by an
 	// entry that provider produced.
@@ -137,6 +140,13 @@ func (h *ChatHandler) HandleChatCompletions(w http.ResponseWriter, r *http.Reque
 	if !h.enforceModelAccess(w, r, modelName) {
 		return
 	}
+	// Opt-in prompt templates (issue #2706): expand only after model access
+	// succeeds so denied keys cannot probe template existence or parameters.
+	expanded, ok := h.expandChatTemplatesOr400(w, body)
+	if !ok {
+		return
+	}
+	body = expanded
 	// The end-to-end bound goes on first, so every later stage shares it: a
 	// request parked in a combo fallback or a slow upstream still expires.
 	ctx, cancelDeadline := WithTotalRequestDeadline(ctx, h.totalRequestTimeout(ctx))
@@ -236,6 +246,13 @@ func (h *ChatHandler) HandleChatCompletions(w http.ResponseWriter, r *http.Reque
 	if h.enforceSessionCaps(w, r, ctx) {
 		return
 	}
+	// Mandatory tenant scope for semantic & prompt caches (prevents cross-key
+	// response leakage and keeps different outbound guardrail policies isolated).
+	cacheTenantID := ""
+	if k := middleware.AuthenticatedApiKeyFromContext(ctx); k != nil {
+		cacheTenantID = k.ID
+	}
+	ctx = semanticcache.WithTenantID(ctx, cacheTenantID)
 	if !reqBody.Stream && h.SemanticCache != nil && h.SemanticCache.Enabled() {
 		var openAIReq translator.OpenAIRequest
 		if err := json.Unmarshal(body, &openAIReq); err == nil {
@@ -248,10 +265,10 @@ func (h *ChatHandler) HandleChatCompletions(w http.ResponseWriter, r *http.Reque
 				log.Info("chat", "semantic cache hit", "model", reqBody.Model, "similarity", fmt.Sprintf("%.4f", score))
 				return
 			}
-			capture := &cacheCaptureWriter{ResponseWriter: w}
+			capture := &cacheCaptureWriter{ResponseWriter: w, maxBytes: 4 << 20}
 			w = capture
 			defer func() {
-				if capture.statusCode == http.StatusOK && capture.body.Len() > 0 {
+				if capture.statusCode == http.StatusOK && !capture.overflow && capture.body.Len() > 0 {
 					_ = h.SemanticCache.Store(ctx, &openAIReq, capture.body.Bytes(), "application/json")
 				}
 			}()
@@ -259,17 +276,9 @@ func (h *ChatHandler) HandleChatCompletions(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	// Exact-prompt cache: a second, cheaper layer for a byte-identical request.
-	// The semantic layer above answers "close enough"; this one answers
-	// "identical", which is what makes its footprint predictable enough to
-	// bound in bytes. Each has its own switch: the exact layer can serve an
-	// operator who wants no similarity matching at all, and the semantic
-	// layer an operator who wants both.
-	//
-	// Only non-streaming requests: a streamed answer cannot be replayed as a
-	// whole, and hashing it would mean buffering the response this layer exists
-	// to avoid.
+	// Only non-streaming requests.
 	if !reqBody.Stream && h.PromptCache != nil && h.TokenSaver != nil && h.TokenSaver.PromptCacheEnabled() {
-		if key, ok := promptcache.HashRequest(reqBody.Model, body, steer, cacheCtl.Namespace); ok {
+		if key, ok := promptcache.HashRequestForTenant(cacheTenantID, reqBody.Model, body, steer, cacheCtl.Namespace); ok {
 			// A bypass or force-refresh request skips the exact layer's
 			// lookup too — the capture below still stores the fresh answer.
 			if !cacheCtl.Bypass && !cacheCtl.ForceRefresh {
@@ -286,14 +295,11 @@ func (h *ChatHandler) HandleChatCompletions(w http.ResponseWriter, r *http.Reque
 			// Store on the way out. The writer is only armed when the request is
 			// hashable, so a miss on an unhashable body never allocates a
 			// capture for nothing.
-			capture := &cacheCaptureWriter{ResponseWriter: w}
+			capture := &cacheCaptureWriter{ResponseWriter: w, maxBytes: h.PromptCache.MaxEntryBytes()}
 			w = capture
 			defer func() {
 				// no-store opts this response out of the exact layer too.
-				if capture.statusCode == http.StatusOK && capture.body.Len() > 0 && !cacheCtl.NoStore {
-					// The per-entry cap is read from the cache rather than
-					// assumed here, so the two cannot disagree about what is
-					// storable.
+				if capture.statusCode == http.StatusOK && !capture.overflow && capture.body.Len() > 0 && !cacheCtl.NoStore {
 					if int64(capture.body.Len()) <= h.PromptCache.MaxEntryBytes() {
 						h.PromptCache.Set(key, reqBody.Model, "application/json", http.StatusOK, capture.body.Bytes(), false)
 					}
@@ -386,18 +392,11 @@ func (h *ChatHandler) dispatchChatBody(ctx context.Context, w http.ResponseWrite
 		// let a text-only upstream reject the whole conversation on a block
 		// this turn does not need.
 		body = h.stripLegacyMediaBytes(body, augmented)
-		if h.comboBudgetExhausted(ctx, requestedModel) {
-			// The combo spent its call ceiling inside this window, so it is
-			// withheld rather than reordered: a budget exists to stop the spend
-			// behind the combo, not to try a different model next. The first
-			// member is served as a plain single-model request, which is the
-			// same shape the request would have had without the combo.
+		if !h.admitComboBudgetCall(ctx, requestedModel) {
 			log.Info("combo", "budget ceiling reached, combo withheld", "combo", requestedModel)
-			h.recordComboBudgetCall(ctx, requestedModel)
 			h.handleSingleModel(ctx, w, body, h.singleModelFromCombo(ctx, modelInfo, augmented), isStream, false)
 			return
 		}
-		h.recordComboBudgetCall(ctx, requestedModel)
 		h.handleComboFallback(ctx, w, body, augmented, comboStrategy, isStream, false, requestedModel, modelInfo.StickyLimit, injected...)
 		return
 	}

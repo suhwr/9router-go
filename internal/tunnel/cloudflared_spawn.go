@@ -47,6 +47,11 @@ func spawnCloudflared(bin string, opts SpawnOptions) (*SpawnResult, error) {
 	// moment the operator closed the dashboard tab.
 	cmd := exec.Command(bin, args...) //nolint:gosec // bin resolved from PATH or the data dir
 	cmd.Dir = os.TempDir()
+	if !opts.QuickTunnel {
+		if tok := extractConnectorToken(opts.Token); tok != "" {
+			cmd.Env = append(os.Environ(), "TUNNEL_TOKEN="+tok)
+		}
+	}
 	configureDetached(cmd)
 
 	stdout, err := cmd.StdoutPipe()
@@ -62,7 +67,7 @@ func spawnCloudflared(bin string, opts SpawnOptions) (*SpawnResult, error) {
 		log.Error("tunnel", "cloudflared failed to start", "bin", bin, "error", err)
 		return nil, fmt.Errorf("tunnel.spawnCloudflared: start: %w", err)
 	}
-	log.Info("tunnel", "cloudflared started", "pid", cmd.Process.Pid, "args", strings.Join(args, " "))
+	log.Info("tunnel", "cloudflared started", "pid", cmd.Process.Pid, "args", strings.Join(redactArgs(args), " "))
 	if err := SavePID(cmd.Process.Pid); err != nil {
 		// A tunnel that is up but unrecorded cannot be found again, so the
 		// spawn is treated as failed rather than left to leak.
@@ -239,12 +244,25 @@ func isConnectorToken(s string) bool {
 	return true
 }
 
+func redactArgs(args []string) []string {
+	out := make([]string, len(args))
+	copy(out, args)
+	for i := 0; i < len(out); i++ {
+		if (out[i] == "--token" || out[i] == "-t") && i+1 < len(out) {
+			out[i+1] = "[REDACTED]"
+			i++
+		} else if strings.HasPrefix(out[i], "--token=") {
+			out[i] = "--token=[REDACTED]"
+		}
+	}
+	return out
+}
+
 func buildArgs(opts SpawnOptions) []string {
 	if !opts.QuickTunnel {
 		return []string{
 			"tunnel", "run",
 			"--dns-resolver-addrs", "1.1.1.1:53",
-			"--token", extractConnectorToken(opts.Token),
 		}
 	}
 	args := []string{

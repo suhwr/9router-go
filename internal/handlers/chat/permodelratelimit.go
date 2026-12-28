@@ -201,11 +201,13 @@ func (l *PerModelRateLimiter) prune(bucket *perModelBucket, now time.Time, windo
 }
 
 func perModelScope(sessionID, apiKey string) string {
-	if sessionID != "" {
-		return "session:" + sessionID
-	}
+	// Always bind per-model rate limits to the authenticated API key so
+	// rotating an untrusted X-Session-Id header cannot bypass the ceiling.
 	if apiKey != "" {
 		return "key:" + shortKeyHash(apiKey)
+	}
+	if sessionID != "" {
+		return "session:" + sessionID
 	}
 	return "shared"
 }

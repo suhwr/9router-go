@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"9router/proxy/internal/auth"
 )
 
 const defaultCallbackHost = "localhost:8080"
@@ -17,9 +19,11 @@ func validRedirectURI(v string) bool {
 }
 
 func requestHost(r *http.Request) string {
-	if fwd := r.Header.Get("X-Forwarded-Host"); fwd != "" {
-		if h := strings.TrimSpace(strings.Split(fwd, ",")[0]); h != "" {
-			return h
+	if auth.RequestIsFromTrustedProxy(r) {
+		if fwd := r.Header.Get("X-Forwarded-Host"); fwd != "" {
+			if h := strings.TrimSpace(strings.Split(fwd, ",")[0]); h != "" {
+				return h
+			}
 		}
 	}
 	if r.Host != "" {
@@ -32,9 +36,11 @@ func requestScheme(r *http.Request) string {
 	if r.TLS != nil {
 		return "https"
 	}
-	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
-		if p := strings.ToLower(strings.TrimSpace(strings.Split(proto, ",")[0])); p == "https" || p == "http" {
-			return p
+	if auth.RequestIsFromTrustedProxy(r) {
+		if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
+			if p := strings.ToLower(strings.TrimSpace(strings.Split(proto, ",")[0])); p == "https" || p == "http" {
+				return p
+			}
 		}
 	}
 	return "http"

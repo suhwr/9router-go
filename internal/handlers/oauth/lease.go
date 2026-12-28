@@ -32,6 +32,10 @@ func (h *OAuthHandler) HandleLeaseStatus(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	override := strings.TrimSpace(r.URL.Query().Get("data_dir"))
+	if strings.Contains(override, "..") {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid data_dir")
+		return
+	}
 	dataDir, err := mcodelease.ResolveDataDir(map[string]any{"mcodeDataDir": override})
 	if err != nil {
 		writeLeaseError(w, err, dataDir)
@@ -80,7 +84,12 @@ func (h *OAuthHandler) HandleLeaseConnect(w http.ResponseWriter, r *http.Request
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	dataDir, err := mcodelease.ResolveDataDir(map[string]any{"mcodeDataDir": strings.TrimSpace(body.DataDir)})
+	trimmedDir := strings.TrimSpace(body.DataDir)
+	if strings.Contains(trimmedDir, "..") {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid dataDir")
+		return
+	}
+	dataDir, err := mcodelease.ResolveDataDir(map[string]any{"mcodeDataDir": trimmedDir})
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
 		return

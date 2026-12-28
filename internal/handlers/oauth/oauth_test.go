@@ -234,7 +234,7 @@ func TestHandleKiroAutoImport_MissingCache(t *testing.T) {
 	t.Setenv("HOME", temp)
 	t.Setenv("USERPROFILE", temp)
 	handler := NewOAuthHandler(nil)
-	req := httptest.NewRequest("GET", "/api/oauth/kiro/auto-import", nil)
+	req := httptest.NewRequest("POST", "/api/oauth/kiro/auto-import", nil)
 	rec := httptest.NewRecorder()
 	handler.HandleKiroAutoImport(rec, req)
 	if rec.Code != http.StatusOK {

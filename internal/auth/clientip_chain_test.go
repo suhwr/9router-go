@@ -20,7 +20,8 @@ func TestLoginClientIPProxyChain(t *testing.T) {
 	}{
 		{"client behind cloudflare and local proxy", "127.0.0.1:1", edge, "203.0.113.9", "id", loopback, "203.0.113.9", "ID"},
 		{"ipv6 client", "[::1]:1", edge, "2001:db8::7", "ID", loopback, "2001:db8::7", "ID"},
-		{"TRUST_PROXY covers the same chain", "127.0.0.1:1", edge, "203.0.113.9", "ID", map[string]string{"TRUST_PROXY": "true"}, "203.0.113.9", "ID"},
+		{"TRUST_PROXY alone does not trust cloudflare headers", "127.0.0.1:1", edge, "203.0.113.9", "ID", map[string]string{"TRUST_PROXY": "true"}, edge, ""},
+		{"TRUST_PROXY with TRUST_CLOUDFLARE covers the same chain", "127.0.0.1:1", edge, "203.0.113.9", "ID", map[string]string{"TRUST_PROXY": "true", "TRUST_CLOUDFLARE": "true"}, "203.0.113.9", "ID"},
 		{"origin reached without cloudflare ignores forged headers", "127.0.0.1:1", "198.51.100.4", "203.0.113.9", "ID", loopback, "198.51.100.4", ""},
 		{"forged hop in front of the real one is not used", "127.0.0.1:1", edge + ", 198.51.100.4", "203.0.113.9", "ID", loopback, "198.51.100.4", ""},
 		{"cloudflare not trusted keeps the edge", "127.0.0.1:1", edge, "203.0.113.9", "ID", map[string]string{"TRUSTED_PROXIES": "127.0.0.1"}, edge, ""},

@@ -122,14 +122,15 @@ func TestLoginClientIPIgnoresSpoofedHeaders(t *testing.T) {
 		t.Errorf("trusted proxy must read XFF, got %q", got)
 	}
 
-	// CF-Connecting-IP takes precedence when present from Cloudflare CIDR under TRUST_PROXY or TRUST_CLOUDFLARE
+	// TRUST_PROXY alone must NOT implicitly trust CF-Connecting-IP.
 	req = httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
 	req.RemoteAddr = "173.245.48.1:45678"
 	req.Header.Set("CF-Connecting-IP", "198.51.100.42")
-	if got := LoginClientIP(req); got != "198.51.100.42" {
-		t.Errorf("expected CF-Connecting-IP 198.51.100.42, got %q", got)
+	if got := LoginClientIP(req); got != "173.245.48.1" {
+		t.Errorf("TRUST_PROXY alone must not trust CF-Connecting-IP, got %q", got)
 	}
 
+	// TRUST_CLOUDFLARE explicitly opts into Cloudflare edge headers.
 	t.Setenv("TRUST_PROXY", "")
 	t.Setenv("TRUST_CLOUDFLARE", "true")
 	if got := LoginClientIP(req); got != "198.51.100.42" {

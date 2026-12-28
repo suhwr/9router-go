@@ -17,10 +17,17 @@ export function isUsableAPIKey(value: string): boolean {
   return /^[!-~]+$/.test(value.trim()) && value.trim().length > 0
 }
 
+let volatileAPIKey = ''
+
+export function setVolatileAPIKey(value: string): void {
+  const trimmed = value.trim()
+  volatileAPIKey = isUsableAPIKey(trimmed) ? trimmed : ''
+}
+
 export function getStoredAPIKey(): string {
-  if (typeof localStorage === 'undefined') return ''
-  const value = (localStorage.getItem('9router_key') || '').trim()
-  return isUsableAPIKey(value) ? value : ''
+  // Never persist or read plaintext API keys from localStorage; dashboard
+  // requests authenticate via the HttpOnly auth_token session cookie.
+  return volatileAPIKey
 }
 
 export function getAuthHeaders(): Record<string, string> {
@@ -113,6 +120,7 @@ export function handleUnauthorized(path?: string) {
   if (typeof sessionStorage !== 'undefined') {
     sessionStorage.removeItem('9router_auth')
   }
+  volatileAPIKey = ''
   if (typeof localStorage !== 'undefined') {
     localStorage.removeItem('9router_auth')
     localStorage.removeItem('9router_key')

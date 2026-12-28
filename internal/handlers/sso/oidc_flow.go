@@ -17,6 +17,7 @@ import (
 	"9router/proxy/internal/auth"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
+	"9router/proxy/internal/proxy"
 )
 
 // OIDC login flow.
@@ -53,6 +54,10 @@ func (h *Handler) readOIDCSettings() (oidcSettings, bool) {
 	if err != nil || raw == nil {
 		return oidcSettings{}, false
 	}
+	// Refuse SSO login when authMode is explicitly password-only.
+	if mode := strings.ToLower(strings.TrimSpace(handlerutil.GetString(raw, "authMode"))); mode == "password" {
+		return oidcSettings{}, false
+	}
 	cfg := oidcSettings{
 		IssuerURL:    strings.TrimSpace(handlerutil.GetString(raw, "oidcIssuerUrl")),
 		ClientID:     strings.TrimSpace(handlerutil.GetString(raw, "oidcClientId")),
@@ -69,6 +74,10 @@ func (h *Handler) readOIDCSettings() (oidcSettings, bool) {
 }
 
 func (h *Handler) HandleOIDCStart(w http.ResponseWriter, r *http.Request) {
+	if raw, err := h.Repo.GetSettingsRaw(); err == nil && raw != nil && auth.TunnelLoginBlocked(r, raw) {
+		redirectToLoginError(w, r, "tunnel_dashboard_disabled")
+		return
+	}
 	cfg, ok := h.readOIDCSettings()
 	if !ok {
 		redirectToLoginError(w, r, "oidc_not_configured")
@@ -134,6 +143,10 @@ func (h *Handler) HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	// The cookies are single-use whatever happens next.
 	defer clearOIDCFlowCookies(w, r)
 
+	if raw, err := h.Repo.GetSettingsRaw(); err == nil && raw != nil && auth.TunnelLoginBlocked(r, raw) {
+		redirectToLoginError(w, r, "tunnel_dashboard_disabled")
+		return
+	}
 	if providerErr := r.URL.Query().Get("error"); providerErr != "" {
 		redirectToLoginError(w, r, providerErr)
 		return
@@ -258,7 +271,21 @@ func exchangeOIDCCode(ctx context.Context, tokenEndpoint string, cfg oidcSetting
 	return &token, nil
 }
 
-var oidcHTTPClient = &http.Client{Timeout: 15 * time.Second}
+var oidcHTTPClient = &http.Client{
+	Transport: proxy.NewStrictSafeRoundTripper(),
+	Timeout:   15 * time.Second,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+// SetHTTPClientForTest replaces the OIDC outbound HTTP client for tests that
+// run mock IdPs on loopback (blocked by default SSRF protection).
+func SetHTTPClientForTest(c *http.Client) func() {
+	prev := oidcHTTPClient
+	oidcHTTPClient = c
+	return func() { oidcHTTPClient = prev }
+}
 
 func randomURLToken(n int) string {
 	b := make([]byte, n)
@@ -297,7 +324,7 @@ func isSecureRequest(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	return auth.RequestIsFromTrustedProxy(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
 func redirectToLoginError(w http.ResponseWriter, r *http.Request, reason string) {

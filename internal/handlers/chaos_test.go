@@ -31,6 +31,7 @@ type chaosStubUpstream struct {
 
 func newChaosStubUpstream(t *testing.T, status int, content string) *chaosStubUpstream {
 	t.Helper()
+	t.Setenv("ALLOW_PRIVATE_NETWORKING", "true")
 	stub := &chaosStubUpstream{}
 	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)

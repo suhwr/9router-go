@@ -156,7 +156,7 @@ func Idempotency(window func() time.Duration) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			key = apiKeyObj.ID + ":" + key
+			key = apiKeyObj.ID + "\x00" + r.Method + "\x00" + r.URL.Path + "\x00" + key
 			if window == nil {
 				next.ServeHTTP(w, r)
 				return
@@ -188,6 +188,9 @@ func Idempotency(window func() time.Duration) func(http.Handler) http.Handler {
 						replayIdempotent(w, *e)
 						return
 					}
+				case <-r.Context().Done():
+					timer.Stop()
+					return
 				case <-timer.C:
 				}
 				next.ServeHTTP(w, r)

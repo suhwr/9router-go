@@ -56,13 +56,13 @@ func TestResolveSearchURL_RejectsPrivateOverride(t *testing.T) {
 		},
 		{
 			name: "public https allowed",
-			psd:  map[string]any{"baseUrl": "https://searx.example.com/search"},
-			want: "https://searx.example.com/search",
+			psd:  map[string]any{"baseUrl": "https://93.184.216.34/search"},
+			want: "https://93.184.216.34/search",
 		},
 		{
 			name: "public http allowed",
-			psd:  map[string]any{"baseUrl": "http://searx.example.com/search"},
-			want: "http://searx.example.com/search",
+			psd:  map[string]any{"baseUrl": "http://93.184.216.34/search"},
+			want: "http://93.184.216.34/search",
 		},
 	}
 
@@ -111,12 +111,12 @@ func TestResolveSearchURL_PublicHostnameAllowed(t *testing.T) {
 	cfg := &providers.ProviderConfig{
 		SearchURL: "http://localhost:4000/search",
 	}
-	got, err := resolveSearchURL(cfg, map[string]any{"baseUrl": "https://public.searxng.example/search"}, cfg.SearchURL)
+	got, err := resolveSearchURL(cfg, map[string]any{"baseUrl": "https://93.184.216.34/search"}, cfg.SearchURL)
 	if err != nil {
-		t.Fatalf("public hostname unexpectedly rejected: %v", err)
+		t.Fatalf("public IP unexpectedly rejected: %v", err)
 	}
-	if got != "https://public.searxng.example/search" {
-		t.Errorf("got %q, want %q", got, "https://public.searxng.example/search")
+	if got != "https://93.184.216.34/search" {
+		t.Errorf("got %q, want %q", got, "https://93.184.216.34/search")
 	}
 }
 

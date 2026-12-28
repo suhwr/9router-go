@@ -1,9 +1,12 @@
 package auth
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"9router/proxy/internal/db"
 )
 
 // rfcKey is the RFC 6238 SHA-1 reference secret ("12345678901234567890",
@@ -187,5 +190,34 @@ func TestOtpauthUrlShape(t *testing.T) {
 		if !strings.Contains(url, want) {
 			t.Errorf("otpauth URL %q must contain %q", url, want)
 		}
+	}
+}
+
+func TestTotpVerifyLoginRejectsSameStepReplay(t *testing.T) {
+	database, err := db.OpenDatabase(filepath.Join(t.TempDir(), "totp.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	if err := db.EnsureCoreSchema(database); err != nil {
+		t.Fatal(err)
+	}
+	repo := db.NewRepo(database)
+	secret, _, _, err := TotpStartSetup(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := TotpCode(secret, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !TotpEnable(repo, code) {
+		t.Fatal("TotpEnable failed")
+	}
+	if !TotpVerifyLogin(repo, code) {
+		t.Fatal("first TotpVerifyLogin must succeed")
+	}
+	if TotpVerifyLogin(repo, code) {
+		t.Fatal("replayed TOTP code within same step must be rejected")
 	}
 }

@@ -83,7 +83,7 @@ func TestGeminiWebImageRedirectGuardJudgesEveryHop(t *testing.T) {
 		t.Fatalf("refusal must name the redirect policy, got: %v", err)
 	}
 
-	public, err := url.Parse("https://images.example.com/a.png")
+	public, err := url.Parse("https://93.184.216.34/a.png")
 	if err != nil {
 		t.Fatalf("parse the public hop: %v", err)
 	}
@@ -296,8 +296,8 @@ func TestGeminiWebUploadsAnImageFromTheConfiguredOrigin(t *testing.T) {
 // the operator left ALLOW_PRIVATE_NETWORKING at its default, and every client
 // carries the per-hop redirect policy.
 func TestGeminiWebImageClientGuardsBothTransports(t *testing.T) {
-	if !proxy.IsPrivateNetworkingAllowed() {
-		t.Fatalf("this proof requires the default (ALLOW_PRIVATE_NETWORKING unset)")
+	if proxy.IsPrivateNetworkingAllowed() {
+		t.Fatalf("ALLOW_PRIVATE_NETWORKING must default to false")
 	}
 	clients := map[string]*http.Client{
 		"caller-supplied":   geminiWebImageClient(),

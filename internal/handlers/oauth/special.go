@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/proxy"
 	"9router/proxy/internal/proxy/cursorsession"
 
 	_ "modernc.org/sqlite"
@@ -372,6 +373,14 @@ func (h *OAuthHandler) HandleKimchiExchange(w http.ResponseWriter, r *http.Reque
 	h.saveSpecialConnection(w, "kimchi", connID, name, email, dataMap, nil)
 }
 
+var gitlabHTTPClient = &http.Client{
+	Transport: proxy.NewStrictSafeRoundTripper(),
+	Timeout:   15 * time.Second,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
 func (h *OAuthHandler) HandleGitlabPAT(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token   string `json:"token"`
@@ -401,9 +410,9 @@ func (h *OAuthHandler) HandleGitlabPAT(w http.ResponseWriter, r *http.Request) {
 	}
 	ureq.Header.Set("Accept", "application/json")
 	ureq.Header.Set("Private-Token", token)
-	uresp, err := (&http.Client{Timeout: 15 * time.Second}).Do(ureq)
+	uresp, err := gitlabHTTPClient.Do(ureq)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusBadGateway, fmt.Sprintf("GitLab request failed: %v", err))
+		handlerutil.WriteJSONError(w, http.StatusBadGateway, "GitLab request failed")
 		return
 	}
 	defer uresp.Body.Close()

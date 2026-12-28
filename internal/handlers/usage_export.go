@@ -52,6 +52,22 @@ func HandleUsageExport(repo *db.Repo) http.HandlerFunc {
 	}
 }
 
+// sanitizeCSVCell prefixes spreadsheet formula triggers (=, +, -, @, tab, CR)
+// with a single quote to mitigate CSV formula injection (CWE-1236).
+func sanitizeCSVCell(s string) string {
+	if s == "" {
+		return s
+	}
+	trimmed := strings.TrimLeft(s, " ")
+	if trimmed != "" {
+		switch trimmed[0] {
+		case '=', '+', '-', '@', '\t', '\r':
+			return "'" + s
+		}
+	}
+	return s
+}
+
 func writeUsageCSV(w http.ResponseWriter, r *http.Request, repo *db.Repo, since string) {
 	cw := csv.NewWriter(w)
 	_ = cw.Write([]string{
@@ -61,19 +77,19 @@ func writeUsageCSV(w http.ResponseWriter, r *http.Request, repo *db.Repo, since 
 	})
 	written, truncated := streamRows(r, repo, since, func(row db.RequestDetailListRow) error {
 		return cw.Write([]string{
-			row.Timestamp,
-			row.Provider,
-			row.Model,
-			row.ConnectionID,
-			row.Status,
+			sanitizeCSVCell(row.Timestamp),
+			sanitizeCSVCell(row.Provider),
+			sanitizeCSVCell(row.Model),
+			sanitizeCSVCell(row.ConnectionID),
+			sanitizeCSVCell(row.Status),
 			strconv.FormatInt(row.LatencyTTFT, 10),
 			strconv.FormatInt(row.LatencyTotal, 10),
 			exportTokensField(row.TokensJSON, "prompt_tokens"),
 			exportTokensField(row.TokensJSON, "completion_tokens"),
 			strconv.FormatFloat(row.Cost, 'f', 6, 64),
-			row.Account,
-			row.Combo,
-			row.Protocol,
+			sanitizeCSVCell(row.Account),
+			sanitizeCSVCell(row.Combo),
+			sanitizeCSVCell(row.Protocol),
 		})
 	})
 	cw.Flush()

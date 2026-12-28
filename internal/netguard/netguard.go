@@ -25,13 +25,20 @@ var cidrBlocks = func() []*net.IPNet {
 	specs := []string{
 		"100.64.0.0/10",   // RFC6598 carrier-grade NAT; 100.100.100.200 is Alibaba's metadata service
 		"192.0.0.0/24",    // RFC6890 IETF protocol assignments, incl. Oracle's 192.0.0.192 metadata
+		"192.0.2.0/24",    // RFC5737 TEST-NET-1 documentation range
 		"198.18.0.0/15",   // RFC2544 benchmark range, used by some VM host-internal networks
 		"192.88.99.0/24",  // deprecated 6to4 relay anycast
 		"198.51.100.0/24", // RFC5737 documentation ranges: never a real image host
 		"203.0.113.0/24",
+		"240.0.0.0/4",    // reserved for future use / limited broadcast (incl. 255.255.255.255)
 		"::/128",         // unspecified
+		"64:ff9b::/96",   // RFC6052 well-known NAT64 prefix
 		"64:ff9b:1::/48", // RFC8215 local-use NAT64
+		"100::/64",       // RFC6666 discard-only prefix
+		"2001::/32",      // RFC4380 Teredo tunneling
 		"2001:db8::/32",  // documentation
+		"2002::/16",      // RFC3056 6to4
+		"fec0::/10",      // deprecated site-local
 	}
 	blocks := make([]*net.IPNet, 0, len(specs))
 	for _, spec := range specs {

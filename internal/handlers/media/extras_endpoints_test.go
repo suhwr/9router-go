@@ -184,8 +184,8 @@ func TestHandleScrape_MissingModel(t *testing.T) {
 
 	handler.HandleScrape(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Errorf("expected 200 via built-in direct fetch fallback, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("expected 403 SSRF block for loopback scrape target, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

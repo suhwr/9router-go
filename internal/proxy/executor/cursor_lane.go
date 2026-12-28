@@ -163,7 +163,7 @@ func cursorValidateProxyURL(proxyURL string) error {
 	}
 	u, err := url.Parse(proxyURL)
 	if err != nil {
-		return fmt.Errorf("cursor proxy URL %q is not usable: %w", proxyURL, err)
+		return errors.New("cursor proxy URL is not usable")
 	}
 	if u.Scheme != "http" {
 		return fmt.Errorf("cursor proxy must be an HTTP proxy, got %q", u.Scheme)

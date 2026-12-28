@@ -114,14 +114,14 @@ var directFreebuffClient = &http.Client{
 }
 
 func isFreebuffProxyRefusal(err error, resp *http.Response) bool {
-	if resp != nil {
-		if resp.StatusCode == http.StatusForbidden && (resp.Header.Get("X-Proxy-Error") != "" || strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/plain")) {
-			return true
-		}
+	// Trigger direct fallback only on explicit proxy-layer refusals, never on
+	// arbitrary upstream HTTP 403 text/plain responses or generic "forbidden" errors.
+	if resp != nil && resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-Proxy-Error") != "" {
+		return true
 	}
 	if err != nil {
 		errStr := strings.ToLower(err.Error())
-		if strings.Contains(errStr, "proxy") || strings.Contains(errStr, "connect tunnel failed") || strings.Contains(errStr, "blocked-by-allowlist") || strings.Contains(errStr, "forbidden") {
+		if strings.Contains(errStr, "proxyconnect") || strings.Contains(errStr, "connect tunnel failed") || strings.Contains(errStr, "blocked-by-allowlist") {
 			return true
 		}
 	}

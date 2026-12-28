@@ -712,7 +712,7 @@ func TestEdgeAndErrorCases(t *testing.T) {
 
 	// Toggle with explicit isActive
 	// First create a key
-	req = httptest.NewRequest(http.MethodPost, "/api/keys", bytes.NewReader([]byte(`{"id":"key-toggle-test","key":"sk-toggle-test"}`)))
+	req = httptest.NewRequest(http.MethodPost, "/api/keys", bytes.NewReader([]byte(`{"id":"key-toggle-test","key":"sk-toggle-test-012345"}`)))
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)

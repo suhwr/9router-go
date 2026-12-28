@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"9router/proxy/internal/constants"
@@ -269,9 +270,9 @@ func (h *ChatHandler) HandleVideoExtensions(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *ChatHandler) HandleVideoGet(w http.ResponseWriter, r *http.Request) {
-	requestID := r.PathValue("id")
-	if requestID == "" {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, "missing video request ID")
+	requestID := strings.TrimSpace(r.PathValue("id"))
+	if requestID == "" || strings.Contains(requestID, "..") || strings.Contains(requestID, "/") || strings.Contains(requestID, "\\") {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid video request ID")
 		return
 	}
 
@@ -284,7 +285,7 @@ func (h *ChatHandler) HandleVideoGet(w http.ResponseWriter, r *http.Request) {
 	var videoURL string
 	if cfg, ok := providers.KnownProviders[p]; ok {
 		if cfg.VideoURL != "" {
-			videoURL = strings.TrimRight(cfg.VideoURL, "/") + "/" + requestID
+			videoURL = strings.TrimRight(cfg.VideoURL, "/") + "/" + url.PathEscape(requestID)
 		}
 	}
 	if videoURL == "" {

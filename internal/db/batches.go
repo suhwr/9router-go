@@ -14,6 +14,7 @@ import (
 
 type Batch struct {
 	ID               string         `json:"id"`
+	APIKeyID         string         `json:"-"`
 	InputFileID      string         `json:"input_file_id"`
 	Endpoint         string         `json:"endpoint"`
 	CompletionWindow string         `json:"completion_window"`
@@ -27,9 +28,11 @@ type Batch struct {
 }
 
 type BatchFilter struct {
-	Limit  int
-	After  string
-	Status string
+	Limit    int
+	After    string
+	Status   string
+	APIKeyID string
+	ScopeKey bool
 }
 
 var batchIDSeq int64
@@ -40,6 +43,10 @@ func generateBatchID() string {
 }
 
 func (r *Repo) CreateBatch(ctx context.Context, inputFileID, endpoint, completionWindow string, metadata json.RawMessage) (*Batch, error) {
+	return r.CreateBatchForKey(ctx, "", inputFileID, endpoint, completionWindow, metadata)
+}
+
+func (r *Repo) CreateBatchForKey(ctx context.Context, apiKeyID, inputFileID, endpoint, completionWindow string, metadata json.RawMessage) (*Batch, error) {
 	now := time.Now().Unix()
 	id := generateBatchID()
 
@@ -51,6 +58,7 @@ func (r *Repo) CreateBatch(ctx context.Context, inputFileID, endpoint, completio
 
 	batch := &Batch{
 		ID:               id,
+		APIKeyID:         apiKeyID,
 		InputFileID:      inputFileID,
 		Endpoint:         endpoint,
 		CompletionWindow: completionWindow,
@@ -60,10 +68,10 @@ func (r *Repo) CreateBatch(ctx context.Context, inputFileID, endpoint, completio
 	}
 
 	query := `
-		INSERT INTO batches (id, input_file_id, endpoint, completion_window, status, created_at, metadata)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO batches (id, api_key_id, input_file_id, endpoint, completion_window, status, created_at, metadata)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	`
-	_, err := r.db.ExecContext(ctx, query, batch.ID, batch.InputFileID, batch.Endpoint, batch.CompletionWindow, batch.Status, batch.CreatedAt, batch.Metadata)
+	_, err := r.db.ExecContext(ctx, query, batch.ID, batch.APIKeyID, batch.InputFileID, batch.Endpoint, batch.CompletionWindow, batch.Status, batch.CreatedAt, batch.Metadata)
 	if err != nil {
 		return nil, fmt.Errorf("CreateBatch: %w", err)
 	}
@@ -72,7 +80,7 @@ func (r *Repo) CreateBatch(ctx context.Context, inputFileID, endpoint, completio
 
 func (r *Repo) GetBatch(ctx context.Context, id string) (*Batch, error) {
 	query := `
-		SELECT id, input_file_id, endpoint, completion_window, status, output_file_id, error_file_id, created_at, completed_at, cancelled_at, metadata
+		SELECT id, api_key_id, input_file_id, endpoint, completion_window, status, output_file_id, error_file_id, created_at, completed_at, cancelled_at, metadata
 		FROM batches WHERE id = ?
 	`
 	row := r.db.QueryRowContext(ctx, query, id)
@@ -80,6 +88,7 @@ func (r *Repo) GetBatch(ctx context.Context, id string) (*Batch, error) {
 	var batch Batch
 	err := row.Scan(
 		&batch.ID,
+		&batch.APIKeyID,
 		&batch.InputFileID,
 		&batch.Endpoint,
 		&batch.CompletionWindow,
@@ -102,14 +111,24 @@ func (r *Repo) GetBatch(ctx context.Context, id string) (*Batch, error) {
 
 func (r *Repo) ListBatches(ctx context.Context, filter BatchFilter) ([]*Batch, error) {
 	query := `
-		SELECT id, input_file_id, endpoint, completion_window, status, output_file_id, error_file_id, created_at, completed_at, cancelled_at, metadata
+		SELECT id, api_key_id, input_file_id, endpoint, completion_window, status, output_file_id, error_file_id, created_at, completed_at, cancelled_at, metadata
 		FROM batches
 	`
 	args := []any{}
 	whereAdded := false
 
+	if filter.ScopeKey {
+		query += " WHERE api_key_id = ?"
+		args = append(args, filter.APIKeyID)
+		whereAdded = true
+	}
+
 	if filter.Status != "" {
-		query += " WHERE status = ?"
+		if whereAdded {
+			query += " AND status = ?"
+		} else {
+			query += " WHERE status = ?"
+		}
 		args = append(args, filter.Status)
 		whereAdded = true
 	}
@@ -143,6 +162,7 @@ func (r *Repo) ListBatches(ctx context.Context, filter BatchFilter) ([]*Batch, e
 		var batch Batch
 		err := rows.Scan(
 			&batch.ID,
+			&batch.APIKeyID,
 			&batch.InputFileID,
 			&batch.Endpoint,
 			&batch.CompletionWindow,
@@ -196,6 +216,23 @@ func (r *Repo) CancelBatch(ctx context.Context, id string) error {
 	query := `UPDATE batches SET status = 'cancelling', cancelled_at = ? WHERE id = ? AND status IN ('validating', 'in_progress', 'finalizing')`
 	now := time.Now().Unix()
 	result, err := r.db.ExecContext(ctx, query, now, id)
+	if err != nil {
+		return fmt.Errorf("CancelBatch: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("CancelBatch rows: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("CancelBatch: %w", ErrBatchNotFound)
+	}
+	return nil
+}
+
+func (r *Repo) CancelBatchForKey(ctx context.Context, id, apiKeyID string) error {
+	query := `UPDATE batches SET status = 'cancelling', cancelled_at = ? WHERE id = ? AND api_key_id = ? AND status IN ('validating', 'in_progress', 'finalizing')`
+	now := time.Now().Unix()
+	result, err := r.db.ExecContext(ctx, query, now, id, apiKeyID)
 	if err != nil {
 		return fmt.Errorf("CancelBatch: %w", err)
 	}

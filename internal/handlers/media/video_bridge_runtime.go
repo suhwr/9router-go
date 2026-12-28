@@ -65,6 +65,7 @@ type videoProbeMetadata struct {
 func probeLocalVideo(ctx context.Context, runner videoCommandRunner, inputPath string, maxDurationSeconds float64) (videoProbeMetadata, error) {
 	out, _, err := runner(ctx, "ffprobe",
 		"-v", "error",
+		"-protocol_whitelist", "file",
 		"-select_streams", "v:0",
 		"-show_entries", "stream=index,codec_name,width,height:format=duration,format_name",
 		"-of", "json", inputPath)
@@ -351,6 +352,7 @@ func videoBridgeExtractSubtitles(ctx context.Context, input []byte) (*videoSubti
 	}
 	out, _, err := videoBridgeCommandRunner(ctx, "ffprobe",
 		"-v", "error",
+		"-protocol_whitelist", "file",
 		"-select_streams", "s",
 		"-show_entries", "stream=index,codec_type,codec_name",
 		"-of", "json", inputPath)

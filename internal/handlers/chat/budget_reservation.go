@@ -187,31 +187,22 @@ func (h *ChatHandler) reserveBudget(ctx context.Context, w http.ResponseWriter, 
 		return nil, false
 	}
 
-	// Clamp to the room each hard-cutoff dimension still has. The decision
-	// each check just returned measured the ledger plus the holds active
-	// when it ran; HeldMicros re-reads the holds active now, so the room can
-	// only come out conservative (smaller than exact), never larger. A room
-	// that has since vanished refuses: that is the verdict the check would
-	// give now, and admitting would spend past a hard ceiling.
+	// Atomically verify room and record the hold across every armed dimension
+	// under resMu so concurrent requests cannot race past a hard ceiling.
+	checks := make([]budget.DimBudgetCheck, len(dims))
 	for i := range dims {
-		if !dims[i].hard || dims[i].limits.LimitMicros <= 0 {
-			continue
-		}
-		room := dims[i].limits.LimitMicros - dims[i].spend.Micros - budget.HeldMicros(dims[i].dim)
-		if room <= 0 {
-			dims[i].refuse(dims[i].dec)
-			return nil, true
-		}
-		if room < hold {
-			hold = room
+		checks[i] = budget.DimBudgetCheck{
+			Dim:           dims[i].dim,
+			SettledMicros: dims[i].spend.Micros,
+			LimitMicros:   dims[i].limits.LimitMicros,
+			Hard:          dims[i].hard,
 		}
 	}
-
-	dimNames := make([]string, len(dims))
-	for i := range dims {
-		dimNames[i] = dims[i].dim
+	id, refusedIdx, ok := budget.CheckAndReserve(checks, hold)
+	if !ok {
+		dims[refusedIdx].refuse(dims[refusedIdx].dec)
+		return nil, true
 	}
-	id := budget.Reserve(dimNames, hold)
 	if id == 0 {
 		return nil, false
 	}

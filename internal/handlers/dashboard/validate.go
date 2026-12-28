@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	json "encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"9router/proxy/internal/customjson"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/providers"
+	"9router/proxy/internal/proxy"
 )
 
 const probeMessageContent = "Hi there, how are you?"
@@ -60,8 +62,15 @@ func withProbeClient(ctx context.Context, client *http.Client) context.Context {
 }
 
 var directProbeClient = &http.Client{
-	Transport: &http.Transport{
-		Proxy: nil, // direct connection to bypass proxy allowlist
+	Transport: proxy.NewDirectSafeTransport(),
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return fmt.Errorf("too many redirects")
+		}
+		if handlerutil.IsCloudMetadataURL(req.Context(), req.URL.String()) {
+			return fmt.Errorf("redirect to cloud metadata endpoint blocked")
+		}
+		return nil
 	},
 }
 

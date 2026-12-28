@@ -196,8 +196,8 @@ func TestHandleUpdateSettings_PasswordChange(t *testing.T) {
 		t.Fatalf("expected 200 for settings update, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// First-time password set: no current password required.
-	req = httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"newPassword":"s3cret-pass","currentPassword":""}`))
+	// First-time password set: requires the configured initial password.
+	req = httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"newPassword":"s3cret-pass","currentPassword":"`+defaultInitialPassword+`"}`))
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

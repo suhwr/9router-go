@@ -40,7 +40,16 @@ func writePlainError(w http.ResponseWriter, status int, message string) {
 
 // secretSettingKeys never leave the server. audit_chain_key signs the audit log,
 // so whoever reads it can rewrite the log and still pass verification.
-var secretSettingKeys = []string{"password", "oidcClientSecret", "webhookSecret", "audit_chain_key", "mitmSudoEncrypted"}
+var secretSettingKeys = []string{
+	"password",
+	"oidcClientSecret",
+	"webhookSecret",
+	"audit_chain_key",
+	"mitmSudoEncrypted",
+	"tunnelToken",
+	"tunnelCfApiToken",
+	"tailscaleAuthKey",
+}
 
 func (h *DashboardHandler) HandleGetSettings(w http.ResponseWriter, r *http.Request) {
 	raw, err := h.Repo.GetSettingsRaw()
@@ -287,9 +296,12 @@ func (h *DashboardHandler) changeDashboardPassword(currentPassword, newPassword 
 		if initial == "" {
 			initial = defaultInitialPassword
 		}
-		if currentPassword != "" && currentPassword != initial && currentPassword != defaultInitialPassword {
+		if subtle.ConstantTimeCompare([]byte(currentPassword), []byte(initial)) != 1 {
 			return errors.New("Invalid current password")
 		}
+	}
+	if len(newPassword) < 8 {
+		return errors.New("Password must be at least 8 characters")
 	}
 
 	hashed, err := auth.HashPassword(newPassword)
@@ -334,20 +346,34 @@ func trustedRequest(r *http.Request) bool {
 }
 
 // verifyStepUpPassword checks a password sent alongside a request, as opposed to
-// the login form. It shares the login lockout, because otherwise it would be an
-// unlimited way to guess the same password, and it refuses the well-known
-// default from anywhere but this machine.
+// the login form. It shares the login lockout, enforces the tunnel/SSO-only
+// gates, refuses the well-known default from anywhere but this machine, and
+// requires a valid TOTP header (x-9r-totp) when second-factor auth is enabled.
 func (h *DashboardHandler) verifyStepUpPassword(r *http.Request, password string) bool {
 	if password == "" {
+		return false
+	}
+	raw := settingsOrEmpty(h)
+	if auth.TunnelLoginBlocked(r, raw) {
+		return false
+	}
+	if _, disabled := ssoPasswordDisabled(raw); disabled {
 		return false
 	}
 	ip := auth.LoginClientIP(r)
 	if locked, _ := auth.LoginLocked(ip); locked {
 		return false
 	}
-	if mustChangeDefaultPassword(r, settingsOrEmpty(h)) || !h.verifyDashboardPassword(password) {
+	if mustChangeDefaultPassword(r, raw) || !h.verifyDashboardPassword(password) {
 		auth.RecordLoginFail(ip)
 		return false
+	}
+	if auth.TotpEnabled(h.Repo) {
+		totpCode := strings.TrimSpace(r.Header.Get("x-9r-totp"))
+		if !auth.TotpVerifyLogin(h.Repo, totpCode) {
+			auth.RecordLoginFail(ip)
+			return false
+		}
 	}
 	return true
 }

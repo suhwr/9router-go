@@ -9,6 +9,7 @@ import (
 
 	json "encoding/json/v2"
 
+	"9router/proxy/internal/auth"
 	"9router/proxy/internal/db"
 	"9router/proxy/internal/dbtest"
 )
@@ -38,7 +39,7 @@ func mcpCallTool(t *testing.T, srv *MCPServer, name string, args map[string]any)
 	if err != nil {
 		t.Fatalf("marshal tools/call: %v", err)
 	}
-	return mcpRoundTrip(t, srv, http.MethodPost, string(body))
+	return mcpRoundTripWithHeader(t, srv, http.MethodPost, string(body), auth.CLITokenHeader, auth.CLIToken())
 }
 
 func mcpCallToolText(t *testing.T, srv *MCPServer, name string, args map[string]any) []byte {

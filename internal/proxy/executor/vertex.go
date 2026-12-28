@@ -208,12 +208,15 @@ func vertexModelURL(apiVersion, projectID, location, model, action, streamSuffix
 	if err != nil {
 		return "", err
 	}
+	verSeg := url.PathEscape(strings.TrimSpace(apiVersion))
 	if projectID == "" {
 		return fmt.Sprintf("https://aiplatform.googleapis.com/%s/publishers/google/models/%s:%s%s",
-			apiVersion, modelSeg, action, streamSuffix), nil
+			verSeg, modelSeg, action, streamSuffix), nil
 	}
+	projSeg := url.PathEscape(strings.TrimSpace(projectID))
+	locSeg := url.PathEscape(strings.TrimSpace(location))
 	return fmt.Sprintf("https://aiplatform.googleapis.com/%s/projects/%s/locations/%s/publishers/google/models/%s:%s%s",
-		apiVersion, projectID, location, modelSeg, action, streamSuffix), nil
+		verSeg, projSeg, locSeg, modelSeg, action, streamSuffix), nil
 }
 
 type vertexConnectionSettings struct {

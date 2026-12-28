@@ -142,7 +142,21 @@ func RequireRateLimit(rl *RateLimiter, defaults Defaults, usage TokenUsageReader
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			apiKey := GetAuthenticatedApiKey(r)
+			ipLimits := rl.IPLimits()
+			var ip string
+			ipHeld := false
 			if apiKey == nil {
+				// Enforce per-IP ceilings even on routes without an API key.
+				if ipLimits.Armed() {
+					ip = auth.LoginClientIP(r)
+					if _, ok := rl.AcquireIP(r.Context(), ip, ipLimits, ipQueueTimeout); !ok {
+						rejectIPRateLimited(w, ip)
+						return
+					}
+					if ipLimits.Concurrency > 0 {
+						defer rl.ReleaseConcurrency(IPScopeKey(ip))
+					}
+				}
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -191,16 +205,22 @@ func RequireRateLimit(rl *RateLimiter, defaults Defaults, usage TokenUsageReader
 			// Per-IP admission runs before the key's own windows. It is the one
 			// axis that survives a caller minting fresh keys: a reseller's
 			// per-key ceiling protects each key, while a per-IP ceiling protects
-			// the upstream account from one host holding many keys. It is
-			// skipped entirely when the operator configured no IP ceiling, so a
-			// default install pays nothing for it.
-			if ipLimits := rl.IPLimits(); ipLimits.Armed() {
-				ip := auth.LoginClientIP(r)
+			// the upstream account from one host holding many keys.
+			if ipLimits.Armed() {
+				ip = auth.LoginClientIP(r)
 				if _, ok := rl.AcquireIP(r.Context(), ip, ipLimits, ipQueueTimeout); !ok {
+					if pendingTPM > 0 {
+						rl.RefundTPM(apiKey.ID, limits.TPM, pendingTPM)
+					}
 					rejectIPRateLimited(w, ip)
 					return
 				}
+				if ipLimits.Concurrency > 0 {
+					ipHeld = true
+					defer rl.ReleaseConcurrency(IPScopeKey(ip))
+				}
 			}
+			_ = ipHeld
 
 			// RPM, RPH, RPD and concurrency: admit now if there is room,
 			// otherwise wait in FIFO order up to the key's queue timeout. The
@@ -341,20 +361,25 @@ func promptTokensForRequest(r *http.Request) int {
 	if r.Body == nil || r.Body == http.NoBody {
 		return 0
 	}
-	// A body too large to buffer is charged from the declared length, which
-	// over-counts relative to a real tokenizer. Biasing high is the safe
-	// direction for a limit: it can reject a request that would have fit,
-	// never admit one that would not.
 	if r.ContentLength > maxTokenScanBody {
 		return int(r.ContentLength/4) + 1
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxTokenScanBody))
+	origBody := r.Body
+	body, err := io.ReadAll(io.LimitReader(origBody, maxTokenScanBody+1))
 	if err != nil {
-		// The body is consumed on error and cannot be handed on. Charging the
-		// request and letting the handler see a closed body would turn a
-		// limiter problem into a request failure, so the limiter declines to
-		// judge it.
 		return 0
+	}
+	if len(body) > maxTokenScanBody {
+		// Chunked body exceeded scan cap: preserve the full stream untouched
+		// and charge a conservative upper bound instead of truncating r.Body.
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{
+			Reader: io.MultiReader(bytes.NewReader(body), origBody),
+			Closer: origBody,
+		}
+		return maxTokenScanBody/4 + 1
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	return estimatePromptTokens(body)

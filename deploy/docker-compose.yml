@@ -52,7 +52,11 @@ services:
       DB_MAX_IDLE_CONNS: "10"
       PORT: "20130"
     ports:
-      - "20130:20130"
+      - "127.0.0.1:20130:20130"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     networks: [backend]
     # Kalau butuh data SQLite lama untuk migrasi pertama:
     # volumes:
@@ -69,10 +73,10 @@ services:
       - ~/.9router/db:/sqlite-src:ro
       - ./migrate:/migrate
     command: >
-      sh -c "
+      sh -c '
         9router-go db export --from /sqlite-src/data.sqlite --out /migrate/ &&
-        9router-go db import --to $$DATABASE_URL --from /migrate/
-      "
+        9router-go db import --to "$DATABASE_URL" --from /migrate/
+      '
     profiles: ["migrate"]   # hanya jalan kalau: docker compose --profile migrate up migrate
 
 volumes:

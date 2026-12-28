@@ -59,8 +59,8 @@ func (h *OAuthHandler) chatgptReauthorizeFn() func(sess *codexSession) (string, 
 func (h *OAuthHandler) HandleChatGptStartProxy(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	appPort := q.Get("app_port")
-	if appPort == "" {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, "missing app_port")
+	if !validLoopbackPort(appPort) {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid or missing app_port (must be 1..65535)")
 		return
 	}
 	state := q.Get("state")

@@ -2,6 +2,7 @@ package batches
 
 import (
 	"bytes"
+	"context"
 	json "encoding/json/v2"
 	"mime/multipart"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"9router/proxy/internal/db"
+	"9router/proxy/internal/middleware"
+	"9router/proxy/internal/models"
 )
 
 func setupTestDB(t *testing.T) (*db.Repo, func()) {
@@ -36,16 +39,19 @@ func setupTestDB(t *testing.T) (*db.Repo, func()) {
 	schema := []string{
 		`CREATE TABLE files (
 			id TEXT PRIMARY KEY,
+			api_key_id TEXT NOT NULL DEFAULT '',
 			filename TEXT NOT NULL,
 			bytes INTEGER NOT NULL,
 			purpose TEXT NOT NULL,
 			created_at INTEGER NOT NULL,
 			content BLOB NOT NULL
 		);`,
+		`CREATE INDEX IF NOT EXISTS idx_files_api_key ON files(api_key_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_files_purpose ON files(purpose);`,
 		`CREATE INDEX IF NOT EXISTS idx_files_created ON files(created_at DESC);`,
 		`CREATE TABLE batches (
 			id TEXT PRIMARY KEY,
+			api_key_id TEXT NOT NULL DEFAULT '',
 			input_file_id TEXT NOT NULL,
 			endpoint TEXT NOT NULL,
 			completion_window TEXT NOT NULL,
@@ -57,6 +63,7 @@ func setupTestDB(t *testing.T) (*db.Repo, func()) {
 			cancelled_at INTEGER,
 			metadata TEXT
 		);`,
+		`CREATE INDEX IF NOT EXISTS idx_batches_api_key ON batches(api_key_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_batches_status ON batches(status);`,
 		`CREATE INDEX IF NOT EXISTS idx_batches_created ON batches(created_at DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_batches_input_file ON batches(input_file_id);`,
@@ -590,4 +597,56 @@ func createMultipartRequest(url string, fields map[string]string, filename strin
 	req := httptest.NewRequest(http.MethodPost, url, body)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	return req, nil
+}
+
+// K-05: files and batches must be isolated per API key (cross-key IDOR => 404).
+func TestFilesAndBatchesCrossKeyIDORReturns404(t *testing.T) {
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+	router := setupTestRouter(repo)
+
+	keyA := &models.APIKey{ID: "key-a", Key: "sk-key-a-0123456789abcdef"}
+	keyB := &models.APIKey{ID: "key-b", Key: "sk-key-b-0123456789abcdef"}
+
+	req, err := createMultipartRequest("/v1/files", map[string]string{"purpose": "batch"}, "secret.jsonl", []byte(`{"custom_id":"1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req = req.WithContext(context.WithValue(req.Context(), middleware.ApiKeyContextKey, keyA))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create file as keyA: %d %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	// keyB cannot read content or delete keyA's file.
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/v1/files/" + created.ID},
+		{http.MethodGet, "/v1/files/" + created.ID + "/content"},
+		{http.MethodDelete, "/v1/files/" + created.ID},
+	} {
+		r := httptest.NewRequest(tc.method, tc.path, nil)
+		r = r.WithContext(context.WithValue(r.Context(), middleware.ApiKeyContextKey, keyB))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s %s as keyB = %d, want 404", tc.method, tc.path, w.Code)
+		}
+	}
+
+	// keyB cannot create a batch referencing keyA's file.
+	batchReq := httptest.NewRequest(http.MethodPost, "/v1/batches", bytes.NewReader([]byte(`{"input_file_id":"`+created.ID+`","endpoint":"/v1/chat/completions","completion_window":"24h"}`)))
+	batchReq.Header.Set("Content-Type", "application/json")
+	batchReq = batchReq.WithContext(context.WithValue(batchReq.Context(), middleware.ApiKeyContextKey, keyB))
+	bw := httptest.NewRecorder()
+	router.ServeHTTP(bw, batchReq)
+	if bw.Code != http.StatusBadRequest && bw.Code != http.StatusNotFound {
+		t.Errorf("POST /v1/batches referencing keyA file as keyB = %d, want 400 or 404 (%s)", bw.Code, bw.Body.String())
+	}
 }

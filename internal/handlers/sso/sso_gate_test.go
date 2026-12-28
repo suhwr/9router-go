@@ -44,6 +44,7 @@ func TestHandleOidcTest_RecordsSSOTestOK(t *testing.T) {
 	repo, cleanup := newTestRepo(t)
 	defer cleanup()
 	idp := newFakeOIDCProvider(t)
+	setOIDCHTTPClientForTest(t, idp.Client())
 	router := newTestRouter(repo)
 
 	const (
@@ -91,6 +92,7 @@ func TestHandleOidcTest_RejectedSecretRecordsNothing(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"invalid_client"}`))
 	}))
 	t.Cleanup(idp.Close)
+	setOIDCHTTPClientForTest(t, idp.Client())
 	router := newTestRouter(repo)
 
 	body := `{"issuerUrl":"` + idp.URL + `","clientId":"client-123","clientSecret":"wrong-secret"}`
