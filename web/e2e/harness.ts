@@ -35,6 +35,8 @@ const BINARY = join(REPO_ROOT, process.platform === 'win32' ? '9router-go.exe' :
 export interface Dashboard {
   page: Page
   baseURL: string
+  /** The throwaway data directory, for a test that has to seed rows. */
+  dataDir: string
   /** Closes the browser and deletes the throwaway SQLite database. */
   stop: () => Promise<void>
 }
@@ -90,6 +92,7 @@ export async function startDashboard(port: number): Promise<Dashboard> {
   return {
     page,
     baseURL,
+    dataDir,
     stop: async () => {
       await browser.close()
       server.kill()

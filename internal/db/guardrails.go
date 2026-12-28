@@ -114,6 +114,29 @@ func (r *Repo) ListGuardrailPoliciesForScope(ctx context.Context, scope string) 
 	return out, nil
 }
 
+// AllGuardrailPolicies lists every policy for the dashboard. Disabled ones are
+// included: a policy that is switched off still holds its scope.
+func (r *Repo) AllGuardrailPolicies(ctx context.Context) ([]*GuardrailPolicy, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT `+guardrailPolicyColumns+` FROM guardrail_policies WHERE tenant_id = ? ORDER BY scope, scope_id, id`,
+		DefaultGuardrailTenant,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list all guardrail policies: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []*GuardrailPolicy{}
+	for rows.Next() {
+		p, err := scanGuardrailPolicy(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan guardrail policy: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 func (r *Repo) GetGuardrailPolicy(id string) (*GuardrailPolicy, error) {
 	row := r.db.QueryRow(`SELECT `+guardrailPolicyColumns+` FROM guardrail_policies WHERE id = ?`, id)
 	p, err := scanGuardrailPolicy(row)

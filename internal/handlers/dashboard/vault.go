@@ -27,6 +27,7 @@ func (h *DashboardHandler) HandleGetVaultStatus(w http.ResponseWriter, r *http.R
 		"enabled":        v != nil && v.Enabled(),
 		"sealedCount":    sealed,
 		"plaintextCount": plaintext,
+		"keyInFile":      v.KeyInFile(),
 	})
 }
 

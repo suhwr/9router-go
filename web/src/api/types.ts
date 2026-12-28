@@ -398,6 +398,7 @@ export interface SpamTotals {
 
 /** One per-request row of the spam capture's recent log. Masked keys only. */
 export interface SpamRecentRow {
+  id: number
   timestamp: string
   clientIp: string
   country: string
@@ -452,6 +453,8 @@ export interface VaultStatus {
   enabled: boolean
   sealedCount: number
   plaintextCount: number
+  /** False when the key comes from ROUTER_MASTER_KEY, which a rotation cannot change. */
+  keyInFile: boolean
 }
 
 export interface ProviderStrategyConfig {

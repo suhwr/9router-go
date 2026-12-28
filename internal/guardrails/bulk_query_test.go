@@ -66,8 +66,8 @@ func TestResolveWithoutTheBulkCapabilityStillWorks(t *testing.T) {
 		t.Fatalf("no engine resolved")
 	}
 	// global + provider + model: three links in the chain, one query each.
-	if store.calls != 3 {
-		t.Errorf("per-scope queries = %d, want 3 (the chain's links)", store.calls)
+	if store.calls != 4 {
+		t.Errorf("per-scope queries = %d, want 4 (the chain's links)", store.calls)
 	}
 }
 

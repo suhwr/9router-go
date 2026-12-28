@@ -1,9 +1,11 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -95,115 +97,88 @@ type SpamRanking struct {
 	Totals SpamTotals
 }
 
-const spamIPAggregate = `SELECT client_ip,
-		MAX(NULLIF(country, '')) AS country,
-		COUNT(*) AS requests,
-		SUM(CASE WHEN status <> 'success' THEN 1 ELSE 0 END) AS errors,
-		SUM(CASE WHEN status_code = 429 THEN 1 ELSE 0 END) AS rate429,
-		COUNT(DISTINCT masked_key) AS unique_keys,
-		MIN(ts) AS first_seen, MAX(ts) AS last_seen
-	FROM spam_requests WHERE ts >= ?
-	GROUP BY client_ip
-	ORDER BY requests DESC, errors DESC, rate429 DESC, last_seen DESC
-	LIMIT ?`
-
-const spamKeyAggregate = `SELECT masked_key,
-		COUNT(*) AS requests,
-		SUM(CASE WHEN status <> 'success' THEN 1 ELSE 0 END) AS errors,
-		SUM(CASE WHEN status_code = 429 THEN 1 ELSE 0 END) AS rate429,
-		COUNT(DISTINCT client_ip) AS unique_ips,
-		MIN(ts) AS first_seen, MAX(ts) AS last_seen
-	FROM spam_requests WHERE ts >= ?
-	GROUP BY masked_key
-	ORDER BY requests DESC, errors DESC, rate429 DESC, last_seen DESC
-	LIMIT ?`
-
-const spamIPKeys = `SELECT client_ip, masked_key, COUNT(*) AS requests
+// spamPairAggregate reads the window once. There are few (address, key) pairs
+// however many requests they made, so the rest is added up in memory.
+const spamPairAggregate = `SELECT client_ip, masked_key,
+		COALESCE(MAX(country), ''),
+		COUNT(*),
+		SUM(CASE WHEN status <> 'success' THEN 1 ELSE 0 END),
+		SUM(CASE WHEN status_code = 429 THEN 1 ELSE 0 END),
+		MIN(ts), MAX(ts)
 	FROM spam_requests WHERE ts >= ?
 	GROUP BY client_ip, masked_key`
 
+const maxKeysPerIP = 10
+
 func (r *Repo) GetSpamRanking(ctx context.Context, since int64, limit int) (SpamRanking, error) {
-	out := SpamRanking{ByIP: []SpamIPRow{}, ByKey: []SpamKeyRow{}}
-	rows, err := r.db.QueryContext(ctx, spamIPAggregate, since, limit)
+	out := SpamRanking{}
+	rows, err := r.db.QueryContext(ctx, spamPairAggregate, since)
 	if err != nil {
-		return out, fmt.Errorf("spam ranking by ip: %w", err)
+		return out, fmt.Errorf("spam ranking: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	ranked := map[string]bool{}
+
+	byIP := map[string]*SpamIPRow{}
+	byKey := map[string]*SpamKeyRow{}
+	keysOf := map[string][]keyCount{}
 	for rows.Next() {
-		var row SpamIPRow
-		var country sql.NullString
-		if err := rows.Scan(&row.IP, &country, &row.Requests, &row.Errors, &row.Rate429, &row.UniqueKeys, &row.FirstSeen, &row.LastSeen); err != nil {
-			return out, fmt.Errorf("spam ranking by ip: %w", err)
+		var ip, key, country string
+		var n, errs, limited, first, last int64
+		if err := rows.Scan(&ip, &key, &country, &n, &errs, &limited, &first, &last); err != nil {
+			return out, fmt.Errorf("spam ranking: %w", err)
 		}
-		row.Country = country.String
-		row.Keys = []string{}
-		out.ByIP = append(out.ByIP, row)
-		ranked[row.IP] = true
+		i := byIP[ip]
+		if i == nil {
+			i = &SpamIPRow{IP: ip, Keys: []string{}, FirstSeen: first}
+			byIP[ip] = i
+		}
+		i.Country = max(i.Country, country)
+		i.Requests += n
+		i.Errors += errs
+		i.Rate429 += limited
+		i.UniqueKeys++
+		i.FirstSeen, i.LastSeen = min(i.FirstSeen, first), max(i.LastSeen, last)
+		if key != "" {
+			keysOf[ip] = append(keysOf[ip], keyCount{key, n})
+		}
+
+		k := byKey[key]
+		if k == nil {
+			k = &SpamKeyRow{MaskedKey: key, FirstSeen: first}
+			byKey[key] = k
+		}
+		k.Requests += n
+		k.Errors += errs
+		k.Rate429 += limited
+		k.UniqueIPs++
+		k.FirstSeen, k.LastSeen = min(k.FirstSeen, first), max(k.LastSeen, last)
+
+		out.Totals.Requests += n
+		out.Totals.Errors += errs
+		out.Totals.Rate429 += limited
 	}
 	if err := rows.Err(); err != nil {
-		return out, fmt.Errorf("spam ranking by ip: %w", err)
+		return out, fmt.Errorf("spam ranking: %w", err)
 	}
+	out.Totals.UniqueIPs, out.Totals.UniqueKeys = int64(len(byIP)), int64(len(byKey))
 
-	rows, err = r.db.QueryContext(ctx, spamKeyAggregate, since, limit)
-	if err != nil {
-		return out, fmt.Errorf("spam ranking by key: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var row SpamKeyRow
-		if err := rows.Scan(&row.MaskedKey, &row.Requests, &row.Errors, &row.Rate429, &row.UniqueIPs, &row.FirstSeen, &row.LastSeen); err != nil {
-			return out, fmt.Errorf("spam ranking by key: %w", err)
-		}
-		out.ByKey = append(out.ByKey, row)
-	}
-	if err := rows.Err(); err != nil {
-		return out, fmt.Errorf("spam ranking by key: %w", err)
-	}
-
-	if len(out.ByIP) > 0 {
-		rows, err = r.db.QueryContext(ctx, spamIPKeys, since)
-		if err != nil {
-			return out, fmt.Errorf("spam ranking per-ip keys: %w", err)
-		}
-		defer func() { _ = rows.Close() }()
-		const maxKeysPerIP = 10
-		perIP := map[string][]keyCount{}
-		for rows.Next() {
-			var ip, key string
-			var n int64
-			if err := rows.Scan(&ip, &key, &n); err != nil {
-				return out, fmt.Errorf("spam ranking per-ip keys: %w", err)
-			}
-			if !ranked[ip] || key == "" {
-				continue
-			}
-			perIP[ip] = append(perIP[ip], keyCount{key, n})
-		}
-		if err := rows.Err(); err != nil {
-			return out, fmt.Errorf("spam ranking per-ip keys: %w", err)
-		}
-		for i := range out.ByIP {
-			keys := perIP[out.ByIP[i].IP]
-			for a := 1; a < len(keys); a++ { // insertion sort: the lists are tiny
-				for b := a; b > 0 && keys[b].n > keys[b-1].n; b-- {
-					keys[b], keys[b-1] = keys[b-1], keys[b]
-				}
-			}
-			if len(keys) > maxKeysPerIP {
-				keys = keys[:maxKeysPerIP]
-			}
-			for _, k := range keys {
-				out.ByIP[i].Keys = append(out.ByIP[i].Keys, k.key)
-			}
+	out.ByIP = topRows(byIP, limit, func(a, b SpamIPRow) int {
+		return cmp.Or(cmp.Compare(b.Requests, a.Requests), cmp.Compare(b.Errors, a.Errors),
+			cmp.Compare(b.Rate429, a.Rate429), cmp.Compare(b.LastSeen, a.LastSeen), cmp.Compare(a.IP, b.IP))
+	})
+	out.ByKey = topRows(byKey, limit, func(a, b SpamKeyRow) int {
+		return cmp.Or(cmp.Compare(b.Requests, a.Requests), cmp.Compare(b.Errors, a.Errors),
+			cmp.Compare(b.Rate429, a.Rate429), cmp.Compare(b.LastSeen, a.LastSeen), cmp.Compare(a.MaskedKey, b.MaskedKey))
+	})
+	for i := range out.ByIP {
+		keys := keysOf[out.ByIP[i].IP]
+		slices.SortFunc(keys, func(a, b keyCount) int {
+			return cmp.Or(cmp.Compare(b.n, a.n), cmp.Compare(a.key, b.key))
+		})
+		for _, k := range keys[:min(len(keys), maxKeysPerIP)] {
+			out.ByIP[i].Keys = append(out.ByIP[i].Keys, k.key)
 		}
 	}
-
-	totals, err := r.spamTotals(ctx, since)
-	if err != nil {
-		return out, err
-	}
-	out.Totals = totals
 	return out, nil
 }
 
@@ -212,25 +187,19 @@ type keyCount struct {
 	n   int64
 }
 
-const spamTotalsQuery = `SELECT COUNT(*),
-		COALESCE(SUM(CASE WHEN status <> 'success' THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN status_code = 429 THEN 1 ELSE 0 END), 0),
-		COUNT(DISTINCT client_ip), COUNT(DISTINCT masked_key)
-	FROM spam_requests WHERE ts >= ?`
-
-func (r *Repo) spamTotals(ctx context.Context, since int64) (SpamTotals, error) {
-	var t SpamTotals
-	err := r.db.QueryRowContext(ctx, spamTotalsQuery, since).
-		Scan(&t.Requests, &t.Errors, &t.Rate429, &t.UniqueIPs, &t.UniqueKeys)
-	if err != nil {
-		return t, fmt.Errorf("spam ranking totals: %w", err)
+func topRows[T any](rows map[string]*T, limit int, order func(a, b T) int) []T {
+	out := make([]T, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, *row)
 	}
-	return t, nil
+	slices.SortFunc(out, order)
+	return out[:min(len(out), max(limit, 0))]
 }
 
 // SpamRecentRow is one entry of the recent-request log: client IP, country and
 // the masked key only — the response can never carry a full key.
 type SpamRecentRow struct {
+	ID         int64  `json:"id"`
 	Ts         int64  `json:"ts"`
 	ClientIP   string `json:"clientIp"`
 	Country    string `json:"country"`
@@ -239,7 +208,7 @@ type SpamRecentRow struct {
 	StatusCode int    `json:"statusCode"`
 }
 
-const spamRecentQuery = `SELECT ts, client_ip, country, masked_key, status, status_code
+const spamRecentQuery = `SELECT id, ts, client_ip, country, masked_key, status, status_code
 	FROM spam_requests ORDER BY id DESC LIMIT ?`
 
 func (r *Repo) GetRecentSpamLog(ctx context.Context, limit int) ([]SpamRecentRow, error) {
@@ -254,7 +223,7 @@ func (r *Repo) GetRecentSpamLog(ctx context.Context, limit int) ([]SpamRecentRow
 	out := []SpamRecentRow{}
 	for rows.Next() {
 		var row SpamRecentRow
-		if err := rows.Scan(&row.Ts, &row.ClientIP, &row.Country, &row.MaskedKey, &row.Status, &row.StatusCode); err != nil {
+		if err := rows.Scan(&row.ID, &row.Ts, &row.ClientIP, &row.Country, &row.MaskedKey, &row.Status, &row.StatusCode); err != nil {
 			return nil, fmt.Errorf("spam recent log: %w", err)
 		}
 		out = append(out, row)

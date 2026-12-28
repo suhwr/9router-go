@@ -17,19 +17,29 @@ import (
 	"9router/proxy/internal/translator"
 )
 
-func (h *ChatHandler) resolveGuardrailEngine(ctx context.Context, keyID, model string) *guardrails.Engine {
+func (h *ChatHandler) resolveGuardrailEngine(ctx context.Context, target guardrails.Target) *guardrails.Engine {
 	if h == nil || h.Repo == nil {
 		return nil
 	}
-	engine, err := guardrails.ResolveForRequest(
-		ctx,
-		guardrails.NewStore(h.Repo.RawDB()),
-		guardrails.Target{APIKeyID: keyID, Model: model},
-	)
+	engine, err := guardrails.ResolveForRequest(ctx, guardrails.NewStore(h.Repo.RawDB()), target)
 	if err != nil || engine == nil || !engine.Enabled() {
 		return nil
 	}
 	return engine
+}
+
+// scanDispatchBody applies a policy scoped to the provider or model this
+// attempt goes to, which the inbound tap could not know yet.
+func (h *ChatHandler) scanDispatchBody(ctx context.Context, provider, model string, body []byte) (context.Context, []byte, error) {
+	if h == nil || h.Repo == nil {
+		return ctx, body, nil
+	}
+	ctx, body, blocked := guardrails.ScanDispatch(ctx, guardrails.NewStore(h.Repo.RawDB()),
+		h.guardrailAuditFor(guardrails.DirectionInbound), h.guardrailSwitch(), guardrailTarget(ctx, provider, model), body)
+	if blocked {
+		return ctx, body, guardrailBlockedError()
+	}
+	return ctx, body, nil
 }
 
 func requestKeyID(r *http.Request) string {
@@ -60,22 +70,24 @@ func guardrailKeyIDFromContext(ctx context.Context) string {
 	return v
 }
 
-func guardrailTarget(ctx context.Context) guardrails.Target {
+func guardrailTarget(ctx context.Context, provider, model string) guardrails.Target {
 	return guardrails.Target{
 		APIKeyID: guardrailKeyIDFromContext(ctx),
 		Model:    translator.RequestedModelFromContext(ctx),
+		Provider: provider,
+		Upstream: model,
 	}
 }
 
-func (h *ChatHandler) withOutboundPolicy(ctx context.Context) context.Context {
+func (h *ChatHandler) withOutboundPolicy(ctx context.Context, provider, model string) context.Context {
 	// The same kill-switch the inbound tap reads. It is installed first and
 	// unconditionally: an operator who turns guardrails off expects the
 	// response path to stop too, and neither tap should be able to outlive the
 	// other's decision.
 	ctx = guardrails.WithSwitch(ctx, h.guardrailSwitch())
 	ctx = guardrails.WithResolveMemo(ctx)
-	target := guardrailTarget(ctx)
-	engine := h.resolveGuardrailEngine(ctx, target.APIKeyID, target.Model)
+	target := guardrailTarget(ctx, provider, model)
+	engine := h.resolveGuardrailEngine(ctx, target)
 	if engine == nil {
 		return ctx
 	}
@@ -95,6 +107,10 @@ func (h *ChatHandler) guardrailSwitch() guardrails.Switch {
 }
 
 func (h *ChatHandler) guardrailAudit() guardrails.Audit {
+	return h.guardrailAuditFor(guardrails.DirectionOutbound)
+}
+
+func (h *ChatHandler) guardrailAuditFor(direction guardrails.Direction) guardrails.Audit {
 	if h == nil || h.Repo == nil {
 		return nil
 	}
@@ -103,7 +119,7 @@ func (h *ChatHandler) guardrailAudit() guardrails.Audit {
 		observ.RecordGuardrailDecision(
 			detectorsOf(d),
 			string(d.Action),
-			string(guardrails.DirectionOutbound),
+			string(direction),
 			time.Since(start),
 		)
 		findings, err := json.Marshal(d.Findings)
@@ -113,16 +129,17 @@ func (h *ChatHandler) guardrailAudit() guardrails.Audit {
 		row := &db.GuardrailLog{
 			TenantID:  db.DefaultGuardrailTenant,
 			APIKeyID:  target.APIKeyID,
+			Provider:  target.Provider,
 			Model:     target.Model,
 			Detector:  detectorsOf(d),
-			Direction: string(guardrails.DirectionOutbound),
+			Direction: string(direction),
 			Action:    string(d.Action),
 			Reason:    d.Reason,
 			Findings:  string(findings),
 			Severity:  worstSeverity(d),
 		}
 		if err := h.Repo.InsertGuardrailLog(row); err != nil {
-			log.Warn("guardrails", "outbound audit write failed", "error", err)
+			log.Warn("guardrails", "audit write failed", "error", err)
 		}
 	}
 }

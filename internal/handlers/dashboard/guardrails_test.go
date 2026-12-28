@@ -273,3 +273,33 @@ func TestHandleGuardrailStats(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardrailListKeepsDisabledPoliciesAndNamesAConflict(t *testing.T) {
+	repo, cleanup := setupTestDB(t)
+	t.Cleanup(cleanup)
+	h := NewDashboardHandler(repo)
+	const config = `{"action":"block","detectors":["pii"]}`
+	off := &db.GuardrailPolicy{Name: "off", Scope: "model", ScopeID: "a", Config: config}
+	on := &db.GuardrailPolicy{Name: "on", Scope: "global", Enabled: true, Config: config}
+	for _, p := range []*db.GuardrailPolicy{off, on} {
+		if err := repo.CreateGuardrailPolicy(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	h.HandleGetGuardrailPolicies(rec, httptest.NewRequest(http.MethodGet, "/api/guardrails/policies", nil))
+	var listed []db.GuardrailPolicy
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil || len(listed) != 2 {
+		t.Fatalf("listed %d policies (%v), want both: %s", len(listed), err, rec.Body)
+	}
+
+	body, _ := json.Marshal(map[string]any{"name": "off", "scope": "global", "config": config})
+	req := httptest.NewRequest(http.MethodPut, "/api/guardrails/policies/"+off.ID, bytes.NewReader(body))
+	req.SetPathValue("id", off.ID)
+	rec = httptest.NewRecorder()
+	h.HandleUpdateGuardrailPolicy(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("moving onto a taken scope = %d, want 409: %s", rec.Code, rec.Body)
+	}
+}

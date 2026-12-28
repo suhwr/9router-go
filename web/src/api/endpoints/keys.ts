@@ -112,19 +112,14 @@ const keysEndpoints = {
   // F-5 credential vault
   getVaultStatus: () => request<VaultStatus>('/api/vault/status'),
   rotateVault: (masterKey: string) =>
-    request<{ status: string; rewrapped: number; failures: string[] }>('/api/vault/rotate', {
+    request<{ status: string; rewrapped: number }>('/api/vault/rotate', {
       method: 'POST',
       body: JSON.stringify({ masterKey }),
     }),
 
   // F-4 guardrails
-  // No scopeId lists the whole scope (including subject-scoped policies); an
-  // explicit value — even an empty one — resolves one exact scope tuple.
-  getGuardrailPolicies: (scope: string, scopeId?: string) =>
-    request<GuardrailPolicy[]>(
-      `/api/guardrails/policies?scope=${encodeURIComponent(scope)}` +
-        (scopeId === undefined ? '' : `&scopeId=${encodeURIComponent(scopeId)}`)
-    ),
+  /** Every policy, switched-off ones included. */
+  getGuardrailPolicies: () => request<GuardrailPolicy[]>('/api/guardrails/policies'),
   createGuardrailPolicy: (payload: {
     name: string
     scope: string
@@ -157,20 +152,7 @@ const keysEndpoints = {
     ),
   getGuardrailLogs: (limit = 100) =>
     request<GuardrailLog[]>(`/api/guardrails/logs?limit=${encodeURIComponent(String(limit))}`),
-  // Login lockouts (issue #2660) are always-protected server-side, so an open
-  // install with no session answers 401. Read it directly and degrade to an
-  // empty list — routing through request() would let that 401 reach the global
-  // unauthorized handler and bounce the operator off the Security tab.
-  getLoginLockouts: async (): Promise<{ lockouts: LoginLockout[] }> => {
-    try {
-      const res = await fetch('/api/security/lockouts')
-      if (res.ok) {
-        const data = await res.json()
-        return { lockouts: Array.isArray(data?.lockouts) ? data.lockouts : [] }
-      }
-    } catch {}
-    return { lockouts: [] }
-  },
+  getLoginLockouts: () => request<{ lockouts: LoginLockout[] }>('/api/security/lockouts'),
   async unlockLoginLockout(ip: string) {
     return request<{ unlocked: string }>('/api/security/lockouts', {
       method: 'POST',

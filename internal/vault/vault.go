@@ -165,6 +165,11 @@ func loadPreviousMasterKey(v *Vault) {
 	}
 }
 
+// KeyInFile reports that the master key lives in DATA_DIR, where a rotation
+// saves the new one. Otherwise it comes from the environment, and whoever
+// rotates it has to change it there before the next start.
+func (v *Vault) KeyInFile() bool { return v != nil && v.keyFile != "" }
+
 func (v *Vault) Enabled() bool {
 	if v == nil {
 		return false

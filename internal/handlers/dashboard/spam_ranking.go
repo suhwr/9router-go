@@ -52,6 +52,9 @@ type spamKeyRowJSON struct {
 }
 
 type spamRecentRowJSON struct {
+	// ID tells rows apart. Two requests of one client in the same second are
+	// otherwise identical.
+	ID         int64  `json:"id"`
 	Ts         string `json:"timestamp"`
 	ClientIP   string `json:"clientIp"`
 	Country    string `json:"country"`
@@ -131,6 +134,7 @@ func (h *DashboardHandler) HandleGetSpamRanking(w http.ResponseWriter, r *http.R
 	}
 	for _, row := range recent {
 		resp.Recent = append(resp.Recent, spamRecentRowJSON{
+			ID:         row.ID,
 			Ts:         spamTimestamp(row.Ts),
 			ClientIP:   row.ClientIP,
 			Country:    spamCountryOrUnknown(row.Country),

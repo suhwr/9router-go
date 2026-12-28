@@ -34,6 +34,7 @@
   import { setDisplayCurrency } from '../lib/currency.svelte'
   import { branding } from '../lib/branding.svelte'
   import { brandPayload, readBrandForm } from '../lib/brandForm'
+  import TabBar from '../lib/ui/TabBar.svelte'
   import { SETTINGS_TABS, settingsTabFromHash, type SettingsTab } from '../lib/settingsTabs'
 
   interface Props {
@@ -47,11 +48,6 @@
   }: Props = $props()
 
   let activeTab = $state<SettingsTab>(settingsTabFromHash(window.location.hash))
-  // The tab is kept in the address, so a reload or a link opens it again.
-  function selectTab(tab: SettingsTab) {
-    activeTab = tab
-    window.history.replaceState(window.history.state, '', `#${tab}`)
-  }
 
   // General Settings State
   let requireLogin = $state(true)
@@ -714,24 +710,7 @@
   </div>
 
   <!-- One group of settings at a time -->
-  <nav
-    aria-label="Settings sections"
-    class="flex items-center gap-1.5 p-1 rounded-xl bg-surface border border-border-subtle overflow-x-auto custom-scrollbar shrink-0"
-  >
-    {#each SETTINGS_TABS as tab (tab.id)}
-      <button
-        type="button"
-        onclick={() => selectTab(tab.id)}
-        aria-current={activeTab === tab.id ? 'page' : undefined}
-        class="flex items-center gap-2 min-h-11 sm:min-h-0 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer {activeTab === tab.id
-          ? 'bg-primary text-white shadow-sm'
-          : 'text-text-muted hover:text-text-main hover:bg-surface-2'}"
-      >
-        <span class="material-symbols-outlined text-[17px]" aria-hidden="true">{tab.icon}</span>
-        <span>{tab.label}</span>
-      </button>
-    {/each}
-  </nav>
+  <TabBar tabs={SETTINGS_TABS} active={activeTab} label="Settings sections" onselect={(tab) => (activeTab = tab)} />
 
   <div
     class="grid grid-cols-1 {activeTab === 'rebranding' ? 'max-w-4xl' : 'lg:grid-cols-2'} gap-5"

@@ -504,7 +504,7 @@
     settings: { title: 'Settings', description: 'Manage your preferences and configuration' },
     security: {
       title: 'Security',
-      description: 'Encrypt provider credentials at rest, and scan prompts for personal data and injection attempts before they leave the gateway',
+      description: 'Who can sign in, who can send requests, and what those requests may contain',
     },
     plans: { title: 'Plans', description: 'Per-key quota plans and policy resolution' },
     jailbreak: { title: 'Persona', description: 'Per-model system-prompt injection and Gemini safety bypass' },

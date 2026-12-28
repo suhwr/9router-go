@@ -52,15 +52,8 @@ describe('login lockouts read', () => {
     })
   })
 
-  it('degrades to an empty list when the gate answers 401', async () => {
-    withFetch(() => jsonResponse(401, { error: 'Unauthorized' }))
-    expect(await api.getLoginLockouts()).toEqual({ lockouts: [] })
-  })
-
-  it('degrades to an empty list on a network failure', async () => {
-    withFetch(() => {
-      throw new Error('network down')
-    })
-    expect(await api.getLoginLockouts()).toEqual({ lockouts: [] })
+  it('reports a failed read instead of an empty list', async () => {
+    withFetch(() => jsonResponse(500, { error: 'boom' }))
+    expect(api.getLoginLockouts()).rejects.toThrow()
   })
 })

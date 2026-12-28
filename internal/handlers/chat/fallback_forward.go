@@ -276,6 +276,9 @@ func (h *ChatHandler) tryForwardWithConnection(f forwardRequestParams) error {
 	if compressDurMs <= 0 {
 		compressDurMs = 1
 	}
+	if ctx, pipedBody, err = h.scanDispatchBody(ctx, provider, model, pipedBody); err != nil {
+		return err
+	}
 	// Operator hooks (issue #2715): resolved once per attempt from the
 	// request's settings row. The pre-call stage runs here — the last look at
 	// the body before anything is dialed, per deployment attempt the way
@@ -798,7 +801,7 @@ func (h *ChatHandler) tryForwardWithConnection(f forwardRequestParams) error {
 	// where they write, and a stream is tapped at the writer itself, because a
 	// buffered body could still be judged whole but a stream cannot be taken
 	// back once its first byte is out.
-	ctx = h.withOutboundPolicy(ctx)
+	ctx = h.withOutboundPolicy(ctx, provider, model)
 	gtapWriter, gtap := guardrailTap(ctx, w, endpoint, isStream)
 	if gtap != nil {
 		// Closed on the way out so the held window is discharged on the error

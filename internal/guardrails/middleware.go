@@ -2,6 +2,7 @@ package guardrails
 
 import (
 	"bytes"
+	"context"
 	json "encoding/json/v2"
 	"io"
 	"net/http"
@@ -37,25 +38,32 @@ func Inbound(store PolicyStore, audit Audit, sw Switch) func(http.Handler) http.
 				next.ServeHTTP(w, r)
 				return
 			}
-			target := Target{APIKeyID: apiKeyID(r)}
-			engine, err := ResolveForRequest(r.Context(), store, target)
-			if err != nil || !engine.Enabled() {
+			if r.Body == nil || r.ContentLength == 0 || noPolicies(r.Context(), store) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if r.Body == nil || r.ContentLength == 0 {
-				next.ServeHTTP(w, r)
-				return
-			}
+			keyID := apiKeyID(r)
 
-			// Fail closed when an active guardrail policy cannot inspect an
-			// oversized body, so callers cannot bypass blocking/masking via padding.
+			// An oversized body cannot be read for its model. A policy that
+			// holds whatever the model is refuses it, so padding is no way
+			// around it; a narrower one scans it at dispatch.
+			tooLarge := func() bool {
+				engine, err := ResolveForRequest(r.Context(), store, Target{APIKeyID: keyID})
+				if err == nil && engine.Enabled() {
+					handlerutil.WriteJSONError(w, http.StatusRequestEntityTooLarge, "Request body exceeds guardrail scan limit.")
+					return true
+				}
+				return false
+			}
 			if r.ContentLength > maxScanBody {
-				handlerutil.WriteJSONError(w, http.StatusRequestEntityTooLarge, "Request body exceeds guardrail scan limit.")
+				if !tooLarge() {
+					next.ServeHTTP(w, r)
+				}
 				return
 			}
 
-			body, err := io.ReadAll(io.LimitReader(r.Body, maxScanBody+1))
+			original := r.Body
+			body, err := io.ReadAll(io.LimitReader(original, maxScanBody+1))
 			if err != nil {
 				// An unreadable body is not this middleware's error to define;
 				// let the real handler reject it.
@@ -63,20 +71,34 @@ func Inbound(store PolicyStore, audit Audit, sw Switch) func(http.Handler) http.
 				return
 			}
 			if int64(len(body)) > maxScanBody {
-				_ = r.Body.Close()
-				handlerutil.WriteJSONError(w, http.StatusRequestEntityTooLarge, "Request body exceeds guardrail scan limit.")
+				if tooLarge() {
+					_ = original.Close()
+					return
+				}
+				r.Body = joinReadCloser{io.MultiReader(bytes.NewReader(body), original), original}
+				next.ServeHTTP(w, r)
 				return
 			}
-			_ = r.Body.Close()
+			_ = original.Close()
+			r.Body = io.NopCloser(bytes.NewReader(body))
 
 			var payload map[string]any
 			if err := json.Unmarshal(body, &payload); err != nil {
 				// Non-JSON body (a proxy relay, a raw upload) has no text
 				// structure to walk; the handler owns it.
-				r.Body = io.NopCloser(bytes.NewReader(body))
 				next.ServeHTTP(w, r)
 				return
 			}
+
+			// The model decides which policy governs, so it is read first.
+			model, _ := payload["model"].(string)
+			target := TargetForModel(keyID, model)
+			engine, governing, err := ResolvePolicy(r.Context(), store, target)
+			if err != nil || !engine.Enabled() {
+				next.ServeHTTP(w, r)
+				return
+			}
+			r = r.WithContext(withScannedBy(r.Context(), governing))
 
 			scanned, decision := engine.ScanJSON(payload)
 			if decision.Action == ActionAllow {
@@ -144,6 +166,57 @@ func Inbound(store PolicyStore, audit Audit, sw Switch) func(http.Handler) http.
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+type scannedByKey struct{}
+
+// withScannedBy records which policy already scanned this request.
+func withScannedBy(ctx context.Context, policy string) context.Context {
+	return context.WithValue(ctx, scannedByKey{}, policy)
+}
+
+// ScanDispatch applies the policy that only becomes known once a provider is
+// chosen: one scoped to that provider, or to the model a combo picked. It is a
+// no-op when the inbound tap already applied the same policy.
+//
+// It returns the body to send, and blocked when the policy refuses it.
+func ScanDispatch(ctx context.Context, store PolicyStore, audit Audit, sw Switch, t Target, body []byte) (_ context.Context, _ []byte, blocked bool) {
+	engine, governing, err := ResolvePolicy(ctx, store, t)
+	if err != nil || !engine.Enabled() || !sw.Enabled(ctx) {
+		return ctx, body, false
+	}
+	if done, _ := ctx.Value(scannedByKey{}).(string); done == governing {
+		return ctx, body, false
+	}
+	var payload map[string]any
+	if json.Unmarshal(body, &payload) != nil {
+		return ctx, body, false
+	}
+	scanned, decision := engine.ScanJSON(payload)
+	if decision.Action == ActionAllow {
+		return ctx, body, false
+	}
+	if audit != nil {
+		audit(*decision, t)
+	}
+	if decision.Blocked() {
+		return ctx, body, true
+	}
+	if !decision.WasMutated() {
+		return ctx, body, false
+	}
+	rewritten, err := json.Marshal(scanned)
+	if err != nil {
+		return ctx, body, true
+	}
+	allow := make(map[string]struct{}, len(decision.Masked))
+	for value := range MaskAllowFrom(ctx) {
+		allow[value] = struct{}{}
+	}
+	for _, value := range decision.Masked {
+		allow[value] = struct{}{}
+	}
+	return WithMaskAllow(ctx, allow), rewritten, false
 }
 
 func apiKeyID(r *http.Request) string {

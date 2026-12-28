@@ -25,12 +25,12 @@ function jsonResponse(status: number, body: unknown): Response {
 }
 
 describe('TOTP endpoints', () => {
-  it('maps the status response and defaults to disabled when the gate answers 401', async () => {
+  it('maps the status response and never reports a failed read as disabled', async () => {
     withFetch(() => jsonResponse(200, { enabled: true, backupCodesRemaining: 7, hasPendingSetup: true }))
     expect(await api.totpStatus()).toEqual({ enabled: true, backupCodesRemaining: 7, hasPendingSetup: true })
 
-    withFetch(() => jsonResponse(401, { error: 'Unauthorized' }))
-    expect(await api.totpStatus()).toEqual({ enabled: false, backupCodesRemaining: 0, hasPendingSetup: false })
+    withFetch(() => jsonResponse(500, { error: 'database is locked' }))
+    expect(api.totpStatus()).rejects.toThrow()
   })
 
   it('maps the setup response fields verbatim', async () => {

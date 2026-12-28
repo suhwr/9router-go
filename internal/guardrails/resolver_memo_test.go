@@ -41,7 +41,7 @@ func (s *countingStore) total() int {
 func TestResolveForRequestMemoizesPerTarget(t *testing.T) {
 	store := newCountingStore()
 	store.byScope["global/"] = []policy{{Config: `{"detectors":["pii"],"action":"block"}`}}
-	target := Target{APIKeyID: "k1", Model: "m1"} // chain: global, model, apikey
+	target := Target{APIKeyID: "k1", Model: "m1"} // chain: global, model, chain, apikey
 
 	ctx := WithResolveMemo(context.Background())
 	if again := WithResolveMemo(ctx); again.Value(resolveMemoKey{}) != ctx.Value(resolveMemoKey{}) {
@@ -52,8 +52,8 @@ func TestResolveForRequestMemoizesPerTarget(t *testing.T) {
 	if err != nil || engine == nil || !engine.Enabled() {
 		t.Fatalf("first resolve: engine = %v, err = %v, want an enabled engine", engine, err)
 	}
-	if n := store.total(); n != 3 {
-		t.Fatalf("first resolution queried %d scopes, want 3 (global, model, apikey)", n)
+	if n := store.total(); n != 4 {
+		t.Fatalf("first resolution queried %d scopes, want 4 (global, model, chain, apikey)", n)
 	}
 
 	// Same target again (the next failover attempt): zero new queries, same engine.
@@ -61,23 +61,23 @@ func TestResolveForRequestMemoizesPerTarget(t *testing.T) {
 	if err != nil || engine2 == nil {
 		t.Fatalf("memoized resolve: engine = %v, err = %v", engine2, err)
 	}
-	if n := store.total(); n != 3 {
-		t.Errorf("second resolution of the same target queried again: total %d, want 3", n)
+	if n := store.total(); n != 4 {
+		t.Errorf("second resolution of the same target queried again: total %d, want 4", n)
 	}
 
 	// A different target resolves afresh.
 	if _, err := ResolveForRequest(ctx, store, Target{APIKeyID: "k2", Model: "m1"}); err != nil {
 		t.Fatalf("resolve k2: %v", err)
 	}
-	if n := store.total(); n != 6 {
-		t.Errorf("new target added %d queries, want 3 more (total 6)", n-3)
+	if n := store.total(); n != 8 {
+		t.Errorf("new target added %d queries, want 4 more (total 8)", n-4)
 	}
 
 	// A fresh request gets a fresh memo: the same target queries again.
 	if _, err := ResolveForRequest(WithResolveMemo(context.Background()), store, target); err != nil {
 		t.Fatalf("resolve on fresh ctx: %v", err)
 	}
-	if n := store.total(); n != 9 {
+	if n := store.total(); n != 12 {
 		t.Errorf("fresh request re-queried: total %d, want 9 — nothing may be stale across requests", n)
 	}
 }

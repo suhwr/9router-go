@@ -158,23 +158,9 @@ const authEndpoints = {
       retryAfter: Number(body?.retryAfter) || undefined,
     })
   },
-  // TOTP second factor (issue #2663): state read + setup/enable/disable. The
-  // endpoints are always-protected server-side; an anonymous caller gets the
-  // disabled default rather than an error so cards render everywhere.
-  totpStatus: async (): Promise<TotpStatus> => {
-    try {
-      const res = await fetch('/api/auth/totp')
-      if (res.ok) {
-        const data = await res.json()
-        return {
-          enabled: !!data.enabled,
-          backupCodesRemaining: Number(data.backupCodesRemaining) || 0,
-          hasPendingSetup: !!data.hasPendingSetup,
-        }
-      }
-    } catch {}
-    return { enabled: false, backupCodesRemaining: 0, hasPendingSetup: false }
-  },
+  // TOTP second factor (issue #2663). A failed read is an error: answering "off"
+  // would tell the operator that a protection they rely on is gone.
+  totpStatus: () => request<TotpStatus>('/api/auth/totp'),
   totpAction: async (action: 'setup' | 'enable' | 'disable', code?: string): Promise<TotpActionResult> => {
     try {
       const res = await fetchConfirmed('/api/auth/totp', {

@@ -6,15 +6,34 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
+
+	"9router/proxy/internal/providers"
 )
 
 // Target identifies what a request is headed for, used to pick the most
 // specific matching policy.
 type Target struct {
+	// Provider is the provider id the request goes to, when it is known.
 	Provider string
-	Model    string
+	// Model is the id the client asked for. For a combo it is the combo's name.
+	Model string
+	// Upstream is the model a provider is about to serve. It differs from Model
+	// for a combo member.
+	Upstream string
 	APIKeyID string
+}
+
+// TargetForModel is the target the requested model id already tells: the
+// "openai" of "openai/gpt-4o" names the provider before any routing.
+func TargetForModel(keyID, model string) Target {
+	t := Target{APIKeyID: keyID, Model: model}
+	if prefix, _, ok := strings.Cut(model, "/"); ok {
+		t.Provider = providers.ResolveAlias(prefix)
+	}
+	return t
 }
 
 type policy struct {
@@ -102,32 +121,44 @@ func (s sqlPolicyStore) ListAllGuardrailPolicies(ctx context.Context) (map[scope
 	return out, nil
 }
 
-func scopeChain(t Target) []struct {
-	Scope   string
-	ScopeID string
-} {
-	chain := []struct {
-		Scope   string
-		ScopeID string
-	}{{string(ScopeGlobal), ""}}
-	if t.Provider != "" {
-		chain = append(chain, struct {
-			Scope   string
-			ScopeID string
-		}{string(ScopeProvider), t.Provider})
+// providerSpellings is a provider id with every alias a model id may carry.
+func providerSpellings(id string) []string {
+	out := []string{id}
+	for alias, canonical := range providers.ProviderAliasMap {
+		if canonical == id && alias != id {
+			out = append(out, alias)
+		}
 	}
-	if t.Model != "" {
-		chain = append(chain, struct {
-			Scope   string
-			ScopeID string
-		}{string(ScopeModel), t.Model})
+	slices.Sort(out)
+	return out
+}
+
+// scopeChain lists the policies that may govern t, broadest first.
+func scopeChain(t Target) []scopeKey {
+	chain := []scopeKey{{string(ScopeGlobal), ""}}
+	add := func(scope Scope, id string) {
+		if id != "" {
+			chain = append(chain, scopeKey{string(scope), id})
+		}
 	}
-	if t.APIKeyID != "" {
-		chain = append(chain, struct {
-			Scope   string
-			ScopeID string
-		}{string(ScopeAPIKey), t.APIKeyID})
+	add(ScopeProvider, t.Provider)
+	if t.Upstream == t.Model {
+		t.Upstream = ""
 	}
+	for _, id := range []string{t.Upstream, t.Model} {
+		// "openai/gpt-4o" is governed by a policy for either spelling, and a
+		// combo member arrives without the prefix the dashboard lists it with.
+		if _, bare, ok := strings.Cut(id, "/"); ok {
+			add(ScopeModel, bare)
+		} else if id != "" && id == t.Upstream && t.Provider != "" {
+			for _, prefix := range providerSpellings(t.Provider) {
+				add(ScopeModel, prefix+"/"+id)
+			}
+		}
+		add(ScopeModel, id)
+	}
+	add(ScopeChain, t.Model)
+	add(ScopeAPIKey, t.APIKeyID)
 	return chain
 }
 
@@ -144,11 +175,14 @@ func Resolve(store PolicyStore, t Target) (*Engine, error) {
 type resolveMemoKey struct{}
 
 type resolveMemo struct {
-	m map[Target]resolveResult
+	mu       sync.Mutex // combo members may be tried in parallel
+	m        map[Target]resolveResult
+	policies map[scopeKey][]policy
 }
 
 type resolveResult struct {
 	engine *Engine
+	policy string
 	err    error
 }
 
@@ -172,16 +206,53 @@ func WithResolveMemo(ctx context.Context) context.Context {
 // not re-query on every failover attempt). Without a memo on the context it
 // behaves exactly like Resolve.
 func ResolveForRequest(ctx context.Context, store PolicyStore, t Target) (*Engine, error) {
-	memo, ok := ctx.Value(resolveMemoKey{}).(*resolveMemo)
-	if !ok || memo == nil {
-		return resolve(store, t)
-	}
-	if res, ok := memo.m[t]; ok {
-		return res.engine, res.err
-	}
-	engine, err := resolve(store, t)
-	memo.m[t] = resolveResult{engine: engine, err: err}
+	engine, _, err := ResolvePolicy(ctx, store, t)
 	return engine, err
+}
+
+// ResolvePolicy is ResolveForRequest that also names the policy that won, so a
+// later tap can tell whether that policy has already scanned the request.
+func ResolvePolicy(ctx context.Context, store PolicyStore, t Target) (*Engine, string, error) {
+	memo, _ := ctx.Value(resolveMemoKey{}).(*resolveMemo)
+	if memo == nil {
+		return resolveNamed(store, t, nil)
+	}
+	memo.mu.Lock()
+	defer memo.mu.Unlock()
+	res, ok := memo.m[t]
+	if !ok {
+		res.engine, res.policy, res.err = resolveNamed(store, t, memo)
+		memo.m[t] = res
+	}
+	return res.engine, res.policy, res.err
+}
+
+// noPolicies reports that the store holds no enabled policy at all.
+func noPolicies(ctx context.Context, store PolicyStore) bool {
+	memo, _ := ctx.Value(resolveMemoKey{}).(*resolveMemo)
+	if memo != nil {
+		memo.mu.Lock()
+		defer memo.mu.Unlock()
+	}
+	all, err := loadPolicies(store, memo)
+	return err == nil && all != nil && len(all) == 0
+}
+
+// loadPolicies reads every enabled policy in one statement, once per request.
+// It is nil for a store that can only answer one scope at a time.
+func loadPolicies(store PolicyStore, memo *resolveMemo) (map[scopeKey][]policy, error) {
+	if memo != nil && memo.policies != nil {
+		return memo.policies, nil
+	}
+	bulk, ok := store.(allPolicies)
+	if !ok {
+		return nil, nil
+	}
+	all, err := bulk.ListAllGuardrailPolicies(context.Background())
+	if err == nil && memo != nil {
+		memo.policies = all
+	}
+	return all, err
 }
 
 // ErrNoPolicyStore is returned when a caller asks for a policy with no store to
@@ -190,41 +261,33 @@ func ResolveForRequest(ctx context.Context, store PolicyStore, t Target) (*Engin
 var ErrNoPolicyStore = errors.New("no guardrail policy store is configured")
 
 func resolve(store PolicyStore, t Target) (*Engine, error) {
+	engine, _, err := resolveNamed(store, t, nil)
+	return engine, err
+}
+
+func resolveNamed(store PolicyStore, t Target, memo *resolveMemo) (*Engine, string, error) {
 	// A nil store has no policies, so there is nothing to resolve. Returning the
 	// error rather than dereferencing the store keeps a caller that has not
 	// wired a store — a test, or a build with the feature off — from taking the
 	// whole gateway down over a missing dependency.
 	if store == nil {
-		return nil, ErrNoPolicyStore
+		return nil, "", ErrNoPolicyStore
 	}
 	chain := scopeChain(t)
 
-	// One statement for the whole chain when the store can answer that shape.
-	var bulk map[scopeKey][]policy
-	if all, ok := store.(allPolicies); ok {
-		var err error
-		if bulk, err = all.ListAllGuardrailPolicies(context.Background()); err != nil {
-			return nil, err
-		}
-	}
-	policiesFor := func(sc struct {
-		Scope   string
-		ScopeID string
-	}) ([]policy, error) {
-		if bulk != nil {
-			return bulk[scopeKey{Scope: sc.Scope, ScopeID: sc.ScopeID}], nil
-		}
-		return store.ListGuardrailPolicies(sc.Scope, sc.ScopeID)
+	bulk, err := loadPolicies(store, memo)
+	if err != nil {
+		return nil, "", err
 	}
 
 	var resolved *policyConfig
+	var winner string
 	for _, sc := range chain {
-		policies, err := policiesFor(sc)
-		if err != nil {
-			return nil, err
-		}
-		if len(policies) == 0 {
-			continue
+		policies := bulk[sc]
+		if bulk == nil {
+			if policies, err = store.ListGuardrailPolicies(sc.Scope, sc.ScopeID); err != nil {
+				return nil, "", err
+			}
 		}
 		for _, p := range policies {
 			cfg, err := parsePolicyConfig(p.Config)
@@ -236,13 +299,13 @@ func resolve(store PolicyStore, t Target) (*Engine, error) {
 			if len(cfg.Detectors) == 0 && len(cfg.CustomPatterns) == 0 {
 				continue
 			}
-			resolved = cfg
+			resolved, winner = cfg, sc.Scope+":"+sc.ScopeID
 		}
 	}
 	if resolved == nil {
-		return nil, nil
+		return nil, "", nil
 	}
-	return NewEngineWithCustom(resolved.Detectors, Action(resolved.Action), resolved.CustomPatterns), nil
+	return NewEngineWithCustom(resolved.Detectors, Action(resolved.Action), resolved.CustomPatterns), winner, nil
 }
 
 func parsePolicyConfig(raw string) (*policyConfig, error) {

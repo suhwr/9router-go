@@ -38,7 +38,7 @@ describe('security panel detectors', () => {
     // The login lands on the overview route; the security view is a separate
     // SPA route. On a cold throwaway instance the boot gate outlasts bun's
     // 5s default, hence the explicit waits.
-    await page.goto(`${app.baseURL}/dashboard/security`)
+    await page.goto(`${app.baseURL}/dashboard/security#guardrails`)
     await page.getByRole('button', { name: 'New policy' }).waitFor({ timeout: 30_000 })
   }, SLOW)
 
@@ -68,7 +68,7 @@ describe('security panel detectors', () => {
     await page.getByRole('button', { name: 'Secrets', exact: true }).click()
     await page.getByRole('button', { name: 'Create policy' }).click()
 
-    const row = page.getByRole('row').filter({ hasText: 'E2E Secrets Policy' })
+    const row = page.getByRole('listitem').filter({ hasText: 'E2E Secrets Policy' })
     await row.waitFor()
     // The list renders the detector label from the stored config, so a row
     // carrying "Secrets" proves the selection reached the API and came back.

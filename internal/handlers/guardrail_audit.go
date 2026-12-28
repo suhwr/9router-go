@@ -31,6 +31,7 @@ func guardrailAudit(repo *db.Repo) guardrails.Audit {
 		row := &db.GuardrailLog{
 			TenantID:  db.DefaultGuardrailTenant,
 			APIKeyID:  t.APIKeyID,
+			Provider:  t.Provider,
 			Model:     t.Model,
 			Detector:  firstDetector(d),
 			Direction: string(guardrails.DirectionInbound),

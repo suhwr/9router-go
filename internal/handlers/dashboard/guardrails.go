@@ -25,18 +25,20 @@ func (h *DashboardHandler) HandleCreateGuardrailPolicy(w http.ResponseWriter, r 
 	p.ID = uuid.New().String()
 	p.TenantID = db.DefaultGuardrailTenant
 	if err := h.Repo.CreateGuardrailPolicy(p); err != nil {
-		// The unique (tenant, scope, scope_id) index is the only constraint a
-		// create can hit, and an operator needs the reason rather than the
-		// raw SQLite message.
-		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
-			handlerutil.WriteJSONError(w, http.StatusConflict,
-				"a policy already exists for this scope; edit or delete it first")
-			return
-		}
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+		writeGuardrailSaveError(w, err)
 		return
 	}
 	handlerutil.WriteJSON(w, http.StatusOK, p)
+}
+
+// writeGuardrailSaveError names the one constraint a save can hit, the unique
+// (tenant, scope, scope_id) index, instead of the raw database message.
+func writeGuardrailSaveError(w http.ResponseWriter, err error) {
+	if msg := err.Error(); strings.Contains(msg, "UNIQUE constraint failed") || strings.Contains(msg, "duplicate key") {
+		handlerutil.WriteJSONError(w, http.StatusConflict, "a policy already exists for this scope; edit or delete it first")
+		return
+	}
+	handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 }
 
 func (h *DashboardHandler) HandleUpdateGuardrailPolicy(w http.ResponseWriter, r *http.Request) {
@@ -60,7 +62,7 @@ func (h *DashboardHandler) HandleUpdateGuardrailPolicy(w http.ResponseWriter, r 
 		return
 	}
 	if err := h.Repo.UpdateGuardrailPolicy(p); err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+		writeGuardrailSaveError(w, err)
 		return
 	}
 	// Re-read the row so the response carries the stored timestamps and
@@ -78,7 +80,12 @@ func (h *DashboardHandler) HandleGetGuardrailPolicies(w http.ResponseWriter, r *
 	scope := strings.TrimSpace(query.Get("scope"))
 	scopeID := strings.TrimSpace(query.Get("scopeId"))
 	if scope == "" {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, "scope is required")
+		all, err := h.Repo.AllGuardrailPolicies(r.Context())
+		if err != nil {
+			handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		handlerutil.WriteJSON(w, http.StatusOK, all)
 		return
 	}
 	if !validGuardrailScope(scope) {
@@ -185,6 +192,11 @@ func (h *DashboardHandler) guardrailPolicyFromBody(w http.ResponseWriter, r *htt
 	if !validGuardrailScope(req.Scope) {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest,
 			"scope must be one of global, provider, model, chain, apikey")
+		return nil, false
+	}
+	if (req.Scope == "global") != (req.ScopeID == "") {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest,
+			"a global policy takes no scopeId, and every other scope needs one")
 		return nil, false
 	}
 	if err := validateGuardrailConfig(req.Config); err != nil {
