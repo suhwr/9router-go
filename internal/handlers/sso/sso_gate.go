@@ -29,7 +29,7 @@ func isSSOOnlyMode(mode string) bool {
 var idpSettingKeys = []string{
 	"samlEntryPoint", "samlIssuer", "samlCert",
 	"oidcIssuerUrl", "oidcClientId", "oidcClientSecret",
-	"ssoType",
+	"ssoType", AllowedUsersKey,
 }
 
 // NeedsSSOGate reports whether a settings payload must pass CheckSSOOnlyGate
@@ -128,6 +128,9 @@ func CheckSSOOnlyGate(merged map[string]any) error {
 	ssoType := ssoTypeFor(merged)
 	if missing := requiredSSOFields(merged, ssoType); len(missing) > 0 {
 		return fmt.Errorf("SSO configuration is incomplete (%s). Fill in the missing fields and test the connection first, or keep password login to avoid a lockout", strings.Join(missing, ", "))
+	}
+	if !AllowlistConfigured(merged) {
+		return fmt.Errorf("SSO needs at least one allowed user before password login can be turned off. Add your address under allowed users first")
 	}
 	if recorded := recordedFingerprint(merged, ssoType); recorded == "" || recorded != fingerprintForSettings(merged, ssoType) {
 		return fmt.Errorf("this SSO configuration has not passed a connection test. Test the connection first, or keep password login to avoid a lockout")

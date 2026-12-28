@@ -561,6 +561,8 @@ export interface Settings {
   samlEntryPoint?: string
   samlIssuer?: string
   samlCert?: string
+  /** Who may sign in through SSO: addresses, @domains, or sub:<id>. Empty means nobody. */
+  ssoAllowedUsers?: string | string[]
   samlLoginLabel?: string
   samlAttributeEmail?: string
   samlAttributeName?: string

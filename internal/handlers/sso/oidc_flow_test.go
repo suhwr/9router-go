@@ -31,6 +31,7 @@ func TestHandleOIDCStart_Flow(t *testing.T) {
 	t.Run("configured without BASE_URL or TLS refuses to start", func(t *testing.T) {
 		t.Setenv("BASE_URL", "")
 		_ = repo.UpdateSettingsRaw(map[string]any{
+			"authMode":      "sso",
 			"oidcIssuerUrl": "https://idp.example.com",
 			"oidcClientId":  "client-123",
 		})
@@ -64,6 +65,7 @@ func TestHandleOIDCStart_Flow(t *testing.T) {
 
 		t.Setenv("BASE_URL", "https://gateway.example.com")
 		_ = repo.UpdateSettingsRaw(map[string]any{
+			"authMode":      "sso",
 			"oidcIssuerUrl": idpServer.URL,
 			"oidcClientId":  "client-123",
 		})
@@ -170,6 +172,7 @@ func TestHandleSAMLFlow_Handlers(t *testing.T) {
 	t.Run("saml start configured without BASE_URL on http refuses", func(t *testing.T) {
 		t.Setenv("BASE_URL", "")
 		_ = repo.UpdateSettingsRaw(map[string]any{
+			"authMode":       "sso",
 			"samlEntryPoint": "https://idp.example.com/sso",
 			"samlCert":       "cert-pem",
 		})

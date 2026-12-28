@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -40,14 +41,24 @@ func newTestRepo(t *testing.T) (*db.Repo, func()) {
 		os.Remove(tmp.Name())
 	}
 
-	if _, err := database.Exec(`CREATE TABLE settings (
-		id INTEGER PRIMARY KEY CHECK (id = 1),
-		data TEXT NOT NULL
-	)`); err != nil {
+	if err := db.EnsureCoreSchema(database); err != nil {
 		cleanup()
-		t.Fatalf("create settings: %v", err)
+		t.Fatalf("create schema: %v", err)
 	}
 	return db.NewRepo(database), cleanup
+}
+
+func newTestRepoWithKV(t *testing.T) (*db.Repo, func()) {
+	t.Helper()
+	database, err := db.OpenDatabase(filepath.Join(t.TempDir(), "sso.sqlite"))
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	if err := db.EnsureCoreSchema(database); err != nil {
+		database.Close()
+		t.Fatalf("schema: %v", err)
+	}
+	return db.NewRepo(database), func() { database.Close() }
 }
 
 func newTestRouter(repo *db.Repo) chi.Router {

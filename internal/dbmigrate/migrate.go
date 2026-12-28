@@ -95,11 +95,12 @@ func exportTable(ctx context.Context, db *sql.DB, table, path string) (int, erro
 		return 0, fmt.Errorf("dbmigrate: columns %s: %w", table, err)
 	}
 
-	f, err := os.Create(path)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, fmt.Errorf("dbmigrate: create %s: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
+	_ = f.Chmod(0o600) // an earlier export may have left it readable
 
 	enc := json.NewEncoder(f)
 	values := make([]any, len(cols))

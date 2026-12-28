@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os/exec"
 	"regexp"
 	"strings"
 	"time"
 
+	"9router/proxy/internal/childenv"
 	"9router/proxy/internal/constants"
 	"9router/proxy/internal/handlerutil"
 )
@@ -188,7 +188,7 @@ func fetchLocalDeviceVoices(ctx context.Context) []map[string]any {
 	voiceCacheMu.Unlock()
 
 	var voices []map[string]any
-	if out, err := exec.CommandContext(ctx, "say", "-v", "?").Output(); err == nil {
+	if out, err := childenv.Command(ctx, "say", "-v", "?").Output(); err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			m := localVoiceLine.FindStringSubmatch(line)
 			if m == nil {

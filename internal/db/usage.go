@@ -50,7 +50,11 @@ func (r *Repo) UpsertUsageDaily(dateKey string, data string) error {
 
 func (r *Repo) InsertRequestDetail(id, provider, model, connectionID, status string, data string) error {
 	timestamp := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
-	_, err := r.db.Exec(
+	data, err := r.sealFields(detailPurpose, data, detailSecretFields)
+	if err != nil {
+		return fmt.Errorf("insert request detail %s: %w", id, err)
+	}
+	_, err = r.db.Exec(
 		`INSERT INTO requestDetails (id, timestamp, provider, model, connectionId, status, data) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
 		id, timestamp, provider, model, connectionID, status, data,
 	)
@@ -169,7 +173,7 @@ func (r *Repo) GetRequestDetailByID(id string) (string, error) {
 	if err := r.db.QueryRow(`SELECT data FROM requestDetails WHERE id = ?`, id).Scan(&data); err != nil {
 		return "", fmt.Errorf("get request detail %s: %w", id, err)
 	}
-	return data, nil
+	return r.openFields(detailPurpose, data), nil
 }
 
 func (r *Repo) RollupUsageHistoryBeforeDate(ctx context.Context, cutoff string) (int, error) {

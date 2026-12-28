@@ -224,7 +224,7 @@ func resolveGuardOrCreate(dir, rel string) (guard, error) {
 	if !errors.Is(err, ErrBaseMissing) {
 		return guard{}, err
 	}
-	if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
+	if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
 		return guard{}, fmt.Errorf("%w: create %s: %w", ErrBaseMissing, dir, mkErr)
 	}
 	return resolveGuard(dir, rel)

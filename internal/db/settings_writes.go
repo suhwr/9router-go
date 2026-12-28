@@ -3,7 +3,6 @@ package db
 import (
 	"context"
 	"database/sql"
-	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"sync"
@@ -36,7 +35,7 @@ func (r *Repo) updateSettings(merge func(existing map[string]any) error) error {
 		if _, err := tx.ExecContext(ctx, `LOCK TABLE settings IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 			return fmt.Errorf("update settings: lock table: %w", err)
 		}
-		if err := writeSettingsMerged(ctx, tx, merge); err != nil {
+		if err := r.writeSettingsMerged(ctx, tx, merge); err != nil {
 			return err
 		}
 		if err := tx.Commit(); err != nil {
@@ -60,7 +59,7 @@ func (r *Repo) updateSettings(merge func(existing map[string]any) error) error {
 			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
 		}
 	}()
-	if err := writeSettingsMerged(ctx, conn, merge); err != nil {
+	if err := r.writeSettingsMerged(ctx, conn, merge); err != nil {
 		return err
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
@@ -70,34 +69,29 @@ func (r *Repo) updateSettings(merge func(existing map[string]any) error) error {
 	return nil
 }
 
-func writeSettingsMerged(ctx context.Context, w settingsWrite, merge func(existing map[string]any) error) error {
+func (r *Repo) writeSettingsMerged(ctx context.Context, w settingsWrite, merge func(existing map[string]any) error) error {
 	var rawData string
 	err := w.QueryRowContext(ctx, `SELECT data FROM settings WHERE id = 1`).Scan(&rawData)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("update settings: read row: %w", err)
 	}
-	var existing map[string]any
-	if err == nil && rawData != "" {
-		if err := json.Unmarshal([]byte(rawData), &existing); err != nil {
-			return fmt.Errorf("update settings: unmarshal settings data: %w", err)
-		}
-	}
-	if existing == nil {
-		existing = make(map[string]any)
+	existing, err := r.DecodeSettings(rawData)
+	if err != nil {
+		return fmt.Errorf("update settings: %w", err)
 	}
 	if err := merge(existing); err != nil {
 		return err
 	}
-	b, err := json.Marshal(existing)
+	stored, err := r.EncodeSettings(existing)
 	if err != nil {
-		return fmt.Errorf("update settings: marshal settings data: %w", err)
+		return fmt.Errorf("update settings: %w", err)
 	}
 	// The write carries no request context: a settings save that is cancelled
 	// with the caller leaves the operator with a half-applied change, and the
 	// statement itself is atomic.
 	if _, err := w.ExecContext(ctx,
 		`INSERT INTO settings (id, data) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
-		string(b),
+		stored,
 	); err != nil {
 		return fmt.Errorf("update settings raw: %w", err)
 	}

@@ -3,6 +3,8 @@
 package tunnel
 
 import (
+	"9router/proxy/internal/childenv"
+	"context"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -44,6 +46,6 @@ func killCloudflaredByPort(port int) {
 	// restart, where the caller's context is already cancelled or about to
 	// be. A context-bound command would fail to kill the process it was
 	// asked to kill.
-	_ = exec.Command("powershell", "-NoProfile", "-NonInteractive",
+	_ = childenv.Command(context.Background(), "powershell", "-NoProfile", "-NonInteractive",
 		"-WindowStyle", "Hidden", "-Command", script).Run()
 }

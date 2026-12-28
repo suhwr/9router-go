@@ -131,7 +131,7 @@ func TestSetupServerRouter_PprofUnauthenticated(t *testing.T) {
 
 func TestSetupServerRouter_PprofAuthenticated(t *testing.T) {
 	t.Setenv("PPROF_ENABLED", "true")
-	t.Setenv("JWT_SECRET", "router-test-secret")
+	t.Setenv("JWT_SECRET", "router-test-secret-0123456789abcdef")
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
 
@@ -139,7 +139,7 @@ func TestSetupServerRouter_PprofAuthenticated(t *testing.T) {
 	r := chi.NewRouter()
 	SetupServerRouter(r, repo, nil)
 
-	token, err := auth.Sign("router-test-secret", time.Now(), auth.TokenTTL)
+	token, err := auth.Sign("router-test-secret-0123456789abcdef", time.Now(), auth.TokenTTL)
 	if err != nil {
 		t.Fatalf("sign session token: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestSetupServerRouter_PprofAuthenticated(t *testing.T) {
 
 func TestSetupServerRouter_PprofDisabledByDefault(t *testing.T) {
 	t.Setenv("PPROF_ENABLED", "false")
-	t.Setenv("JWT_SECRET", "router-test-secret")
+	t.Setenv("JWT_SECRET", "router-test-secret-0123456789abcdef")
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
 
@@ -179,7 +179,7 @@ func TestSetupServerRouter_PprofDisabledByDefault(t *testing.T) {
 	r := chi.NewRouter()
 	SetupServerRouter(r, repo, nil)
 
-	token, err := auth.Sign("router-test-secret", time.Now(), auth.TokenTTL)
+	token, err := auth.Sign("router-test-secret-0123456789abcdef", time.Now(), auth.TokenTTL)
 	if err != nil {
 		t.Fatalf("sign session token: %v", err)
 	}
@@ -211,9 +211,9 @@ func TestSetupServerRouter_VersionPublic(t *testing.T) {
 	r := chi.NewRouter()
 	SetupServerRouter(r, repo, nil)
 
-	// Sidebar polls /api/version on every dashboard page including /login,
-	// before any session or API key exists (upstream PUBLIC_API_PATHS).
-	for _, path := range []string{"/version", "/api/version", "/api/version/status", "/api/version/check"} {
+	// The sidebar polls /api/version on every dashboard page including /login,
+	// before any session exists.
+	for _, path := range []string{"/version", "/api/version"} {
 		req := httptest.NewRequest("GET", path, nil)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
@@ -362,7 +362,7 @@ func TestConsoleLogsRoutesUseDashboardSessionGate(t *testing.T) {
 // dashboardGuard): a valid login session must pass the guard, an anonymous
 // request must still get 401.
 func TestSetupServerRouter_ModelTestDashboardSession(t *testing.T) {
-	t.Setenv("JWT_SECRET", "router-test-secret")
+	t.Setenv("JWT_SECRET", "router-test-secret-0123456789abcdef")
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
 
@@ -379,7 +379,7 @@ func TestSetupServerRouter_ModelTestDashboardSession(t *testing.T) {
 		t.Fatalf("anonymous /api/models/test status = %d, want 401", anonRec.Code)
 	}
 
-	token, err := auth.Sign("router-test-secret", time.Now(), auth.TokenTTL)
+	token, err := auth.Sign("router-test-secret-0123456789abcdef", time.Now(), auth.TokenTTL)
 	if err != nil {
 		t.Fatalf("sign session token: %v", err)
 	}
@@ -399,7 +399,7 @@ func TestSetupServerRouter_ModelTestDashboardSession(t *testing.T) {
 // inside SetupRoutes (the RequireApiKey group) every dashboard call returned
 // 401 and the CLI Tools view bounced back to the endpoint tab.
 func TestSetupServerRouter_CLIToolsStatusIsADashboardRead(t *testing.T) {
-	t.Setenv("JWT_SECRET", "router-test-secret")
+	t.Setenv("JWT_SECRET", "router-test-secret-0123456789abcdef")
 
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
@@ -415,7 +415,7 @@ func TestSetupServerRouter_CLIToolsStatusIsADashboardRead(t *testing.T) {
 		t.Fatalf("anonymous /api/cli-tools/all-statuses status = %d, want 401: %s", anonRec.Code, anonRec.Body.String())
 	}
 
-	token, err := auth.Sign("router-test-secret", time.Now(), auth.TokenTTL)
+	token, err := auth.Sign("router-test-secret-0123456789abcdef", time.Now(), auth.TokenTTL)
 	if err != nil {
 		t.Fatalf("sign session token: %v", err)
 	}
@@ -435,7 +435,7 @@ func TestSetupServerRouter_CLIToolsStatusIsADashboardRead(t *testing.T) {
 // /cli-tools/all-statuses alias on the API-key group, where external callers
 // expect it. Moving the /api/ alias out must not drag this one along.
 func TestSetupServerRouter_CLIToolsStatusAPIKeyAliasUnchanged(t *testing.T) {
-	t.Setenv("JWT_SECRET", "router-test-secret")
+	t.Setenv("JWT_SECRET", "router-test-secret-0123456789abcdef")
 
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
@@ -462,7 +462,7 @@ func TestSetupServerRouter_CLIToolsStatusAPIKeyAliasUnchanged(t *testing.T) {
 // the same failure shape as the CLI Tools regression above: a route wired into
 // the table the tests exercise rather than the one production mounts.
 func TestSetupServerRouter_CodexResetCreditsAreLive(t *testing.T) {
-	t.Setenv("JWT_SECRET", "router-test-secret")
+	t.Setenv("JWT_SECRET", "router-test-secret-0123456789abcdef")
 
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
@@ -480,7 +480,7 @@ func TestSetupServerRouter_CodexResetCreditsAreLive(t *testing.T) {
 	r := chi.NewRouter()
 	SetupServerRouter(r, repo, nil)
 
-	token, err := auth.Sign("router-test-secret", time.Now(), auth.TokenTTL)
+	token, err := auth.Sign("router-test-secret-0123456789abcdef", time.Now(), auth.TokenTTL)
 	if err != nil {
 		t.Fatalf("sign session token: %v", err)
 	}
@@ -527,7 +527,7 @@ func TestSetupServerRouter_CodexResetCreditsAreLive(t *testing.T) {
 // button. Same failure shape as the CLI Tools and codex reset-credits routes
 // above: wired into the table the tests exercise, not the one production mounts.
 func TestSetupServerRouter_TunnelRepairOriginIsLive(t *testing.T) {
-	t.Setenv("JWT_SECRET", "router-test-secret")
+	t.Setenv("JWT_SECRET", "router-test-secret-0123456789abcdef")
 
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
@@ -537,7 +537,7 @@ func TestSetupServerRouter_TunnelRepairOriginIsLive(t *testing.T) {
 	r := chi.NewRouter()
 	SetupServerRouter(r, repo, nil)
 
-	token, err := auth.Sign("router-test-secret", time.Now(), auth.TokenTTL)
+	token, err := auth.Sign("router-test-secret-0123456789abcdef", time.Now(), auth.TokenTTL)
 	if err != nil {
 		t.Fatalf("sign session token: %v", err)
 	}
@@ -624,7 +624,7 @@ func TestSetupServerRouter_OptionsDoesNotBypassApiKeyElsewhere(t *testing.T) {
 // they are needed, so the gate has to be asserted by route identity — "not
 // 401" alone passes for a no-op handler or a route that was never registered.
 func TestSetupServerRouter_SSOLoginRoutesArePublic(t *testing.T) {
-	t.Setenv("JWT_SECRET", "router-test-secret")
+	t.Setenv("JWT_SECRET", "router-test-secret-0123456789abcdef")
 
 	database, cleanup := setupTestDB(t)
 	defer cleanup()

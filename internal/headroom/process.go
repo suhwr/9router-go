@@ -1,6 +1,7 @@
 package headroom
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"9router/proxy/internal/atomicfile"
+	"9router/proxy/internal/childenv"
 	"9router/proxy/internal/constants"
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/proc"
@@ -189,7 +191,7 @@ func StartHeadroomProxy(dataDir string, port int, codeAware, kompress bool) (Sta
 		args = append(args, "--disable-kompress")
 	}
 
-	cmd := exec.Command(binary, args...)
+	cmd := childenv.Command(context.Background(), binary, args...)
 	cmd.Stdout = f
 	cmd.Stderr = f
 	cmd.SysProcAttr = proc.Detached() // detached: survives server restart
@@ -315,7 +317,7 @@ func runPip(dataDir, python string, args []string) (int, error) {
 		return -1, err
 	}
 	defer f.Close()
-	cmd := exec.Command(python, args...)
+	cmd := childenv.Command(context.Background(), python, args...)
 	cmd.Stdout = f
 	cmd.Stderr = f
 	if err := cmd.Start(); err != nil {

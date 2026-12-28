@@ -49,6 +49,7 @@ func parseStoredAt(value string) (time.Time, bool) {
 type PersistentLRUStore struct {
 	lru         *LRUStore
 	db          *sql.DB
+	sealer      Sealer
 	ttl         time.Duration
 	stopJanitor chan struct{}
 	closeOnce   sync.Once
@@ -57,13 +58,23 @@ type PersistentLRUStore struct {
 	janitorStartedFlag atomic.Bool
 }
 
+// Sealer encrypts answers before they reach the disk.
+type Sealer interface {
+	SealCachedAnswer(body []byte) ([]byte, error)
+	OpenCachedAnswer(stored []byte) ([]byte, error)
+}
+
 // NewPersistentStore creates an LRUStore backed by SQLite disk persistence.
-func NewPersistentStore(db *sql.DB, maxEntries int, ttl time.Duration) *PersistentLRUStore {
+// With a sealer, answers are stored encrypted.
+func NewPersistentStore(db *sql.DB, maxEntries int, ttl time.Duration, sealer ...Sealer) *PersistentLRUStore {
 	store := &PersistentLRUStore{
 		lru:         NewLRUStore(maxEntries, ttl),
 		db:          db,
 		ttl:         ttl,
 		stopJanitor: make(chan struct{}),
+	}
+	if len(sealer) > 0 {
+		store.sealer = sealer[0]
 	}
 	// A failed hydration used to be discarded here with `_ =`, so an unreadable
 	// cache table booted a gateway whose semantic cache silently served nothing
@@ -164,6 +175,13 @@ FROM semanticCacheEntries`
 		if err := rows.Scan(&key, &model, &body, &contentType, &storedAtStr, &hitCount, &tokensSaved, &ttlMs); err != nil {
 			return fmt.Errorf("PersistentLRUStore.Hydrate scan: %w", err)
 		}
+		if p.sealer != nil {
+			opened, err := p.sealer.OpenCachedAnswer(body)
+			if err != nil {
+				continue // written under another key: a miss, not an answer
+			}
+			body = opened
+		}
 		storedAt, ok := parseStoredAt(storedAtStr)
 		if !ok {
 			storedAt = time.Now()
@@ -200,6 +218,14 @@ func (p *PersistentLRUStore) Put(ctx context.Context, key string, e Entry) error
 		return err
 	}
 	if p.db != nil {
+		body := e.ResponseBody
+		if p.sealer != nil {
+			sealed, err := p.sealer.SealCachedAnswer(body)
+			if err != nil {
+				return fmt.Errorf("PersistentLRUStore.Put: %w", err)
+			}
+			body = sealed
+		}
 		storedAtStr := formatStoredAt(e.StoredAt)
 		_, _ = p.db.ExecContext(ctx, `
 INSERT INTO semanticCacheEntries (
@@ -210,7 +236,7 @@ ON CONFLICT(key) DO UPDATE SET
 	contentType = excluded.contentType, storedAt = excluded.storedAt,
 	hitCount = excluded.hitCount, tokensSaved = excluded.tokensSaved,
 	ttlMs = excluded.ttlMs`,
-			key, e.Model, e.ResponseBody, e.ContentType, storedAtStr, e.HitCount, e.TokensSaved, e.TTL.Milliseconds(),
+			key, e.Model, body, e.ContentType, storedAtStr, e.HitCount, e.TokensSaved, e.TTL.Milliseconds(),
 		)
 	}
 	return nil

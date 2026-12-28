@@ -222,6 +222,11 @@ func (h *DashboardHandler) HandleCreateConnection(w http.ResponseWriter, r *http
 		}
 	}
 
+	// A new account receives prompts, whoever owns it.
+	if !h.requireStepUp(w, r) {
+		return
+	}
+
 	dataStr := rawData
 	if len(dataMap) > 0 {
 		encoded, err := json.Marshal(dataMap)

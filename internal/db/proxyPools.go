@@ -85,6 +85,13 @@ func (r *Repo) invalidateActivePoolIDs() {
 	r.activePoolIDs.Store((*[]string)(nil))
 }
 
+// InvalidateProxyPools drops every cached pool, for writers that replace the
+// table's rows directly.
+func (r *Repo) InvalidateProxyPools() {
+	proxyPoolCache.Clear()
+	r.invalidateActivePoolIDs()
+}
+
 func (r *Repo) GetProxyPool(poolID string) (*ProxyPool, error) {
 	if cached, ok := proxyPoolCache.Load(poolID); ok {
 		if pool, ok := cached.(*ProxyPool); ok {
@@ -113,7 +120,7 @@ func (r *Repo) GetProxyPool(poolID string) (*ProxyPool, error) {
 	}
 
 	var raw map[string]any
-	if err := json.Unmarshal([]byte(data), &raw); err != nil {
+	if err := json.Unmarshal([]byte(r.OpenPoolData(data)), &raw); err != nil {
 		return nil, fmt.Errorf("parse pool data: %w", err)
 	}
 
@@ -195,9 +202,13 @@ func (r *Repo) InsertProxyPool(d ProxyPoolData) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("marshal pool data: %w", err)
 	}
+	stored, err := r.SealPoolData(string(dataBytes))
+	if err != nil {
+		return nil, fmt.Errorf("insert proxy pool: %w", err)
+	}
 	_, err = r.db.Exec(
 		`INSERT INTO proxyPools (id, isActive, testStatus, data, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)`,
-		id, active, "unknown", string(dataBytes), now, now,
+		id, active, "unknown", stored, now, now,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert proxy pool: %w", err)
@@ -254,7 +265,7 @@ func (r *Repo) ListProxyPools() ([]map[string]any, error) {
 			return nil, fmt.Errorf("scan proxyPools: unsupported isActive type %T", isActive)
 		}
 		var poolData map[string]any
-		if err := json.Unmarshal([]byte(dataStr), &poolData); err != nil {
+		if err := json.Unmarshal([]byte(r.OpenPoolData(dataStr)), &poolData); err != nil {
 			poolData = make(map[string]any)
 		}
 		poolData["id"] = id
@@ -301,7 +312,7 @@ func (r *Repo) queryActivePoolIDs() []string {
 			ProxyURL string   `json:"proxyUrl"`
 			URLs     []string `json:"urls"`
 		}
-		if err := json.Unmarshal([]byte(data), &payload); err != nil {
+		if err := json.Unmarshal([]byte(r.OpenPoolData(data)), &payload); err != nil {
 			continue
 		}
 		if poolPayloadHasURL(payload.ProxyURL, payload.URLs) {
@@ -369,7 +380,7 @@ func (r *Repo) updateProxyPoolRow(id string, updates func(data map[string]any, r
 			return fmt.Errorf("update proxy pool %s: begin: %w", id, err)
 		}
 		defer func() { _ = tx.Rollback() }()
-		if err := mergeProxyPoolRow(ctx, tx, proxyPoolRowSelect+" FOR UPDATE", id, updates); err != nil {
+		if err := r.mergeProxyPoolRow(ctx, tx, proxyPoolRowSelect+" FOR UPDATE", id, updates); err != nil {
 			return err
 		}
 		if err := tx.Commit(); err != nil {
@@ -392,7 +403,7 @@ func (r *Repo) updateProxyPoolRow(id string, updates func(data map[string]any, r
 			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
 		}
 	}()
-	if err := mergeProxyPoolRow(ctx, conn, proxyPoolRowSelect, id, updates); err != nil {
+	if err := r.mergeProxyPoolRow(ctx, conn, proxyPoolRowSelect, id, updates); err != nil {
 		return err
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
@@ -404,7 +415,7 @@ func (r *Repo) updateProxyPoolRow(id string, updates func(data map[string]any, r
 
 const proxyPoolRowSelect = `SELECT data, isActive, testStatus FROM proxyPools WHERE id = ?`
 
-func mergeProxyPoolRow(ctx context.Context, ex poolRowExecutor, selectSQL, id string, updates func(data map[string]any, row *proxyPoolRowState)) error {
+func (r *Repo) mergeProxyPoolRow(ctx context.Context, ex poolRowExecutor, selectSQL, id string, updates func(data map[string]any, row *proxyPoolRowState)) error {
 	var row proxyPoolRowState
 	var dataStr string
 	var isActive any
@@ -413,7 +424,7 @@ func mergeProxyPoolRow(ctx context.Context, ex poolRowExecutor, selectSQL, id st
 	}
 	row.isActiveInt = scanBoolAsInt(isActive)
 	var existing map[string]any
-	if err := json.Unmarshal([]byte(dataStr), &existing); err != nil {
+	if err := json.Unmarshal([]byte(r.OpenPoolData(dataStr)), &existing); err != nil {
 		return fmt.Errorf("parse pool %s data: %w", id, err)
 	}
 	if existing == nil {
@@ -424,10 +435,14 @@ func mergeProxyPoolRow(ctx context.Context, ex poolRowExecutor, selectSQL, id st
 	if err != nil {
 		return fmt.Errorf("marshal pool %s data: %w", id, err)
 	}
+	stored, err := r.SealPoolData(string(dataBytes))
+	if err != nil {
+		return fmt.Errorf("write proxy pool %s: %w", id, err)
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	if _, err := ex.ExecContext(ctx,
 		`UPDATE proxyPools SET data = ?, isActive = ?, testStatus = ?, updatedAt = ? WHERE id = ?`,
-		string(dataBytes), row.isActiveInt != 0, row.testStatus, now, id,
+		stored, row.isActiveInt != 0, row.testStatus, now, id,
 	); err != nil {
 		return fmt.Errorf("write proxy pool %s: %w", id, err)
 	}

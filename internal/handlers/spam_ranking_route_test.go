@@ -19,7 +19,7 @@ import (
 // blacklist handlers beside it taught this repo that a route added only to the
 // tests-only table 404s on a production boot.
 func TestSetupDashboardRoutes_SpamRankingIsLive(t *testing.T) {
-	t.Setenv("JWT_SECRET", "spam-ranking-router-test-secret")
+	t.Setenv("JWT_SECRET", "spam-ranking-router-test-secret-0123456789abcdef")
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
 	if err := db.EnsureCoreSchema(database); err != nil {
@@ -41,7 +41,7 @@ func TestSetupDashboardRoutes_SpamRankingIsLive(t *testing.T) {
 	r := chi.NewRouter()
 	SetupDashboardRoutes(r, repo, nil)
 
-	token, err := auth.Sign("spam-ranking-router-test-secret", time.Now(), auth.TokenTTL)
+	token, err := auth.Sign("spam-ranking-router-test-secret-0123456789abcdef", time.Now(), auth.TokenTTL)
 	if err != nil {
 		t.Fatalf("sign session token: %v", err)
 	}

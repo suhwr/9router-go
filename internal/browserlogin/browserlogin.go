@@ -14,11 +14,12 @@ import (
 	"strings"
 	"time"
 
+	"9router/proxy/internal/childenv"
 	"github.com/gorilla/websocket"
 )
 
 func resolveDisplayEnv() []string {
-	env := os.Environ()
+	env := childenv.Environ()
 	if runtime.GOOS != "linux" || os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "" {
 		return env
 	}
@@ -172,7 +173,7 @@ func Run(ctx context.Context) (*Result, error) {
 		return nil, fmt.Errorf("allocate a debugging port: %w", err)
 	}
 
-	command := exec.CommandContext(ctx, binary,
+	command := childenv.Command(ctx, binary,
 		fmt.Sprintf("--user-data-dir=%s", profile),
 		fmt.Sprintf("--remote-debugging-port=%d", port),
 		"--no-first-run",

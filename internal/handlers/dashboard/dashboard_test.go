@@ -132,7 +132,15 @@ func setupTestRouter(repo *db.Repo) chi.Router {
 
 func setupTestRouterWith(repo *db.Repo, h *DashboardHandler) chi.Router {
 	r := chi.NewRouter()
+	r.Use(asOwner)
 	RegisterRoutes(r, h)
+	return r
+}
+
+// setupAnonymousRouter serves the bare handlers, for tests about who may call.
+func setupAnonymousRouter(repo *db.Repo) chi.Router {
+	r := chi.NewRouter()
+	RegisterRoutes(r, NewDashboardHandler(repo))
 	return r
 }
 

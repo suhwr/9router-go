@@ -74,7 +74,7 @@ func TestHandleUpdateSettings_SSOOnlyGate(t *testing.T) {
 		router := ssoGateRouter(repo, NewDashboardHandler(repo))
 
 		code, body := putSettings(t, router,
-			`{"authMode":"oidc","oidcIssuerUrl":"`+issuer+`","oidcClientId":"`+clientID+`","oidcClientSecret":"`+secretValue+`"}`)
+			`{"authMode":"oidc","ssoAllowedUsers":["operator@example.com"],"oidcIssuerUrl":"`+issuer+`","oidcClientId":"`+clientID+`","oidcClientSecret":"`+secretValue+`"}`)
 		if code != http.StatusBadRequest {
 			t.Fatalf("untested SSO-only switch: status = %d, want 400: %s", code, body)
 		}
@@ -116,6 +116,7 @@ func TestHandleUpdateSettings_SSOOnlyGate(t *testing.T) {
 			"oidcIssuerUrl":    issuer,
 			"oidcClientId":     clientID,
 			"oidcClientSecret": secretValue,
+			"ssoAllowedUsers":  []any{"operator@example.com"},
 			"ssoLastTestOk": map[string]any{
 				"oidc": map[string]any{
 					"fingerprint": wantSSOFingerprint("oidc", issuer, clientID, secretValue),
@@ -159,7 +160,7 @@ func TestHandleUpdateSettings_SSOOnlyGate(t *testing.T) {
 		}
 
 		code, body := putSettings(t, router,
-			`{"authMode":"oidc","oidcIssuerUrl":"`+idp.URL+`","oidcClientId":"`+clientID+`","oidcClientSecret":"`+secretValue+`"}`)
+			`{"authMode":"oidc","ssoAllowedUsers":["operator@example.com"],"oidcIssuerUrl":"`+idp.URL+`","oidcClientId":"`+clientID+`","oidcClientSecret":"`+secretValue+`"}`)
 		if code != http.StatusOK {
 			t.Fatalf("tested switch: status = %d, want 200: %s", code, body)
 		}

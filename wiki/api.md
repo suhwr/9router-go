@@ -21,6 +21,12 @@ route table.
 | Console-log session / CLI token | `/api/translator/console-logs*` (client API keys are rejected) |
 | Admin session / CLI token | update, auto-update toggle, shutdown, `/debug/pprof/*` |
 
+Changes to access, keys, or destinations also need a recent password check. With
+a session alone they answer `403` and `"code": "step_up_required"`. Send the
+password in `x-9r-password` (and the authenticator code in `x-9r-totp`), or call
+`POST /api/auth/step-up` with `{"password", "totpCode"}` to confirm the session
+for 10 minutes.
+
 ## Chat and models
 
 ```text

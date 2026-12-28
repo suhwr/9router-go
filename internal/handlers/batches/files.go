@@ -13,6 +13,11 @@ import (
 	"9router/proxy/internal/middleware"
 )
 
+const (
+	maxFilenameLength = 1024
+	maxPurposeLength  = 64
+)
+
 // FileHandler handles file-related API endpoints for batch processing.
 type FileHandler struct {
 	repo *db.Repo
@@ -55,6 +60,11 @@ func (h *FileHandler) HandleCreateFile(w http.ResponseWriter, r *http.Request) {
 		purpose = "batch"
 	}
 
+	if len(header.Filename) > maxFilenameLength || len(purpose) > maxPurposeLength {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "File name or purpose is too long")
+		return
+	}
+
 	content, err := io.ReadAll(file)
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to read file content")
@@ -74,7 +84,12 @@ func (h *FileHandler) HandleCreateFile(w http.ResponseWriter, r *http.Request) {
 		Content:   content,
 	}
 
-	if err := h.repo.SaveFile(ctx, f); err != nil {
+	err = h.repo.SaveFile(ctx, f)
+	if errors.Is(err, db.ErrFilesFull) {
+		handlerutil.WriteJSONError(w, http.StatusRequestEntityTooLarge, "This key has used its 1 GiB of file storage. Delete files it no longer needs.")
+		return
+	}
+	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to save file")
 		return
 	}

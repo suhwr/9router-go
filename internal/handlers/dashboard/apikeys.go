@@ -268,6 +268,9 @@ func (h *DashboardHandler) HandleCreateApiKey(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	if !h.requireStepUp(w, r) {
+		return
+	}
 	// The key, its display mask, and any initial ceilings are written
 	// atomically in one transaction. If configuring the limits fails, the
 	// transaction rolls back and leaves no unbounded key in the ledger.
@@ -310,6 +313,9 @@ func (h *DashboardHandler) HandleRotateApiKey(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	if !h.requireStepUp(w, r) {
+		return
+	}
 	plaintext := "sk-" + strings.ReplaceAll(uuid.New().String(), "-", "")
 	if err := h.Repo.RotateApiKeySecret(id, plaintext, keikey.Mask(plaintext)); err != nil {
 		log.Error("apikeys", "rotate: store secret failed", "error", err)
@@ -431,6 +437,10 @@ func (h *DashboardHandler) HandleToggleApiKey(w http.ResponseWriter, r *http.Req
 		}
 	}
 
+	// A key that was switched off may be the one that leaked.
+	if newStatus && !h.requireStepUp(w, r) {
+		return
+	}
 	if err := h.Repo.SetApiKeyStatus(id, newStatus); err != nil {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 		return

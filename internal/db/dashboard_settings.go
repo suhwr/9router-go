@@ -3,7 +3,6 @@ package db
 import (
 	"context"
 	"database/sql"
-	json "encoding/json/v2"
 	"errors"
 	"fmt"
 )
@@ -25,7 +24,9 @@ func (r *Repo) GetKVScopeContext(ctx context.Context, scope string) (map[string]
 		if err := rows.Scan(&key, &val); err != nil {
 			return nil, fmt.Errorf("scan kv scope %s: %w", scope, err)
 		}
-		result[key] = val
+		if result[key], err = r.openKV(scope, key, val); err != nil {
+			return nil, err
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate kv scope %s: %w", scope, err)
@@ -46,14 +47,38 @@ func (r *Repo) GetKVContext(ctx context.Context, scope, key string) (string, err
 		}
 		return "", fmt.Errorf("get kv [%s] %s: %w", scope, key, err)
 	}
-	return val, nil
+	return r.openKV(scope, key, val)
+}
+
+func (r *Repo) sealKV(scope, key, value string) (string, error) {
+	if !kvIsSealed(scope, key) {
+		return value, nil
+	}
+	return r.sealText(kvPurpose(scope, key), value)
+}
+
+// openKV fails when a sealed value cannot be opened. Callers must not mistake
+// an unreadable second factor for one that was never set up.
+func (r *Repo) openKV(scope, key, stored string) (string, error) {
+	if !kvIsSealed(scope, key) {
+		return stored, nil
+	}
+	plain, err := r.Vault().OpenText(kvPurpose(scope, key), stored)
+	if err != nil {
+		return "", fmt.Errorf("open kv [%s] %s: %w", scope, key, err)
+	}
+	return plain, nil
 }
 
 func (r *Repo) SetKVContext(ctx context.Context, scope, key, value string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	_, err := r.db.ExecContext(ctx,
+	value, err := r.sealKV(scope, key, value)
+	if err != nil {
+		return fmt.Errorf("set kv [%s] %s: %w", scope, key, err)
+	}
+	_, err = r.db.ExecContext(ctx,
 		`INSERT INTO kv (scope, key, value) VALUES (?, ?, ?) ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value`,
 		scope, key, value,
 	)
@@ -67,15 +92,7 @@ func (r *Repo) SetKVContext(ctx context.Context, scope, key, value string) error
 }
 
 func (r *Repo) SetKV(scope, key, value string) error {
-	_, err := r.db.ExecContext(context.Background(),
-		`INSERT INTO kv (scope, key, value) VALUES (?, ?, ?) ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value`,
-		scope, key, value,
-	)
-	if err != nil {
-		return fmt.Errorf("set kv [%s] %s: %w", scope, key, err)
-	}
-	r.invalidateKVScope(scope)
-	return nil
+	return r.SetKVContext(context.Background(), scope, key, value)
 }
 
 // KVEntry is one key-value pair written by SetKVMany.
@@ -95,9 +112,13 @@ func (r *Repo) SetKVMany(ctx context.Context, scope string, entries []KVEntry) e
 	defer func() { _ = tx.Rollback() }()
 
 	for _, entry := range entries {
+		value, err := r.sealKV(scope, entry.Key, entry.Value)
+		if err != nil {
+			return fmt.Errorf("set kv batch [%s] %s: %w", scope, entry.Key, err)
+		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO kv (scope, key, value) VALUES (?, ?, ?) ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value`,
-			scope, entry.Key, entry.Value,
+			scope, entry.Key, value,
 		); err != nil {
 			return fmt.Errorf("set kv batch [%s] %s: %w", scope, entry.Key, err)
 		}
@@ -151,12 +172,9 @@ func (r *Repo) readSettingsRawRow() (map[string]any, error) {
 	if c := r.rawSettingsCache.Load(); c != nil && c.raw == rawData {
 		return c.value, nil
 	}
-	var raw map[string]any
-	if err := json.Unmarshal([]byte(rawData), &raw); err != nil {
-		return nil, fmt.Errorf("unmarshal settings data: %w", err)
-	}
-	if raw == nil {
-		raw = make(map[string]any)
+	raw, err := r.DecodeSettings(rawData)
+	if err != nil {
+		return nil, err
 	}
 	r.rawSettingsCache.Store(&cachedRawSettings{raw: rawData, value: raw})
 	return raw, nil

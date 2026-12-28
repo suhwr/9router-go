@@ -8,17 +8,23 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
+	"9router/proxy/internal/atomicfile"
+	"9router/proxy/internal/constants"
 	"9router/proxy/internal/log"
 )
 
 // MasterKeyEnv names the base64 32-byte key-encryption key.
 // PreviousMasterKeyEnv holds the retired key so a rotation stays reversible.
+// MasterKeyFilename is the per-install key file created inside DATA_DIR when
+// ROUTER_MASTER_KEY is unset so new installs do not store credentials in clear.
 const (
 	MasterKeyEnv         = "ROUTER_MASTER_KEY"
 	PreviousMasterKeyEnv = "ROUTER_MASTER_KEY_PREVIOUS"
+	MasterKeyFilename    = "master.key"
 )
 
 // KeySize is the required master-key and DEK length: AES-256.
@@ -33,17 +39,21 @@ var (
 	// tampered ciphertext, a DEK wrapped under a different master key, or a
 	// wrong master key.
 	ErrTampered = errors.New("vault: authentication failed")
+	// ErrKeyMissing is returned by Load when sealed data exists but its key is
+	// gone.
+	ErrKeyMissing = errors.New("vault: the master key for the stored credentials is missing")
 	// errNoMasterKey separates "not configured" (normal, degraded) from
 	// "configured but broken" (a mistake worth reporting).
 	errNoMasterKey = errors.New("no master key configured")
 )
 
 // Vault seals and opens credentials with envelope encryption. The zero value
-// is not usable; build one with New, NewFromEnv or NewDisabled.
+// is not usable; build one with New, Load or NewDisabled.
 type Vault struct {
 	mu       sync.RWMutex
 	current  []byte
 	previous []byte
+	keyFile  string
 }
 
 // New builds an enabled vault from a 32-byte master key.
@@ -60,25 +70,91 @@ func New(masterKey []byte) (*Vault, error) {
 // install without a master key keeps working exactly as it did before.
 func NewDisabled() *Vault { return &Vault{} }
 
-// NewFromEnv builds a vault from ROUTER_MASTER_KEY (and optionally
-// ROUTER_MASTER_KEY_PREVIOUS). It never fails: an absent, blank or malformed
-// key degrades to a disabled vault plus a warning, because refusing to boot
-// over an env var would take a working install offline.
-func NewFromEnv() *Vault {
+// Load returns the vault for this install. ROUTER_MASTER_KEY wins; without it
+// the key lives in <dataDir>/master.key, created on the first start.
+//
+// Every problem is an error, never a silent fall back to storing plaintext.
+// needsExistingKey says the database already holds sealed values: a fresh key
+// could not open them, so a missing key file must stop the start instead of
+// being replaced.
+func Load(dataDir string, needsExistingKey bool) (*Vault, error) {
 	key, err := masterKeyFromEnv(MasterKeyEnv)
-	if err != nil {
-		if errors.Is(err, errNoMasterKey) {
-			log.Warn("vault", "no master key configured; provider credentials stay in plaintext",
-				"env", MasterKeyEnv)
-		} else {
-			log.Warn("vault", "master key unusable; provider credentials stay in plaintext",
-				"env", MasterKeyEnv, "error", err)
-		}
-		return NewDisabled()
+	if err == nil {
+		v := &Vault{current: key}
+		loadPreviousMasterKey(v)
+		return v, nil
 	}
-	v := &Vault{current: key}
-	// The retired key is optional: without it a rotation still works, it just
-	// stops being reversible until the operator restores the old value.
+	if !errors.Is(err, errNoMasterKey) {
+		return nil, fmt.Errorf("vault: %w (generate one with: openssl rand -base64 32)", err)
+	}
+	dir := strings.TrimSpace(dataDir)
+	if dir == "" {
+		return nil, fmt.Errorf("vault: neither %s nor a data directory is configured", MasterKeyEnv)
+	}
+
+	keyPath := filepath.Join(dir, MasterKeyFilename)
+	raw, err := atomicfile.ReadPrivate(keyPath)
+	switch {
+	case err == nil:
+		v, err := parseKeyFile(raw)
+		if err != nil {
+			return nil, fmt.Errorf("vault: %s is damaged; restore it from a backup: %w", keyPath, err)
+		}
+		v.keyFile = keyPath
+		if v.previous == nil {
+			loadPreviousMasterKey(v)
+		}
+		return v, nil
+	case !errors.Is(err, os.ErrNotExist):
+		return nil, fmt.Errorf("vault: read %s: %w", keyPath, err)
+	case needsExistingKey:
+		return nil, fmt.Errorf("%w: restore %s, or set %s to the key used before", ErrKeyMissing, keyPath, MasterKeyEnv)
+	}
+
+	key = make([]byte, KeySize)
+	if _, err := rand.Read(key); err != nil {
+		return nil, fmt.Errorf("vault: generate master key: %w", err)
+	}
+	v := &Vault{current: key, keyFile: keyPath}
+	if err := v.writeKeyFile(key, nil); err != nil {
+		return nil, fmt.Errorf("vault: store master key: %w", err)
+	}
+	log.Warn("vault", "generated local master key; move it to "+MasterKeyEnv+" outside DATA_DIR to separate backups from the key",
+		"path", keyPath)
+	return v, nil
+}
+
+// parseKeyFile reads the current key and, after a rotation, the retired one
+// from the second line.
+func parseKeyFile(raw []byte) (*Vault, error) {
+	lines := strings.Fields(string(raw))
+	if len(lines) == 0 || len(lines) > 2 {
+		return nil, fmt.Errorf("expected one or two keys, found %d", len(lines))
+	}
+	v := &Vault{}
+	for i, line := range lines {
+		key, err := DecodeMasterKey(line)
+		if err != nil {
+			return nil, err
+		}
+		if i == 0 {
+			v.current = key
+		} else {
+			v.previous = key
+		}
+	}
+	return v, nil
+}
+
+func (v *Vault) writeKeyFile(current, previous []byte) error {
+	content := base64.StdEncoding.EncodeToString(current) + "\n"
+	if len(previous) == KeySize {
+		content += base64.StdEncoding.EncodeToString(previous) + "\n"
+	}
+	return atomicfile.WriteFile(v.keyFile, []byte(content), constants.FilePermKey)
+}
+
+func loadPreviousMasterKey(v *Vault) {
 	prev, err := masterKeyFromEnv(PreviousMasterKeyEnv)
 	switch {
 	case err == nil:
@@ -87,7 +163,6 @@ func NewFromEnv() *Vault {
 		log.Warn("vault", "previous master key unusable; rotations are not reversible",
 			"env", PreviousMasterKeyEnv, "error", err)
 	}
-	return v
 }
 
 func (v *Vault) Enabled() bool {
@@ -197,6 +272,13 @@ func (v *Vault) Rotate(newMasterKey []byte) error {
 	defer v.mu.Unlock()
 	if len(v.current) != KeySize {
 		return ErrDisabled
+	}
+	if v.keyFile != "" {
+		// Both keys go to disk: rows still under the old one stay readable if
+		// the process dies before they are moved.
+		if err := v.writeKeyFile(key, v.current); err != nil {
+			return fmt.Errorf("vault.Rotate: persist master key: %w", err)
+		}
 	}
 	v.previous = v.current
 	v.current = key

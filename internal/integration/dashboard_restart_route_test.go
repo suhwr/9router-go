@@ -36,7 +36,7 @@ func TestDashboardRestartRouteIsMounted(t *testing.T) {
 func TestDashboardRestartRejectsEngineAPIKey(t *testing.T) {
 	env := newEnv(t)
 
-	res := env.Post(t, "/api/system/restart", map[string]any{"confirm": "restart"})
+	res := env.Post(t, "/api/system/restart", map[string]any{"confirm": "restart"}, WithAPIKey(testAPIKey))
 	if res.Status != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want %d — an engine client API key must not be able to restart the gateway", res.Status, http.StatusUnauthorized)
 	}

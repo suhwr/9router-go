@@ -59,7 +59,7 @@ func policyOf(t *testing.T, env *Env, id string) policyRow {
 func TestKeyPolicyRoundTrip(t *testing.T) {
 	env := newEnv(t)
 
-	create := env.Post(t, "/api/keys", map[string]any{"name": "policy-roundtrip", "key": "sk-policy-216"})
+	create := env.Post(t, "/api/keys", map[string]any{"name": "policy-roundtrip", "key": "sk-policy-216-integration-key"})
 	if create.Status != http.StatusOK {
 		t.Fatalf("create key = %d, want 200 (body: %s)", create.Status, truncate(create.Body))
 	}
@@ -138,7 +138,7 @@ func TestKeyModelAllowlistRoundTrip(t *testing.T) {
 func TestKeyPolicySavePreservesAllowlist(t *testing.T) {
 	env := newEnv(t)
 
-	create := env.Post(t, "/api/keys", map[string]any{"name": "preserve", "key": "sk-preserve-216"})
+	create := env.Post(t, "/api/keys", map[string]any{"name": "preserve", "key": "sk-preserve-216-integration-key"})
 	var made struct {
 		ID string `json:"id"`
 	}

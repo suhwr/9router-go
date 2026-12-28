@@ -2,6 +2,7 @@ package auth
 
 import (
 	"crypto/hmac"
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -11,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -48,21 +50,33 @@ type TotpConfig struct {
 	CreatedAt           string   `json:"createdAt,omitempty"`
 }
 
+// totpMu covers every read-change-write of the config.
 var totpMu sync.Mutex
 
-// TotpLoadConfig reads the config, degrading to disabled on any read or parse
-// failure — an unreadable row must not lock the operator out, and a missing
-// row is the default (off).
+// TotpLoadConfig reads the config. A missing row means off, the default. A row
+// that cannot be read counts as on with no usable code: damaging it must not
+// remove the second factor. `9router-go disable-totp` on the machine recovers.
 func TotpLoadConfig(repo *db.Repo) TotpConfig {
 	raw, err := repo.GetKV(totpKvScope, totpKvKey)
-	if err != nil || raw == "" {
+	if err != nil {
+		return TotpConfig{Enabled: true}
+	}
+	if raw == "" {
 		return TotpConfig{}
 	}
 	var cfg TotpConfig
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-		return TotpConfig{}
+		return TotpConfig{Enabled: true}
 	}
 	return cfg
+}
+
+// TotpReset turns the second factor off without a code. Only the local command
+// line calls it.
+func TotpReset(repo *db.Repo) error {
+	totpMu.Lock()
+	defer totpMu.Unlock()
+	return totpSaveConfig(repo, TotpConfig{})
 }
 
 func totpSaveConfig(repo *db.Repo, cfg TotpConfig) error {
@@ -73,11 +87,9 @@ func totpSaveConfig(repo *db.Repo, cfg TotpConfig) error {
 	return repo.SetKV(totpKvScope, totpKvKey, string(b))
 }
 
-// TotpEnabled reports whether the second factor is active: enabled AND carrying
-// a secret, matching Pro's isTotpEnabled.
+// TotpEnabled reports whether a login needs a code.
 func TotpEnabled(repo *db.Repo) bool {
-	cfg := TotpLoadConfig(repo)
-	return cfg.Enabled && cfg.Secret != ""
+	return TotpLoadConfig(repo).Enabled
 }
 
 var b32 = base32.NewEncoding("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567").WithPadding(base32.NoPadding)
@@ -183,17 +195,64 @@ func GenerateBackupCodes(count int) ([]string, error) {
 	return codes, nil
 }
 
-// BackupCodeHash hashes a backup code the way it is stored: whitespace and
-// dashes stripped, uppercased, SHA-256 hex.
-func BackupCodeHash(code string) string {
-	clean := strings.Map(func(r rune) rune {
+func cleanBackupCode(code string) string {
+	return strings.Map(func(r rune) rune {
 		if r == ' ' || r == '\t' || r == '-' {
 			return -1
 		}
 		return r
 	}, strings.ToUpper(strings.TrimSpace(code)))
-	sum := sha256.Sum256([]byte(clean))
+}
+
+// BackupCodeHash is how codes were stored before they were salted: whitespace
+// and dashes stripped, uppercased, SHA-256 hex. Such codes are still accepted.
+func BackupCodeHash(code string) string {
+	sum := sha256.Sum256([]byte(cleanBackupCode(code)))
 	return hex.EncodeToString(sum[:])
+}
+
+const (
+	saltedCodePrefix  = "pbkdf2:"
+	backupCodeRounds  = 200_000
+	backupCodeSaltLen = 16
+)
+
+// saltedBackupHash renders pbkdf2:<salt>:<hash>. One setup shares one salt, so
+// checking a code costs one derivation however many codes are left.
+func saltedBackupHash(code, saltHex string) (string, error) {
+	salt, err := hex.DecodeString(saltHex)
+	if err != nil {
+		return "", err
+	}
+	key, err := pbkdf2.Key(sha256.New, cleanBackupCode(code), salt, backupCodeRounds, sha256.Size)
+	if err != nil {
+		return "", err
+	}
+	return saltedCodePrefix + saltHex + ":" + hex.EncodeToString(key), nil
+}
+
+// findBackupCode returns the index of the stored hash that code matches, or -1.
+func findBackupCode(hashes []string, code string) int {
+	bySalt := map[string]string{"": BackupCodeHash(code)}
+	found := -1
+	for i, stored := range hashes {
+		salt := ""
+		if rest, ok := strings.CutPrefix(stored, saltedCodePrefix); ok {
+			salt, _, _ = strings.Cut(rest, ":")
+		}
+		want, known := bySalt[salt]
+		if !known {
+			var err error
+			if want, err = saltedBackupHash(code, salt); err != nil {
+				continue
+			}
+			bySalt[salt] = want
+		}
+		if subtle.ConstantTimeCompare([]byte(stored), []byte(want)) == 1 {
+			found = i
+		}
+	}
+	return found
 }
 
 // OtpauthURL renders the otpauth:// URI an authenticator app scans. SHA1, 6
@@ -211,6 +270,8 @@ func OtpauthURL(secret, account string) string {
 // TotpStartSetup is step 1 of setup: stores a PENDING secret + backup hashes.
 // Nothing is enforced until step 2 proves a valid code.
 func TotpStartSetup(repo *db.Repo) (secret, otpauth string, codes []string, err error) {
+	totpMu.Lock()
+	defer totpMu.Unlock()
 	cfg := TotpLoadConfig(repo)
 	if cfg.Enabled {
 		return "", "", nil, errors.New("TOTP is already enabled")
@@ -223,9 +284,17 @@ func TotpStartSetup(repo *db.Repo) (secret, otpauth string, codes []string, err 
 	if err != nil {
 		return "", "", nil, err
 	}
+	salt := make([]byte, backupCodeSaltLen)
+	if _, err := rand.Read(salt); err != nil {
+		return "", "", nil, err
+	}
 	hashes := make([]string, 0, len(codes))
 	for _, c := range codes {
-		hashes = append(hashes, BackupCodeHash(c))
+		hash, err := saltedBackupHash(c, hex.EncodeToString(salt))
+		if err != nil {
+			return "", "", nil, err
+		}
+		hashes = append(hashes, hash)
 	}
 	cfg.PendingSecret = secret
 	cfg.PendingBackupHashes = hashes
@@ -238,6 +307,8 @@ func TotpStartSetup(repo *db.Repo) (secret, otpauth string, codes []string, err 
 // TotpEnable is step 2: only a valid code against the pending secret activates
 // TOTP.
 func TotpEnable(repo *db.Repo, code string) bool {
+	totpMu.Lock()
+	defer totpMu.Unlock()
 	cfg := TotpLoadConfig(repo)
 	if cfg.PendingSecret == "" || !VerifyTotp(cfg.PendingSecret, code, time.Now()) {
 		return false
@@ -254,12 +325,14 @@ func TotpEnable(repo *db.Repo, code string) bool {
 // TotpDisable turns the second factor off, accepting either an authenticator
 // code or a backup code.
 func TotpDisable(repo *db.Repo, codeOrBackup string) bool {
+	totpMu.Lock()
+	defer totpMu.Unlock()
 	cfg := TotpLoadConfig(repo)
 	if !cfg.Enabled {
 		return false
 	}
 	if !VerifyTotp(cfg.Secret, codeOrBackup, time.Now()) &&
-		!backupHashesInclude(cfg.BackupHashes, codeOrBackup) {
+		findBackupCode(cfg.BackupHashes, codeOrBackup) < 0 {
 		return false
 	}
 	return totpSaveConfig(repo, TotpConfig{}) == nil
@@ -274,31 +347,12 @@ func TotpConsumeBackupCode(repo *db.Repo, code string) bool {
 	if !cfg.Enabled {
 		return false
 	}
-	hash := BackupCodeHash(code)
-	rest := make([]string, 0, len(cfg.BackupHashes))
-	found := false
-	for _, h := range cfg.BackupHashes {
-		if h == hash {
-			found = true
-			continue
-		}
-		rest = append(rest, h)
-	}
-	if !found {
+	i := findBackupCode(cfg.BackupHashes, code)
+	if i < 0 {
 		return false
 	}
-	cfg.BackupHashes = rest
+	cfg.BackupHashes = slices.Delete(cfg.BackupHashes, i, i+1)
 	return totpSaveConfig(repo, cfg) == nil
-}
-
-func backupHashesInclude(hashes []string, code string) bool {
-	hash := BackupCodeHash(code)
-	for _, h := range hashes {
-		if h == hash {
-			return true
-		}
-	}
-	return false
 }
 
 // TotpVerifyLogin is the login-route check ported from Pro: a code containing a

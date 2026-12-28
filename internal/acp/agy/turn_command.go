@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"9router/proxy/internal/childenv"
 	"context"
 	"fmt"
 	"os"
@@ -39,8 +40,8 @@ func buildCommand(ctx context.Context, bin string, dir *AccountDir, opts TurnOpt
 		strings.EqualFold(opts.PermissionMode, "bypass") {
 		args = append(args, "--dangerously-skip-permissions")
 	}
-	cmd := exec.CommandContext(ctx, bin, args...)
-	env := os.Environ()
+	cmd := childenv.Command(ctx, bin, args...)
+	env := childenv.Environ()
 	// Strip overridden isolation vars (including case-variant keys on Windows)
 	// plus ambient credentials before appending the account-scoped overrides.
 	for _, k := range []string{

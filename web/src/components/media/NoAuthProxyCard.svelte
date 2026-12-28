@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { api } from '../../api/client'
+  import { fetchConfirmed } from '../../api/stepUp'
   import Badge from '../../lib/ui/Badge.svelte'
   import Card from '../../lib/ui/Card.svelte'
 
@@ -53,7 +54,7 @@
       const updated = { ...current }
       if (Object.keys(override).length === 0) delete updated[providerId]
       else updated[providerId] = override
-      await fetch('/api/settings', {
+      await fetchConfirmed('/api/settings', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ providerStrategies: updated }),

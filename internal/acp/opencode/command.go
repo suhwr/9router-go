@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"9router/proxy/internal/acp"
+	"9router/proxy/internal/childenv"
 )
 
 func resolveBinary(binary string) (string, error) {
@@ -34,10 +35,10 @@ func buildCommand(ctx context.Context, bin, home string, opts TurnOptions) *exec
 	if workDir == "" {
 		workDir = home
 	}
-	cmd := exec.CommandContext(ctx, bin, "acp")
+	cmd := childenv.Command(ctx, bin, "acp")
 	cmd.Dir = workDir
 
-	env := os.Environ()
+	env := childenv.Environ()
 	// Strip the isolation variables (including case-variant keys on Windows)
 	// before appending the account-scoped overrides, so the ambient values
 	// cannot win.

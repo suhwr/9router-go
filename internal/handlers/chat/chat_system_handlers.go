@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"9router/proxy/internal/auth"
 	"9router/proxy/internal/changelogfrag"
 	json "9router/proxy/internal/fastjson"
 	"9router/proxy/internal/handlerutil"
@@ -18,6 +19,12 @@ func (h *ChatHandler) HandleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *ChatHandler) HandleVersion(w http.ResponseWriter, r *http.Request) {
+	// The login page polls this before anyone has signed in. A visitor gets an
+	// empty answer: the exact version says which known holes to try.
+	if !auth.RequestIsLocal(r) && !auth.SessionValid(r) && !auth.ValidCLIToken(r.Header.Get(auth.CLITokenHeader)) {
+		handlerutil.WriteJSON(w, http.StatusOK, updater.UpdateInfo{})
+		return
+	}
 	info := updater.GetCachedInfo()
 	handlerutil.WriteJSON(w, http.StatusOK, info)
 }
@@ -79,6 +86,11 @@ func (h *ChatHandler) HandleToggleAutoUpdate(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	if body.Enabled && !updater.UnattendedUpdatesAllowed() {
+		handlerutil.WriteJSONError(w, http.StatusConflict,
+			"This build has no release signing key, so it cannot check who made an update. Install updates yourself with '9router-go update'.")
+		return
+	}
 	updater.SetAutoUpdate(body.Enabled)
 	if h.Repo != nil {
 		if err := h.Repo.SetAutoUpdate(body.Enabled); err != nil {
@@ -115,7 +127,7 @@ func (h *ChatHandler) HandleTriggerUpdate(w http.ResponseWriter, r *http.Request
 		})
 		return
 	}
-	if err := updater.PerformSelfUpdate(info.DownloadURL, info.SHA256); err != nil {
+	if err := updater.InstallUpdate(r.Context(), info); err != nil {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, fmt.Sprintf("self-update failed: %v", err))
 		return
 	}

@@ -40,7 +40,7 @@ func TestVaultNestedProviderSpecificData(t *testing.T) {
 
 	// Trigger seal on write or migration (with time sleep or unique path if called twice in same second)
 	time.Sleep(10 * time.Millisecond)
-	if _, err := repo.MigratePlaintextCredentials(context.Background(), path); err != nil {
+	if _, err := repo.MigratePlaintextCredentials(context.Background()); err != nil {
 		t.Fatalf("migrate plaintext credentials: %v", err)
 	}
 
@@ -100,7 +100,7 @@ func TestVaultNestedMigrationPreservesTopLevelAndSealsNested(t *testing.T) {
 	}
 
 	// Seal initial data so top-level apiKey is sealed
-	if _, err := repo.MigratePlaintextCredentials(context.Background(), path); err != nil {
+	if _, err := repo.MigratePlaintextCredentials(context.Background()); err != nil {
 		t.Fatalf("initial migration: %v", err)
 	}
 
@@ -148,7 +148,7 @@ func TestVaultNestedMigrationPreservesTopLevelAndSealsNested(t *testing.T) {
 	}
 
 	// 3. Run migration again (pass empty path so backup step is skipped or doesn't conflict on second call in same second)
-	if _, err := repo.MigratePlaintextCredentials(context.Background(), ""); err != nil {
+	if _, err := repo.MigratePlaintextCredentials(context.Background()); err != nil {
 		t.Fatalf("second migration: %v", err)
 	}
 
@@ -200,7 +200,7 @@ func TestVaultNestedUnopenableSlot(t *testing.T) {
 	defer cleanup()
 
 	repo := NewRepo(database)
-	repo.SetVault(vault.NewFromEnv())
+	repo.SetVault(vault.NewDisabled())
 
 	const connID = "conn-unopenable"
 	initialData := `{"apiKey":"sk-top-level-original"}`
@@ -212,7 +212,7 @@ func TestVaultNestedUnopenableSlot(t *testing.T) {
 		t.Fatalf("insert test connection: %v", err)
 	}
 
-	if _, err := repo.MigratePlaintextCredentials(context.Background(), path); err != nil {
+	if _, err := repo.MigratePlaintextCredentials(context.Background()); err != nil {
 		t.Fatalf("initial migration: %v", err)
 	}
 
@@ -233,7 +233,7 @@ func TestVaultNestedUnopenableSlot(t *testing.T) {
 	}
 
 	// Should not error or destroy existing slot when unopenable
-	if _, err := repo.MigratePlaintextCredentials(context.Background(), ""); err != nil {
+	if _, err := repo.MigratePlaintextCredentials(context.Background()); err != nil {
 		t.Fatalf("migration with unopenable slot: %v", err)
 	}
 }

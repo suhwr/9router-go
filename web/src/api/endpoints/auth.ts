@@ -8,7 +8,8 @@ import type {
   TotpActionResult,
   TotpStatus,
 } from '../types'
-import { request } from '../runtime'
+import { formatApiError, request } from '../runtime'
+import { fetchConfirmed } from '../stepUp'
 
 const authEndpoints = {
   // Auth
@@ -140,6 +141,23 @@ const authEndpoints = {
     err.totpRequired = totpRequired
     throw err
   },
+  /** Second step of an SSO login on a gateway that has its own authenticator. */
+  finishSsoLogin: async (totpCode: string): Promise<void> => {
+    const res = await fetch('/api/auth/sso/totp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ totpCode }),
+    })
+    if (res.ok) {
+      sessionStorage.setItem('9router_auth', 'true')
+      localStorage.setItem('9router_auth', 'true')
+      return
+    }
+    const body = await res.json().catch(() => ({}))
+    throw Object.assign(new Error(formatApiError(body, 'The code could not be checked. Try again.')), {
+      retryAfter: Number(body?.retryAfter) || undefined,
+    })
+  },
   // TOTP second factor (issue #2663): state read + setup/enable/disable. The
   // endpoints are always-protected server-side; an anonymous caller gets the
   // disabled default rather than an error so cards render everywhere.
@@ -159,7 +177,7 @@ const authEndpoints = {
   },
   totpAction: async (action: 'setup' | 'enable' | 'disable', code?: string): Promise<TotpActionResult> => {
     try {
-      const res = await fetch('/api/auth/totp', {
+      const res = await fetchConfirmed('/api/auth/totp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, ...(code ? { code } : {}) }),

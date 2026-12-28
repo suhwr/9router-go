@@ -41,6 +41,22 @@ func (h *DashboardHandler) HandleAuthTotpPost(w http.ResponseWriter, r *http.Req
 	}
 
 	switch payload.Action {
+	case "setup", "enable", "disable":
+		if !h.requireStepUp(w, r) {
+			return
+		}
+	}
+	if payload.Action == "enable" || payload.Action == "disable" {
+		// Six digits fall to a script without the lockout the login has.
+		ip := auth.LoginClientKey(r)
+		done, retryAfter, ok := auth.BeginLogin(ip)
+		if !ok {
+			writeLoginLocked(w, retryAfter)
+			return
+		}
+		defer done()
+	}
+	switch payload.Action {
 	case "setup":
 		secret, otpauthURL, codes, err := auth.TotpStartSetup(h.Repo)
 		if err != nil {
@@ -56,6 +72,7 @@ func (h *DashboardHandler) HandleAuthTotpPost(w http.ResponseWriter, r *http.Req
 		})
 	case "enable":
 		if !auth.TotpEnable(h.Repo, payload.Code) {
+			auth.RecordLoginFail(auth.LoginClientKey(r))
 			noStore(w)
 			handlerutil.WriteJSON(w, http.StatusUnauthorized, map[string]any{"error": "Invalid authenticator code"})
 			return
@@ -64,6 +81,7 @@ func (h *DashboardHandler) HandleAuthTotpPost(w http.ResponseWriter, r *http.Req
 		handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"enabled": true})
 	case "disable":
 		if !auth.TotpDisable(h.Repo, payload.Code) {
+			auth.RecordLoginFail(auth.LoginClientKey(r))
 			noStore(w)
 			handlerutil.WriteJSON(w, http.StatusUnauthorized, map[string]any{"error": "Invalid authenticator or backup code"})
 			return

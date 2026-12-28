@@ -6,6 +6,7 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"github.com/samber/lo"
 	"io"
 	"net/http"
 	"net/url"
@@ -127,6 +128,9 @@ func (h *DashboardHandler) HandleCreateProxyPool(w http.ResponseWriter, r *http.
 		return
 	}
 
+	if !h.requireStepUp(w, r) {
+		return
+	}
 	created, err := h.Repo.InsertProxyPool(poolData)
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
@@ -173,6 +177,10 @@ func (h *DashboardHandler) HandleUpdateProxyPool(w http.ResponseWriter, r *http.
 		return
 	}
 
+	before := map[string]any{"proxyUrl": lo.ToAnySlice(existing.URLs)}
+	if destinationChanged(before, map[string]any{"proxyUrl": updates["proxyUrl"]}) && !h.requireStepUp(w, r) {
+		return
+	}
 	if err := h.Repo.UpdateProxyPool(id, updates); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			handlerutil.WriteJSONError(w, http.StatusNotFound, "proxy pool not found")

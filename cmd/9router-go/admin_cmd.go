@@ -17,10 +17,9 @@ import (
 	"9router/proxy/internal/auth"
 	"9router/proxy/internal/config"
 	"9router/proxy/internal/db"
+	"9router/proxy/internal/secretpolicy"
 	"9router/proxy/internal/vault"
 )
-
-const minPasswordLength = 12
 
 // resetPasswordCommand is the only way to recover a forgotten dashboard
 // password. It needs write access to the database file, so nobody can reach it
@@ -53,7 +52,14 @@ func resetPasswordCommand() *cli.Command {
 			if generated {
 				fmt.Fprintf(c.App.Writer, "New dashboard password: %s\nIt is not shown again.\n", password)
 			}
-			fmt.Fprintln(c.App.Writer, "Password changed. Restart the gateway to sign out open sessions now; otherwise they end at the next login.")
+			sessionsRotated, err := auth.RotateLocalSecrets()
+			if err != nil {
+				return fmt.Errorf("password changed, but the session secrets were not replaced: %w", err)
+			}
+			fmt.Fprintln(c.App.Writer, "Password changed. Every open session and the old CLI token stop working within a few seconds.")
+			if !sessionsRotated {
+				fmt.Fprintln(c.App.Writer, "JWT_SECRET is set outside the data directory. If it may have leaked, replace it there and restart the gateway.")
+			}
 			return nil
 		},
 	}
@@ -75,7 +81,9 @@ func exportKeysCommand() *cli.Command {
 			}
 			defer database.Close()
 			repo := db.NewRepo(database)
-			repo.SetVault(vault.NewFromEnv())
+			if err := repo.AttachVault(context.Background(), config.ResolveDataDir()); err != nil {
+				return fmt.Errorf("%w (set %s as the service does)", err, vault.MasterKeyEnv)
+			}
 			return printProviderKeys(c.App.Writer, repo, c.Args().First())
 		},
 	}
@@ -119,8 +127,8 @@ func openGatewayDatabase() (*sql.DB, error) {
 }
 
 func setDashboardPassword(repo *db.Repo, password string) error {
-	if len(password) < minPasswordLength {
-		return fmt.Errorf("password must be at least %d characters", minPasswordLength)
+	if err := secretpolicy.CheckPassword(password); err != nil {
+		return err
 	}
 	raw, err := repo.GetSettingsRaw()
 	if err != nil {

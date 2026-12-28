@@ -30,7 +30,9 @@ on PostgreSQL.
 ```bash
 cd deploy/
 cp .env.example .env
-$EDITOR .env                         # set POSTGRES_PASSWORD
+$EDITOR .env                         # set POSTGRES_PASSWORD and ROUTER_MASTER_KEY
+export GO_VERSION=$(bash ../scripts/go-version.sh)
+mkdir -p migrate                     # the export lands here; delete it afterwards
 
 docker compose up -d db              # start PostgreSQL
 docker compose --profile migrate up migrate   # export from SQLite, import into PG
@@ -41,3 +43,8 @@ docker compose up -d                 # start the gateway on PostgreSQL
 The `migrate` service reads `~/.9router/db/data.sqlite` (read-only) and writes
 JSONL into `./migrate/`. Re-running the migrate profile is safe: every row is
 inserted with `ON CONFLICT DO NOTHING`.
+
+Provider tokens stay encrypted during the move, so `ROUTER_MASTER_KEY` has to be
+the key the SQLite install used: the value from its environment, or the first
+line of `~/.9router/master.key`. If your user id is not 1000, set `MIGRATE_UID`
+and `MIGRATE_GID`.

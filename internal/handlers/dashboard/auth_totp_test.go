@@ -164,7 +164,7 @@ func totpPost(t *testing.T, h *DashboardHandler, payload string) *httptest.Respo
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/totp", strings.NewReader(payload))
 	rec := httptest.NewRecorder()
-	h.HandleAuthTotpPost(rec, req)
+	h.HandleAuthTotpPost(rec, confirmed(req))
 	return rec
 }
 

@@ -1,10 +1,10 @@
 package mitm
 
 import (
+	"9router/proxy/internal/childenv"
 	"context"
 	"fmt"
 	"net"
-	"os/exec"
 	"runtime"
 	"strings"
 )
@@ -47,7 +47,7 @@ func AddHostsEntries() error {
 	if runtime.GOOS == "windows" {
 		return fmt.Errorf("Windows MITM not yet supported")
 	}
-	c := exec.Command("sudo", "tee", "-a", "/etc/hosts")
+	c := childenv.Command(context.Background(), "sudo", "tee", "-a", "/etc/hosts")
 	c.Stdin = strings.NewReader(hostsEntries())
 	return c.Run()
 }
@@ -71,7 +71,7 @@ func removeHostsEntriesFromFile(path string, useSudo bool) error {
 		args = append([]string{"sudo"}, args...)
 	}
 	args = append(args, path)
-	return exec.CommandContext(context.Background(), args[0], args[1:]...).Run()
+	return childenv.Command(context.Background(), args[0], args[1:]...).Run()
 }
 
 // CheckDNSStatus verifies that all domains resolve to 127.0.0.1.

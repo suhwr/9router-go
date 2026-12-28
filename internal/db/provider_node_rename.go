@@ -121,7 +121,7 @@ func (r *Repo) RenameProviderNode(oldID, newID string) (*models.ProviderNode, er
 		}
 	}
 
-	if err := renameSettingsProviderKeys(tx, oldID, newID); err != nil {
+	if err := r.renameSettingsProviderKeys(tx, oldID, newID); err != nil {
 		return nil, fmt.Errorf("rename provider node %s: move settings: %w", oldID, err)
 	}
 
@@ -366,7 +366,7 @@ func renameComboMembers(tx *sql.Tx, oldID, newID string, moved []renamedCustomMo
 	return nil
 }
 
-func renameSettingsProviderKeys(tx *sql.Tx, oldID, newID string) error {
+func (r *Repo) renameSettingsProviderKeys(tx *sql.Tx, oldID, newID string) error {
 	var rawData string
 	err := tx.QueryRow(`SELECT data FROM settings WHERE id = 1`).Scan(&rawData)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -375,8 +375,8 @@ func renameSettingsProviderKeys(tx *sql.Tx, oldID, newID string) error {
 	if err != nil {
 		return err
 	}
-	var settings map[string]any
-	if err := json.Unmarshal([]byte(rawData), &settings); err != nil || settings == nil {
+	settings, err := r.DecodeSettings(rawData)
+	if err != nil {
 		return nil
 	}
 	changed := false
@@ -398,13 +398,13 @@ func renameSettingsProviderKeys(tx *sql.Tx, oldID, newID string) error {
 	if !changed {
 		return nil
 	}
-	b, err := json.Marshal(settings)
+	stored, err := r.EncodeSettings(settings)
 	if err != nil {
 		return err
 	}
 	_, err = tx.Exec(
 		`INSERT INTO settings (id, data) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
-		string(b),
+		stored,
 	)
 	return err
 }

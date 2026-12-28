@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os/exec"
 	"strings"
 
+	"9router/proxy/internal/childenv"
 	"9router/proxy/internal/config"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
@@ -28,7 +28,7 @@ var unixTailscaleCandidates = []string{
 var (
 	tailscaleBinFn = findTailscaleBin
 	tailscaleExec  = func(ctx context.Context, bin string, args ...string) ([]byte, error) {
-		return exec.CommandContext(ctx, bin, args...).CombinedOutput()
+		return childenv.Command(ctx, bin, args...).CombinedOutput()
 	}
 )
 

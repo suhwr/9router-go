@@ -162,7 +162,7 @@ func (h *PiHandler) HandlePost(w http.ResponseWriter, r *http.Request) {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to update pi settings")
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Failed to update pi settings")
 		return
 	}
@@ -464,7 +464,7 @@ func writePiConfig(path string, config map[string]any) error {
 	if err != nil {
 		return fmt.Errorf("marshal pi models.json: %w", err)
 	}
-	if err := atomicfile.WriteFile(path, out, 0o644); err != nil {
+	if err := atomicfile.WriteFile(path, out, 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil

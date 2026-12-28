@@ -93,7 +93,7 @@ func (r *Repo) SettingsSharedForRequest(ctx context.Context) *SettingsData {
 			holder.settings = DefaultSettings()
 		} else if c := r.settingsCache.Load(); c != nil && c.raw == holder.rawStr {
 			holder.settings = c.value
-		} else if settings, ok := parseSettings(holder.rawStr); ok {
+		} else if settings, ok := parseSettings(r.openSettingsRow(holder.rawStr)); ok {
 			r.settingsCache.Store(&cachedSettings{raw: holder.rawStr, value: settings})
 			holder.settings = settings
 		} else {
@@ -132,7 +132,7 @@ func (r *Repo) settingsRawShared(ctx context.Context) (map[string]any, error) {
 			holder.raw = map[string]any{}
 		} else if c := r.rawSettingsCache.Load(); c != nil && c.raw == holder.rawStr {
 			holder.raw = c.value
-		} else if err := json.Unmarshal([]byte(holder.rawStr), &holder.raw); err != nil {
+		} else if err := json.Unmarshal([]byte(r.openSettingsRow(holder.rawStr)), &holder.raw); err != nil {
 			return nil, fmt.Errorf("unmarshal settings data: %w", err)
 		} else {
 			if holder.raw == nil {
@@ -157,7 +157,7 @@ func (r *Repo) readSettingsRow() (*SettingsData, error) {
 	if c := r.settingsCache.Load(); c != nil && c.raw == rawData {
 		return cloneSettings(c.value), nil
 	}
-	settings, ok := parseSettings(rawData)
+	settings, ok := parseSettings(r.openSettingsRow(rawData))
 	if !ok {
 		return nil, errors.New("parse settings: the stored settings row is not readable")
 	}

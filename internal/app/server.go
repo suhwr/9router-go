@@ -84,12 +84,11 @@ const (
 
 // ProvideServer creates *http.Server and registers lifecycle hooks.
 func ProvideServer(p ServerParams) *http.Server {
-	var addr string
-	if p.Config.Host != "" {
-		addr = net.JoinHostPort(p.Config.Host, strconv.Itoa(p.Config.Port))
-	} else {
-		addr = fmt.Sprintf(":%d", p.Config.Port)
+	host := p.Config.Host
+	if host == "" {
+		host = "127.0.0.1"
 	}
+	addr := net.JoinHostPort(host, strconv.Itoa(p.Config.Port))
 	server := &http.Server{
 		Addr:    addr,
 		Handler: p.Handler,

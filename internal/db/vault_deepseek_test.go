@@ -42,7 +42,7 @@ func TestVaultSealsTheDeepSeekCookie(t *testing.T) {
 	}
 
 	time.Sleep(10 * time.Millisecond)
-	if _, err := repo.MigratePlaintextCredentials(context.Background(), path); err != nil {
+	if _, err := repo.MigratePlaintextCredentials(context.Background()); err != nil {
 		t.Fatalf("migrate plaintext credentials: %v", err)
 	}
 

@@ -391,11 +391,11 @@ func resolveHermesHomeParam(w http.ResponseWriter, profile string) (hermesHome, 
 
 func writeHermesConfig(home hermesHome, yaml string) error {
 	if home.IsDefault {
-		if err := os.MkdirAll(home.Dir, 0o755); err != nil {
+		if err := os.MkdirAll(home.Dir, 0o700); err != nil {
 			return fmt.Errorf("writeHermesConfig mkdir: %w", err)
 		}
 	}
-	if err := atomicfile.WriteFile(home.ConfigPath, []byte(yaml), 0o644); err != nil {
+	if err := atomicfile.WriteFile(home.ConfigPath, []byte(yaml), 0o600); err != nil {
 		return fmt.Errorf("writeHermesConfig %s: %w", home.ConfigPath, err)
 	}
 	return nil
@@ -406,7 +406,7 @@ func writeHermesEnv(home hermesHome, apiKey string) error {
 		return nil
 	}
 	if home.IsDefault {
-		if err := os.MkdirAll(home.Dir, 0o755); err != nil {
+		if err := os.MkdirAll(home.Dir, 0o700); err != nil {
 			return fmt.Errorf("writeHermesEnv mkdir: %w", err)
 		}
 	}

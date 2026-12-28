@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"9router/proxy/internal/childenv"
 	"context"
 	json "encoding/json/v2"
 	"errors"
@@ -27,7 +28,7 @@ var (
 	// check, it is a background job mutating state nobody asked it to touch.
 	tailscaleBinFn  = findTailscaleBin
 	tailscaleExecFn = func(ctx context.Context, bin string, args ...string) ([]byte, error) {
-		return exec.CommandContext(ctx, bin, args...).CombinedOutput()
+		return childenv.Command(ctx, bin, args...).CombinedOutput()
 	}
 )
 

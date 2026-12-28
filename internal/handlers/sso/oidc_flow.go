@@ -54,8 +54,7 @@ func (h *Handler) readOIDCSettings() (oidcSettings, bool) {
 	if err != nil || raw == nil {
 		return oidcSettings{}, false
 	}
-	// Refuse SSO login when authMode is explicitly password-only.
-	if mode := strings.ToLower(strings.TrimSpace(handlerutil.GetString(raw, "authMode"))); mode == "password" {
+	if !Enabled(raw) {
 		return oidcSettings{}, false
 	}
 	cfg := oidcSettings{
@@ -125,7 +124,7 @@ func (h *Handler) HandleOIDCStart(w http.ResponseWriter, r *http.Request) {
 		authURL += "?" + q.Encode()
 	}
 
-	secure := isSecureRequest(r)
+	secure := auth.SecureCookie(r)
 	for name, value := range map[string]string{
 		oidcStateCookie:    state,
 		oidcNonceCookie:    nonce,
@@ -209,19 +208,16 @@ func (h *Handler) HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ttl := auth.SessionTTL(h.Repo)
-	session, err := auth.SignWith(auth.Secret(), time.Now(), auth.SessionClaims{
-		Authenticated: true,
-		Oidc:          true,
-		OidcEmail:     pickClaim(claims, "email", "preferred_username", "upn"),
-		OidcName:      pickClaim(claims, "name", "display_name", "given_name"),
-	}, ttl)
-	if err != nil {
-		redirectToLoginError(w, r, "oidc_session_failed")
-		return
-	}
-	auth.SetCookie(w, r, session, ttl)
-	http.Redirect(w, r, "/dashboard", http.StatusFound)
+	email := pickClaim(claims, "email")
+	h.completeLogin(w, r, identity{
+		Subject:       pickClaim(claims, "sub"),
+		Email:         email,
+		EmailVerified: claimIsTrue(claims, "email_verified"),
+	}, auth.SessionClaims{
+		Oidc:      true,
+		OidcEmail: firstNonEmpty(email, pickClaim(claims, "preferred_username", "upn")),
+		OidcName:  pickClaim(claims, "name", "display_name", "given_name"),
+	})
 }
 
 type oidcTokenResponse struct {
@@ -303,7 +299,7 @@ func pkceChallenge(verifier string) string {
 }
 
 func clearOIDCFlowCookies(w http.ResponseWriter, r *http.Request) {
-	secure := isSecureRequest(r)
+	secure := auth.SecureCookie(r)
 	for _, name := range []string{oidcStateCookie, oidcNonceCookie, oidcVerifierCookie} {
 		http.SetCookie(w, &http.Cookie{
 			Name: name, Value: "", Path: "/", HttpOnly: true,
@@ -318,13 +314,6 @@ func readCookie(r *http.Request, name string) (string, bool) {
 		return "", false
 	}
 	return c.Value, true
-}
-
-func isSecureRequest(r *http.Request) bool {
-	if r.TLS != nil {
-		return true
-	}
-	return auth.RequestIsFromTrustedProxy(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
 func redirectToLoginError(w http.ResponseWriter, r *http.Request, reason string) {

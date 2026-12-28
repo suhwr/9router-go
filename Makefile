@@ -57,6 +57,12 @@ AUTO_UPDATE ?= false
 # Double quotes, not single: cmd.exe treats ' as a literal character, so the
 # single-quoted form passed a quoted symbol name straight to the linker.
 LDFLAGS := -s -w -X "9router/proxy/internal/updater.CurrentVersion=$(VERSION)"
+# RELEASE_PUBLIC_KEY is the public half of the key scripts/sign-release.sh uses.
+# With it the binary installs only updates carrying a matching signature.
+RELEASE_PUBLIC_KEY ?=
+ifneq ($(RELEASE_PUBLIC_KEY),)
+LDFLAGS += -X "9router/proxy/internal/updater.ReleasePublicKey=$(RELEASE_PUBLIC_KEY)"
+endif
 
 # Portability contract (§4.F): every target builds with cgo disabled, so the
 # release stays one pure-Go binary per platform. Leaving CGO_ENABLED at its

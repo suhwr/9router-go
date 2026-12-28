@@ -71,7 +71,7 @@ func TestMain(m *testing.M) {
 	// derivation off the developer's real ~/.9router.
 	env := map[string]string{
 		"DATA_DIR":         dataDir,
-		"JWT_SECRET":       "bootfx-jwt-secret",
+		"JWT_SECRET":       "bootfx-jwt-secret-0123456789abcdef",
 		"INITIAL_PASSWORD": "bootfx-password",
 		// The updater must never apply a release, and its five-second background
 		// check must never leave the process: the manifest URL points at a local
@@ -109,7 +109,7 @@ func TestMain(m *testing.M) {
 		Host:            "127.0.0.1",
 		Port:            port,
 		DatabasePath:    filepath.Join(dataDir, "db", "data.sqlite"),
-		JWTSecret:       "bootfx-jwt-secret",
+		JWTSecret:       "bootfx-jwt-secret-0123456789abcdef",
 		InitialPassword: "bootfx-password",
 		APIKeySecret:    "bootfx-api-key-secret",
 		MachineIDSalt:   "bootfx-machine-salt",

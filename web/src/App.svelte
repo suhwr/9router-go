@@ -35,6 +35,7 @@
   import SecurityPanel from './components/security/SecurityPanel.svelte'
   import PlansView from './components/plans/PlansView.svelte'
   import Sidebar from './components/Sidebar.svelte'
+  import StepUpDialog from './components/StepUpDialog.svelte'
   import UpdateModal from './components/UpdateModal.svelte'
   import type { SystemVersionInfo } from './api/client'
   import Toasts from './lib/ui/Toasts.svelte'
@@ -928,3 +929,5 @@
     </div>
   </div>
 {/if}
+
+<StepUpDialog />

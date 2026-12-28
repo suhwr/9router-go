@@ -12,7 +12,8 @@ import (
 )
 
 // EnforceBlockedIP checks whether the incoming client IP is on the blacklist.
-// Fails open on lookup error; exempts loopback and dashboard routes. An
+// Answers 503 when the list was never readable; exempts loopback and dashboard
+// routes. An
 // authenticated operator (valid session cookie or local CLI token) is exempt
 // only on the exact blocklist-management recovery route (DELETE
 // /api/blocked-ips), so a self-banned operator can unblock an IP in-band.
@@ -43,7 +44,7 @@ func EnforceBlockedIP(repo *db.Repo) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if addr, err := netip.ParseAddr(ip); err == nil && addr.Unmap().IsLoopback() {
+			if addr, err := netip.ParseAddr(ip); err != nil || addr.Unmap().IsLoopback() {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -51,8 +52,11 @@ func EnforceBlockedIP(repo *db.Repo) func(http.Handler) http.Handler {
 			if repo != nil {
 				blocked, err := repo.IsIPBlockedContext(r.Context(), ip)
 				if err != nil {
-					log.Warn("blocked_ip", "blacklist lookup failed; failing open", "ip", ip, "error", err)
-				} else if blocked {
+					log.Warn("blocked_ip", "the blocklist cannot be read; refusing the request", "ip", ip, "error", err)
+					handlerutil.WriteJSONError(w, http.StatusServiceUnavailable, "Temporarily unavailable")
+					return
+				}
+				if blocked {
 					handlerutil.WriteJSONError(w, http.StatusForbidden, "Access denied")
 					return
 				}

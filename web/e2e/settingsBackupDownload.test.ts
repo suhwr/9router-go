@@ -35,14 +35,14 @@ describe('Runtime Storage backup buttons are wired (#2847)', () => {
   test(
     'Download Backup triggers a real download after the password confirmation',
     async () => {
+      // Signing in counts as a confirmation for a few minutes; end that here.
+      await page.context().clearCookies({ name: 'step_up' })
       await page.getByRole('button', { name: 'Download Backup' }).click()
-
-      const password = page.getByPlaceholder('Enter password to authorize')
-      await password.waitFor({ timeout: SLOW })
-      await password.fill(PASSWORD)
+      await page.getByRole('button', { name: 'Download', exact: true }).click()
 
       const downloadPromise = page.waitForEvent('download')
-      await page.getByRole('button', { name: 'Download', exact: true }).click()
+      await page.getByLabel('Dashboard password').fill(PASSWORD)
+      await page.getByRole('button', { name: 'Confirm password' }).click()
       const download = await downloadPromise
 
       expect(download.suggestedFilename()).toMatch(/^9router-backup-.*\.json$/)

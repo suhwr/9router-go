@@ -192,7 +192,7 @@ func resolvedNodeIconURL(nodeID string, data *db.ProviderNodeData) string {
 
 func providerIconsDir() (string, error) {
 	dir := filepath.Join(config.ResolveDataDir(), providerIconsDirName)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	return dir, nil

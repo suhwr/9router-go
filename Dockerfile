@@ -10,7 +10,7 @@ ARG GO_VERSION
 # Stage 1: Build Frontend SPA
 # Build on BUILDPLATFORM (native host architecture) to avoid emulating Bun under QEMU.
 # Output in web/dist is static HTML/JS/CSS, architecture-agnostic, and shared across targets.
-FROM --platform=$BUILDPLATFORM oven/bun:1-alpine AS web-builder
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.2-alpine@sha256:d888c0ae6c86d7866ff10c5aafdd9077b36aee6455b33dd270fb93c0dd5cef6f AS web-builder
 WORKDIR /app/web
 COPY web/package.json web/bun.lock ./
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --frozen-lockfile
@@ -40,7 +40,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go build -ldflags="-s -w -X '9router/proxy/internal/updater.CurrentVersion=${VERSION}'" -o 9router-go ./cmd/9router-go/
 
 # Stage 3: Minimal runtime image for target platform
-FROM alpine:3.25
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 RUN apk add --no-cache ca-certificates tzdata && \
     addgroup -S -g 10001 router && \
     adduser -S -u 10001 -G router -h /data router && \
@@ -48,6 +48,7 @@ RUN apk add --no-cache ca-certificates tzdata && \
 COPY --from=builder /app/9router-go /usr/local/bin/9router-go
 USER router
 ENV DATA_DIR=/data
+ENV HOST=0.0.0.0
 EXPOSE 20130
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD wget -q -O /dev/null http://127.0.0.1:20130/health || exit 1

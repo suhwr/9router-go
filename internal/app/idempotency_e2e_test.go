@@ -20,6 +20,9 @@ import (
 // It fails on origin/main — two writes with the key `idem-1` produce two
 // upstream calls there, because nothing reads the header.
 func TestIdempotencyKeyDeduplicatesWrites(t *testing.T) {
+	// The upstream here is an httptest server on loopback, which the SSRF guard
+	// refuses unless the operator opts in.
+	t.Setenv("ALLOW_PRIVATE_NETWORKING", "true")
 	repo := openWiringRepo(t)
 	if err := repo.UpdateSettingsRaw(map[string]any{"requireLogin": false}); err != nil {
 		t.Fatalf("disable dashboard login: %v", err)

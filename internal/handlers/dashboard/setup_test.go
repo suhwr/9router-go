@@ -15,6 +15,7 @@ func postSetup(t *testing.T, h *DashboardHandler, password string) *httptest.Res
 	body := `{"password":` + mustJSON(t, password) + `}`
 	req := httptest.NewRequest(http.MethodPost, "/api/setup", strings.NewReader(body))
 	req.RemoteAddr = "127.0.0.1:51000"
+	req.Host = "127.0.0.1:20130"
 	rec := httptest.NewRecorder()
 	h.HandlePostSetup(rec, req)
 	return rec
@@ -165,7 +166,7 @@ func TestHandleGetSetup_ReportsFreshWhenInitialPasswordUnset(t *testing.T) {
 
 func TestHandlePostSetup_RefusesWhenInitialPasswordSet(t *testing.T) {
 	authTestEnv(t)
-	t.Setenv("INITIAL_PASSWORD", "123456")
+	t.Setenv("INITIAL_PASSWORD", "configured-by-operator")
 	repo, cleanup := setupTestDB(t)
 	defer cleanup()
 
@@ -197,6 +198,7 @@ func TestHandleAuthStatus_ReportsRequestIsLocal(t *testing.T) {
 
 	local := httptest.NewRequest(http.MethodGet, "/api/auth/status", nil)
 	local.RemoteAddr = "127.0.0.1:51000"
+	local.Host = "127.0.0.1:20130"
 	rec := httptest.NewRecorder()
 	h.HandleAuthStatus(rec, local)
 	var status map[string]any
@@ -273,6 +275,7 @@ func TestNodeRequestIsLocal_BehindProxyAndCloudflare(t *testing.T) {
 			t.Setenv("TRUST_CLOUDFLARE", tt.trustCloudflare)
 			req := httptest.NewRequest(http.MethodGet, "/api/auth/status", nil)
 			req.RemoteAddr = tt.remoteAddr
+			req.Host = "127.0.0.1:20130"
 			for k, v := range tt.headers {
 				req.Header.Set(k, v)
 			}
@@ -309,7 +312,7 @@ func TestHandleAuthLogin_ProxiedRemoteDefaultPasswordRefused(t *testing.T) {
 		t.Errorf("proxied remote: requestIsLocal = %v, want false", status["requestIsLocal"])
 	}
 
-	loginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"password":"`+defaultInitialPassword+`"}`))
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"password":"123456"}`))
 	loginReq.RemoteAddr = "127.0.0.1:51000"
 	loginReq.Header.Set("X-Forwarded-For", "172.70.80.126")
 	loginReq.Header.Set("CF-Connecting-IP", "203.0.113.10")
@@ -337,6 +340,7 @@ func TestHandlePostSetup_RefusesCrossSiteOrigin(t *testing.T) {
 	h := NewDashboardHandler(repo)
 	req := httptest.NewRequest(http.MethodPost, "/api/setup", strings.NewReader(`{"password":"first-run-password"}`))
 	req.RemoteAddr = "127.0.0.1:51000"
+	req.Host = "127.0.0.1:20130"
 	req.Header.Set("Origin", "https://evil.example")
 	req.Header.Set("Content-Type", "text/plain")
 	rec := httptest.NewRecorder()
@@ -365,6 +369,7 @@ func TestHandlePostSetupSkipPassword(t *testing.T) {
 	h := NewDashboardHandler(repo)
 	req := httptest.NewRequest(http.MethodPost, "/api/setup", strings.NewReader(`{"skipPassword":true}`))
 	req.RemoteAddr = "127.0.0.1:51000"
+	req.Host = "127.0.0.1:20130"
 	rec := httptest.NewRecorder()
 	h.HandlePostSetup(rec, req)
 	if rec.Code != http.StatusOK {
@@ -385,9 +390,41 @@ func TestHandlePostSetupSkipPassword(t *testing.T) {
 	// And the second POST is still refused — skip is not a reset.
 	again := httptest.NewRequest(http.MethodPost, "/api/setup", strings.NewReader(`{"skipPassword":true}`))
 	again.RemoteAddr = "127.0.0.1:51000"
+	again.Host = "127.0.0.1:20130"
 	rec2 := httptest.NewRecorder()
 	h.HandlePostSetup(rec2, again)
 	if rec2.Code != http.StatusForbidden {
 		t.Fatalf("second skip POST = %d, want 403", rec2.Code)
+	}
+}
+
+// A local reverse proxy that forgets X-Forwarded-For still forwards the public
+// Host header, and DNS rebinding sends a non-loopback Host to 127.0.0.1. Both
+// must be treated as remote so setup and local-only bypasses stay closed.
+func TestHandlePostSetup_RefusesNonLoopbackHostWithoutProxyHeaders(t *testing.T) {
+	authTestEnv(t)
+	t.Setenv("INITIAL_PASSWORD", "")
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/setup", strings.NewReader(`{"password":"first-run-password"}`))
+	req.RemoteAddr = "127.0.0.1:51000"
+	req.Host = "router.example.com"
+	if nodeRequestIsLocal(req) {
+		t.Fatalf("nodeRequestIsLocal() = true for loopback peer with Host router.example.com, want false")
+	}
+
+	h := NewDashboardHandler(repo)
+	rec := httptest.NewRecorder()
+	h.HandlePostSetup(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("POST /api/setup with non-loopback Host = %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+	raw, err := repo.GetSettingsRaw()
+	if err != nil {
+		t.Fatalf("GetSettingsRaw: %v", err)
+	}
+	if hash, _ := raw["password"].(string); hash != "" {
+		t.Fatalf("setup with non-loopback Host stored a password hash")
 	}
 }

@@ -23,12 +23,10 @@ import (
 
 // HandleExportDatabase handles GET /api/settings/database (backup download).
 //
-// A dashboard session authorizes this on its own, the same way every other
-// dashboard read does. Demanding the re-typed password header as well meant the
-// download only worked for a caller able to set a custom header, so a plain
-// browser link — or any instance reached through a reverse proxy that strips
-// it — was refused with 401 and the export looked permanently blocked (issue #47).
-// The password header stays as the step-up path for a script that already has it.
+// A session alone is not enough: the file lists every account and setting, so
+// the caller confirms the password first (POST /api/auth/step-up). That works
+// through a plain link and behind proxies that strip unknown headers, which the
+// old password header did not (issue #47). A script may still send the header.
 //
 // Provider credentials are left out unless the caller holds the CLI token, which
 // only someone on this machine can derive. A stolen session or password would
@@ -40,8 +38,7 @@ import (
 // readable without unzipping it (issue #160). Import still accepts both the JSON
 // download and the older .zip archives.
 func (h *DashboardHandler) HandleExportDatabase(w http.ResponseWriter, r *http.Request) {
-	if !h.exportAuthorized(r) {
-		writePlainError(w, http.StatusUnauthorized, "Invalid password")
+	if !h.requireStepUp(w, r) {
 		return
 	}
 
@@ -71,16 +68,17 @@ func (h *DashboardHandler) HandleImportDatabase(w http.ResponseWriter, r *http.R
 	defer func() { _ = r.Body.Close() }()
 
 	var payload map[string]any
+	confirmed := false
 
 	// Authenticate ZIP archives BEFORE decompressing (prevents unauthenticated
 	// zip-bomb / CPU / memory exhaustion). Plain JSON still supports a legacy
 	// body-carried `password` field below.
 	isZip := len(body) >= 4 && body[0] == 'P' && body[1] == 'K' && body[2] == 3 && body[3] == 4
 	if isZip {
-		if !trustedRequest(r) && !auth.SessionValid(r) && !h.verifyStepUpPassword(r, r.Header.Get(passwordHeader)) {
-			writePlainError(w, http.StatusUnauthorized, "Invalid password")
+		if !h.requireStepUp(w, r) {
 			return
 		}
+		confirmed = true
 		zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
 		if err != nil {
 			writePlainError(w, http.StatusBadRequest, "Invalid zip archive")
@@ -111,16 +109,24 @@ func (h *DashboardHandler) HandleImportDatabase(w http.ResponseWriter, r *http.R
 			writePlainError(w, http.StatusBadRequest, "Invalid database payload")
 			return
 		}
+		if payload["format"] == sealedBackupFormat {
+			if !h.requireStepUp(w, r) {
+				return
+			}
+			confirmed = true
+			plain, err := OpenBackup(h.Repo.Vault(), body)
+			payload = nil
+			if err != nil || json.Unmarshal(plain, &payload) != nil || payload == nil {
+				writePlainError(w, http.StatusBadRequest, "This backup was encrypted with another master key")
+				return
+			}
+		}
 	}
 
 	password, _ := payload["password"].(string)
 	delete(payload, "password")
 
-	if password == "" {
-		password = r.Header.Get(passwordHeader)
-	}
-	if !trustedRequest(r) && !auth.SessionValid(r) && !h.verifyStepUpPassword(r, password) {
-		writePlainError(w, http.StatusUnauthorized, "Invalid password")
+	if !confirmed && !h.verifyStepUpPassword(r, password) && !h.requireStepUp(w, r) {
 		return
 	}
 
@@ -218,9 +224,14 @@ func (h *DashboardHandler) exportDatabase(ctx context.Context, includeSecrets bo
 		Pricing:             map[string]any{},
 	}
 
-	settings, err := getSettingsRawTx(ctx, tx)
+	settings, err := h.settingsInTx(ctx, tx)
 	if err != nil {
 		return nil, err
+	}
+	if !includeSecrets {
+		for _, key := range db.SealedSettingKeys {
+			delete(settings, key)
+		}
 	}
 	if sanitized := stripSecretSettings(settings); len(sanitized) > 0 {
 		out.Settings = sanitized
@@ -273,6 +284,8 @@ func (h *DashboardHandler) exportDatabase(ctx context.Context, includeSecrets bo
 		return nil, err
 	}
 	for _, row := range out.ProxyPools {
+		data, _ := row["data"].(string)
+		row["data"] = h.Repo.OpenPoolData(data)
 		mergeDataColumn(row, "id", "isActive", "testStatus", "createdAt", "updatedAt")
 		normalizeBool(row, "isActive")
 		if !includeSecrets {
@@ -352,7 +365,7 @@ func (h *DashboardHandler) exportDatabase(ctx context.Context, includeSecrets bo
 	return out, nil
 }
 
-func getSettingsRawTx(ctx context.Context, tx *sql.Tx) (map[string]any, error) {
+func (h *DashboardHandler) settingsInTx(ctx context.Context, tx *sql.Tx) (map[string]any, error) {
 	var rawData string
 	err := tx.QueryRowContext(ctx, `SELECT data FROM settings WHERE id = 1`).Scan(&rawData)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -361,11 +374,8 @@ func getSettingsRawTx(ctx context.Context, tx *sql.Tx) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if rawData == "" {
-		return map[string]any{}, nil
-	}
-	raw := map[string]any{}
-	if err := json.Unmarshal([]byte(rawData), &raw); err != nil || raw == nil {
+	raw, err := h.Repo.DecodeSettings(rawData)
+	if err != nil {
 		return map[string]any{}, nil
 	}
 	return raw, nil
@@ -426,9 +436,15 @@ func (h *DashboardHandler) importDatabase(ctx context.Context, payload map[strin
 	// absence delete the live credentials: wiping the settings row without
 	// them would silently reset the dashboard to the default password and
 	// disable OIDC. Read them inside the transaction before the wipe.
-	liveSecrets, err := readSettingsSecrets(tx)
+	liveSettings, err := h.settingsInTx(ctx, tx)
 	if err != nil {
 		return nil, err
+	}
+	liveSecrets := map[string]any{}
+	for _, key := range slices.Concat(secretSettingKeys, db.SealedSettingKeys) {
+		if v := liveSettings[key]; v != nil {
+			liveSecrets[key] = v
+		}
 	}
 
 	liveConnections, err := readLiveConnections(tx)
@@ -441,7 +457,8 @@ func (h *DashboardHandler) importDatabase(ctx context.Context, payload map[strin
 		return nil, err
 	}
 	for _, row := range poolRows {
-		livePools[row["id"]], _ = parseJSONValue(row["data"], nil).(map[string]any)
+		data, _ := row["data"].(string)
+		livePools[row["id"]], _ = parseJSONValue(h.Repo.OpenPoolData(data), nil).(map[string]any)
 	}
 
 	// A scoped apiKeys backup that predates groups carries no `modelGroups`
@@ -461,17 +478,19 @@ func (h *DashboardHandler) importDatabase(ctx context.Context, payload map[strin
 		}
 	}
 
-	if settings, ok := payload["settings"].(map[string]any); ok && (len(settings) > 0 || len(scope.Sections) > 0) {
-		currentSettings, _ := getSettingsRawTx(ctx, tx)
+	// The row is written back whenever it was wiped, even when the backup has no
+	// settings: it holds the password, without which nobody owns this gateway.
+	settings, _ := payload["settings"].(map[string]any)
+	if slices.ContainsFunc(wipes, func(w importWipe) bool { return strings.Contains(w.stmt, "DELETE FROM settings") }) {
 		restored := make(map[string]any, len(settings)+len(liveSecrets))
 		for k, v := range settings {
 			restored[k] = v
 		}
 		// Never let a web-uploaded backup overwrite server-managed security keys
 		// (audit_chain_key, tokenVersion, ssoLastTestOk, mitmSudoEncrypted).
-		if !isTrusted {
+		if !isTrusted || len(settings) == 0 {
 			for _, pk := range protectedSettingKeys {
-				if cur, exists := currentSettings[pk]; exists && cur != nil {
+				if cur, exists := liveSettings[pk]; exists && cur != nil {
 					restored[pk] = cur
 				} else {
 					delete(restored, pk)
@@ -490,16 +509,16 @@ func (h *DashboardHandler) importDatabase(ctx context.Context, payload map[strin
 		// the live value. An empty value means "no password here", not
 		// "reset this machine to the default", so it falls back too.
 		for k, v := range liveSecrets {
-			if s, provided := restored[k].(string); !provided || s == "" {
+			if emptySetting(restored[k]) {
 				restored[k] = v
 			}
 		}
-		b, err := json.Marshal(restored)
+		stored, err := h.Repo.EncodeSettings(restored)
 		if err != nil {
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`, string(b),
+			`INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`, stored,
 		); err != nil {
 			return nil, err
 		}
@@ -602,7 +621,10 @@ func (h *DashboardHandler) importDatabase(ctx context.Context, payload map[strin
 		if id, ok := p["id"].(string); ok {
 			restorePoolPassword(p, livePools[id])
 		}
-		data := restData(p, "id", "isActive", "testStatus", "createdAt", "updatedAt")
+		data, err := h.Repo.SealPoolData(restData(p, "id", "isActive", "testStatus", "createdAt", "updatedAt"))
+		if err != nil {
+			return nil, err
+		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO proxyPools(id, isActive, testStatus, data, createdAt, updatedAt) VALUES(?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(id) DO UPDATE SET isActive=excluded.isActive, testStatus=excluded.testStatus,
@@ -744,9 +766,10 @@ func (h *DashboardHandler) importDatabase(ctx context.Context, payload map[strin
 		return nil, err
 	}
 	h.Repo.InvalidateCustomModelExtraBody()
+	h.Repo.InvalidateProxyPools()
 	// An older backup carries credentials in the clear. Encrypt them now rather
-	// than at the next restart. No extra backup file: the import took a snapshot.
-	if _, err := h.Repo.MigratePlaintextCredentials(ctx, ""); err != nil {
+	// than at the next restart.
+	if _, err := h.Repo.MigratePlaintextCredentials(ctx); err != nil {
 		log.Warn("vault", "imported credentials not encrypted", "error", err)
 	}
 	return report, nil

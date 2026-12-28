@@ -60,13 +60,7 @@ var defaultCloudflareCIDRStrings = []string{
 
 var defaultTrustedCIDRStrings = []string{
 	"127.0.0.0/8",
-	"10.0.0.0/8",
-	"172.16.0.0/12",
-	"192.168.0.0/16",
-	"169.254.0.0/16",
 	"::1/128",
-	"fc00::/7",
-	"fe80::/10",
 }
 
 func parsePrefixList(cidrs []string) []netip.Prefix {
@@ -92,7 +86,9 @@ func DefaultCloudflareCIDRs() []netip.Prefix {
 	return cfCIDRsParsed
 }
 
-// DefaultTrustedProxies returns default loopback and private CIDRs.
+// DefaultTrustedProxies is what TRUST_PROXY=true trusts: a proxy on this
+// machine. Trusting whole private ranges would let every neighbour on the
+// network choose its own client address, so other proxies go in TRUSTED_PROXIES.
 func DefaultTrustedProxies() []netip.Prefix {
 	defaultTrustOnce.Do(func() { defaultTrustParsed = parsePrefixList(defaultTrustedCIDRStrings) })
 	return defaultTrustParsed
@@ -205,7 +201,7 @@ func proxyTrustFromEnv() (trusted []netip.Prefix, trustCloudflare bool) {
 }
 
 // RequestIsFromTrustedProxy reports whether the direct socket peer of r is
-// listed in TRUSTED_PROXIES (or default private/loopback CIDRs when
+// listed in TRUSTED_PROXIES (or is on this machine when
 // TRUST_PROXY=true). Only then may X-Forwarded-* headers be trusted.
 func RequestIsFromTrustedProxy(r *http.Request) bool {
 	if r == nil {
@@ -287,4 +283,16 @@ func ClientCountry(r *http.Request) string {
 		return ""
 	}
 	return code
+}
+
+// LoginClientKey is the bucket that counts wrong passwords for this request.
+// Visitors behind a proxy nobody configured all carry the proxy's address, so
+// they share a bucket of their own: their guesses must not lock out the owner
+// who signs in on this machine.
+func LoginClientKey(r *http.Request) string {
+	ip := LoginClientIP(r)
+	if HidesClientBehindProxy(r, ip) {
+		return "proxy " + ip
+	}
+	return ip
 }

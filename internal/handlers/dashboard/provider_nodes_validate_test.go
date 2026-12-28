@@ -33,6 +33,7 @@ func postValidateNode(t *testing.T, body string, local bool) (*httptest.Response
 	req.Header.Set("Content-Type", "application/json")
 	if local {
 		req.RemoteAddr = "127.0.0.1:3456"
+		req.Host = "127.0.0.1:20130"
 	}
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)

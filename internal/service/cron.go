@@ -1,12 +1,13 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"9router/proxy/internal/childenv"
 	"9router/proxy/internal/constants"
 )
 
@@ -88,7 +89,7 @@ func statusCron() (Info, bool) {
 
 var (
 	readCrontab = func() string {
-		cmd := exec.Command("crontab", "-l")
+		cmd := childenv.Command(context.Background(), "crontab", "-l")
 		out, err := cmd.Output()
 		if err != nil {
 			return ""
@@ -96,7 +97,7 @@ var (
 		return string(out)
 	}
 	writeCrontab = func(content string) error {
-		cmd := exec.Command("crontab", "-")
+		cmd := childenv.Command(context.Background(), "crontab", "-")
 		cmd.Stdin = strings.NewReader(content)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("service.Install: write crontab: %w: %s", err, strings.TrimSpace(string(out)))

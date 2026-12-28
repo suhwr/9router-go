@@ -58,6 +58,14 @@ type UsageBundleWrite struct {
 }
 
 func (r *Repo) WriteUsageBundle(b UsageBundleWrite) error {
+	detail := b.DetailData
+	if b.DetailID != "" && r.sealingEnabled() {
+		sealed, err := r.sealFields(detailPurpose, string(b.DetailData), detailSecretFields)
+		if err != nil {
+			return fmt.Errorf("request detail %s: %w", b.DetailID, err)
+		}
+		detail = []byte(sealed)
+	}
 	tx, err := r.db.Begin()
 	if err != nil {
 		return fmt.Errorf("begin usage bundle: %w", err)
@@ -98,7 +106,7 @@ func (r *Repo) WriteUsageBundle(b UsageBundleWrite) error {
 			// typeof(data)='blob' and stops comparing equal to a string, which
 			// would break every WHERE data = ? the dashboard runs.
 			`INSERT INTO requestDetails (id, timestamp, provider, model, connectionId, status, data) VALUES (?, ?, ?, ?, ?, ?, CAST(? AS TEXT)) ON CONFLICT(id) DO NOTHING`,
-			b.DetailID, detailTS, b.Provider, b.Model, b.ConnectionID, b.Status, b.DetailData,
+			b.DetailID, detailTS, b.Provider, b.Model, b.ConnectionID, b.Status, detail,
 		); err != nil {
 			return fmt.Errorf("insert request detail %s: %w", b.DetailID, err)
 		}

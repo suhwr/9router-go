@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -44,6 +46,9 @@ func TestDownloadAndExtract_ExtractsValidBinaryFromTGZ(t *testing.T) {
 	}
 
 	tgzBytes := archive.Bytes()
+	digest := sha256.Sum256(tgzBytes)
+	pinnedDigests["cloudflared.tgz"] = hex.EncodeToString(digest[:])
+	t.Cleanup(func() { delete(pinnedDigests, "cloudflared.tgz") })
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(tgzBytes)

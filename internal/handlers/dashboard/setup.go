@@ -11,6 +11,7 @@ import (
 	"9router/proxy/internal/config"
 	"9router/proxy/internal/db"
 	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/secretpolicy"
 )
 
 func setupCompleted(raw map[string]any) bool {
@@ -114,6 +115,7 @@ func (h *DashboardHandler) HandlePostSetup(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		auth.SetCookie(w, r, token, ttl)
+		auth.GrantStepUp(w, r, token)
 		h.RecordLogin(r, http.StatusOK, token)
 		noStore(w)
 		handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "passwordSkipped": true})
@@ -122,11 +124,11 @@ func (h *DashboardHandler) HandlePostSetup(w http.ResponseWriter, r *http.Reques
 
 	password, _ := body["password"].(string)
 	password = strings.TrimSpace(password)
-	if len(password) < 8 {
+	if err := secretpolicy.CheckPassword(password); err != nil {
 		noStore(w)
 		handlerutil.WriteJSON(w, http.StatusBadRequest, map[string]any{
 			"success": false,
-			"error":   "Password must be at least 8 characters",
+			"error":   err.Error(),
 		})
 		return
 	}
@@ -175,6 +177,7 @@ func (h *DashboardHandler) HandlePostSetup(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	auth.SetCookie(w, r, token, ttl)
+	auth.GrantStepUp(w, r, token)
 	h.RecordLogin(r, http.StatusOK, token)
 	noStore(w)
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"success": true})

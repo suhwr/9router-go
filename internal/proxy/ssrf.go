@@ -312,15 +312,15 @@ func newSafeDialer(allow *proxyAllowlist, strict bool) *net.Dialer {
 		Timeout:   30 * time.Second,
 		KeepAlive: 30 * time.Second,
 		ControlContext: func(ctx context.Context, network, address string, c syscall.RawConn) error {
-			if !strict && IsPrivateNetworkingAllowed() {
-				return nil
-			}
-			if !strict && IsPrivateNetworkingAllowedFor(ctx) {
-				return nil
-			}
 			host, _, err := net.SplitHostPort(address)
 			if err != nil {
 				host = address
+			}
+			if !strict && (IsPrivateNetworkingAllowed() || IsPrivateNetworkingAllowedFor(ctx)) {
+				if ip := netguard.ParseIP(host); ip != nil && netguard.IsCloudMetadata(ip) {
+					return ErrSSRFBlocked
+				}
+				return nil
 			}
 			// The operator's own egress proxy is not the SSRF surface: the
 			// request never reaches an internal target through it that the

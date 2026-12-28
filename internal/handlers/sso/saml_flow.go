@@ -41,8 +41,7 @@ func (h *Handler) readSAMLSettings() (samlSettings, bool) {
 	if err != nil || raw == nil {
 		return samlSettings{}, false
 	}
-	// Refuse SAML login when authMode is explicitly password-only.
-	if mode := strings.ToLower(strings.TrimSpace(handlerutil.GetString(raw, "authMode"))); mode == "password" {
+	if !Enabled(raw) {
 		return samlSettings{}, false
 	}
 	cfg := samlSettings{
@@ -115,7 +114,7 @@ func (h *Handler) HandleSAMLStart(w http.ResponseWriter, r *http.Request) {
 	}
 	encoded := base64.StdEncoding.EncodeToString([]byte(deflated.String()))
 
-	secure := isSecureRequest(r)
+	secure := auth.SecureCookie(r)
 	sameSite := http.SameSiteLaxMode
 	if secure {
 		// Cross-site POST from the IdP to ACS requires SameSite=None; Secure so
@@ -143,7 +142,7 @@ func (h *Handler) HandleSAMLACS(w http.ResponseWriter, r *http.Request) {
 	storedRequestID, _ := readCookie(r, samlStateCookie)
 	http.SetCookie(w, &http.Cookie{
 		Name: samlStateCookie, Value: "", Path: "/", HttpOnly: true,
-		Secure: isSecureRequest(r), SameSite: http.SameSiteLaxMode, MaxAge: -1,
+		Secure: auth.SecureCookie(r), SameSite: http.SameSiteLaxMode, MaxAge: -1,
 	})
 
 	if err := r.ParseForm(); err != nil {
@@ -187,19 +186,10 @@ func (h *Handler) HandleSAMLACS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ttl := auth.SessionTTL(h.Repo)
-	session, err := auth.SignWith(auth.Secret(), time.Now(), auth.SessionClaims{
-		Authenticated: true,
-		Saml:          true,
-		SamlEmail:     profile.Email,
-		SamlName:      profile.Name,
-	}, ttl)
-	if err != nil {
-		redirectToLoginError(w, r, "saml_session_failed")
-		return
-	}
-	auth.SetCookie(w, r, session, ttl)
-	http.Redirect(w, r, "/dashboard", http.StatusFound)
+	// The assertion is signed by the configured provider, which vouches for the
+	// address it carries.
+	h.completeLogin(w, r, identity{Subject: profile.NameID, Email: profile.Email, EmailVerified: true},
+		auth.SessionClaims{Saml: true, SamlEmail: profile.Email, SamlName: profile.Name})
 }
 
 type samlProfile struct {

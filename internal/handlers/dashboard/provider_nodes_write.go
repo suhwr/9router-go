@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -125,26 +126,12 @@ func (h *DashboardHandler) HandleCreateProviderNode(w http.ResponseWriter, r *ht
 	// default is filled in so a body that omits baseUrl (which means "the
 	// provider's own endpoint") is not refused for having none. Cloud metadata
 	// is always refused. A private/LAN base URL is refused only while the
-	// operator has switched private networking off
-	// (ALLOW_PRIVATE_NETWORKING=false): with it on — the default — a self-hosted
-	// or LAN provider is a normal upstream and this write gate is the only check
-	// its base URL passes. The dial-time socket guard is NOT a backstop while the
-	// switch is on: proxy.NewSafeTransport's ControlContext returns before it
-	// examines any address, so it refuses nothing on this path.
-	if !isValidHTTPURL(req.BaseURL) {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Base URL must be an absolute http(s) URL")
-		return
-	}
-	if handlerutil.IsCloudMetadataURL(r.Context(), req.BaseURL) {
-		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Base URL is not allowed")
-		return
-	}
+	// caller is not on this machine and ALLOW_PRIVATE_NETWORKING is off, which
+	// is the default. The dial-time guard repeats the metadata check, because a
+	// host name can start pointing there later.
 	allowPrivate := nodeRequestIsLocal(r) || proxy.IsPrivateNetworkingAllowed()
-	if !allowPrivate {
-		if err := handlerutil.AssertPublicURL(req.BaseURL); err != nil {
-			handlerutil.WriteJSONError(w, http.StatusBadRequest, "Base URL is not allowed")
-			return
-		}
+	if !checkNodeURL(w, r, req.BaseURL, allowPrivate) || !h.requireStepUp(w, r) {
+		return
 	}
 	rawCustomIcon := strings.TrimSpace(req.CustomIconURL)
 	if rawCustomIcon == "" && !strings.HasPrefix(strings.TrimSpace(req.IconURL), "/api/provider-nodes/") {
@@ -328,6 +315,13 @@ func (h *DashboardHandler) HandleUpdateProviderNode(w http.ResponseWriter, r *ht
 		updatedData = *nodeData
 		prevBaseURL = strings.TrimSpace(nodeData.BaseURL)
 	}
+	// Every connection of this node sends its key to the address below.
+	if baseURL != prevBaseURL && !checkNodeURL(w, r, baseURL, nodeRequestIsLocal(r) || proxy.IsPrivateNetworkingAllowed()) {
+		return
+	}
+	if (baseURL != prevBaseURL || !bytes.Equal(customJSON, updatedData.CustomJSON)) && !h.requireStepUp(w, r) {
+		return
+	}
 	if req.CustomIconURL != nil {
 		allowPrivate := nodeRequestIsLocal(r) || proxy.IsPrivateNetworkingAllowed()
 		validatedIcon, iErr := validateCustomProviderIconURL(r.Context(), *req.CustomIconURL, allowPrivate)
@@ -393,6 +387,20 @@ func (h *DashboardHandler) HandleUpdateProviderNode(w http.ResponseWriter, r *ht
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
 		"node": providerNodeResponseFrom(updated, nodeType, name, &updatedData, suffix, suffix == "", nil),
 	})
+}
+
+// checkNodeURL is the address gate shared by create and update.
+func checkNodeURL(w http.ResponseWriter, r *http.Request, baseURL string, allowPrivate bool) bool {
+	if !isValidHTTPURL(baseURL) {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Base URL must be an absolute http(s) URL")
+		return false
+	}
+	if handlerutil.IsCloudMetadataURL(r.Context(), baseURL) ||
+		!allowPrivate && handlerutil.AssertPublicURL(baseURL) != nil {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Base URL is not allowed")
+		return false
+	}
+	return true
 }
 
 // syncNodeConnections propagates edited node fields into the

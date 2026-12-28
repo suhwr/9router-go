@@ -11,9 +11,9 @@ import (
 
 	"9router/proxy/internal/config"
 	"9router/proxy/internal/db"
+	"9router/proxy/internal/handlers/dashboard"
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/translator"
-	"9router/proxy/internal/vault"
 )
 
 // DatabaseModule handles database initialization and provides *sql.DB and *db.Repo.
@@ -96,9 +96,17 @@ func ProvideDatabase(lc fx.Lifecycle, cfg *config.Config) (*sql.DB, error) {
 }
 
 // ProvideRepo provides *db.Repo using the database connection.
-func ProvideRepo(lc fx.Lifecycle, conn *sql.DB) *db.Repo {
+//
+// A master key that is missing, malformed or belongs to other data stops the
+// start. Running without it would store new credentials in the clear, or lock
+// the operator out of a database it cannot read.
+func ProvideRepo(lc fx.Lifecycle, conn *sql.DB, cfg *config.Config) (*db.Repo, error) {
 	repo := db.NewRepo(conn)
-	repo.SetVault(vault.NewFromEnv())
+	if err := repo.AttachVault(context.Background(), vaultDataDir(cfg)); err != nil {
+		if _, dead := conn.Exec("SELECT 1"); dead == nil {
+			return nil, fmt.Errorf("credential vault: %w", err)
+		}
+	}
 	// G26: hydrate thought signatures from SQLite so a signature written before
 	// a restart is still replayable on the next tool turn. Fail-open — a broken
 	// database only leaves the store process-local, exactly as it was before.
@@ -115,7 +123,21 @@ func ProvideRepo(lc fx.Lifecycle, conn *sql.DB) *db.Repo {
 			return nil
 		},
 	})
-	return repo
+	return repo, nil
+}
+
+func vaultDataDir(cfg *config.Config) string {
+	if cfg != nil && strings.TrimSpace(cfg.DataDir) != "" {
+		return cfg.DataDir
+	}
+	if cfg != nil && cfg.DatabasePath != "" && !strings.Contains(cfg.DatabasePath, "://") {
+		dir := filepath.Dir(cfg.DatabasePath)
+		if filepath.Base(dir) == "db" {
+			return filepath.Dir(dir)
+		}
+		return dir
+	}
+	return config.ResolveDataDir()
 }
 
 // MigrateVault seals any credential still stored in plaintext.
@@ -124,9 +146,8 @@ func ProvideRepo(lc fx.Lifecycle, conn *sql.DB) *db.Repo {
 // carries the vault — and before the server starts accepting traffic, so a
 // connection is never dispatched with a half-migrated credential.
 //
-// Failure is not fatal. The migration takes its own backup first, and a row it
-// cannot seal keeps working in plaintext, which is strictly better than a
-// gateway that refuses to start.
+// Failure is not fatal: a row it cannot seal keeps working in plaintext, which
+// is better than a gateway that refuses to start.
 func MigrateVault(repo *db.Repo, cfg *config.Config) error {
 	ctx := context.Background()
 	hashed, err := repo.HashPlaintextApiKeys(ctx)
@@ -135,13 +156,22 @@ func MigrateVault(repo *db.Repo, cfg *config.Config) error {
 	} else if hashed > 0 {
 		log.Info("apikeys", "gateway keys hashed in place; clients keep using the same keys", "count", hashed)
 	}
-	result, err := repo.MigratePlaintextCredentials(ctx, cfg.DatabasePath)
+	result, err := repo.MigratePlaintextCredentials(ctx)
 	if err != nil {
 		log.Warn("vault", "plaintext credential migration skipped", "error", err)
 	} else if result.Sealed > 0 || len(result.Skipped) > 0 {
 		log.Info("vault", "credential migration complete", "sealed", result.Sealed, "skipped", len(result.Skipped))
 	}
-	if (hashed > 0 || result.Sealed > 0) && !strings.Contains(cfg.DatabasePath, "://") {
+	stored, err := repo.SealStoredSecrets(ctx)
+	if err != nil {
+		log.Warn("vault", "some stored secrets are still in plaintext", "error", err)
+	} else if stored > 0 {
+		log.Info("vault", "stored secrets encrypted in place", "count", stored)
+	}
+	if err := dashboard.SealBackupFiles(repo.Vault(), vaultDataDir(cfg)); err != nil {
+		log.Warn("vault", "some backups on disk are still readable", "error", err)
+	}
+	if (hashed > 0 || result.Sealed > 0 || stored > 0) && !strings.Contains(cfg.DatabasePath, "://") {
 		if err := repo.ScrubDeletedSecrets(ctx); err != nil {
 			log.Warn("vault", "old plaintext may remain in free pages of the database file", "error", err)
 		}

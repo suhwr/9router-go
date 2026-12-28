@@ -1,7 +1,10 @@
 package db
 
 import (
+	"strings"
 	"testing"
+
+	"9router/proxy/internal/vault"
 )
 
 // TestWriteUsageBundleLandsBothRowsTogether pins the point of the bundle: the
@@ -203,5 +206,33 @@ func BenchmarkDetailPayloadStringCopy(b *testing.B) {
 			}
 			_ = sink
 		})
+	}
+}
+
+// Prompts and answers are the most private thing the gateway stores. The row
+// written on the request path must be as unreadable as any other.
+func TestUsageBundleSealsPromptAndAnswer(t *testing.T) {
+	repo := vaultTestRepo(t, t.TempDir())
+	v, err := vault.New(make([]byte, vault.KeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.SetVault(v)
+	const detail = `{"request":{"messages":[{"role":"user","content":"private question"}]},"response":{"content":"private answer"},"tokens":{"prompt":3}}`
+	if err := repo.WriteUsageBundle(UsageBundleWrite{
+		Provider: "openai", Model: "m", ConnectionID: "c", Status: "success", DetailID: "d1", DetailData: []byte(detail),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var stored, kind string
+	if err := repo.RawDB().QueryRow(`SELECT data, typeof(data) FROM requestDetails WHERE id = 'd1'`).Scan(&stored, &kind); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stored, "private") || !strings.Contains(stored, `"tokens"`) || kind != "text" {
+		t.Errorf("stored row (%s): %s", kind, stored)
+	}
+	row, err := repo.GetRequestDetailByID("d1")
+	if err != nil || !strings.Contains(row, "private question") || !strings.Contains(row, "private answer") {
+		t.Errorf("the owner can no longer read the row: %v %v", row, err)
 	}
 }

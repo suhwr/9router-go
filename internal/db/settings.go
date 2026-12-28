@@ -544,7 +544,7 @@ func (r *Repo) GetSettings() (*SettingsData, error) {
 	if c := r.settingsCache.Load(); c != nil && c.raw == rawData {
 		return cloneSettings(c.value), nil
 	}
-	s, ok := parseSettings(rawData)
+	s, ok := parseSettings(r.openSettingsRow(rawData))
 	if !ok {
 		return nil, errors.New("parse settings: the stored settings row is not readable")
 	}

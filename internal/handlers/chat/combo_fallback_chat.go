@@ -222,14 +222,17 @@ func (h *ChatHandler) handleComboFallbackWithVisited(ctx context.Context, cw *co
 				continue
 			}
 			// Enforce per-candidate model access and per-model budget inside
-			// the combo loop so denied/exhausted models cannot be reached via
-			// combo membership.
+			// the combo loop. A grant for the combo name covers the members the
+			// operator stored in it; an adapter model injected beside them is
+			// not part of that grant and is checked on its own.
 			if key := middleware.AuthenticatedApiKeyFromContext(ctx); key != nil && key.Key != "" {
 				candidateRef := modelInfo.Model
 				if modelInfo.Provider != "" {
 					candidateRef = modelInfo.Provider + "/" + modelInfo.Model
 				}
-				if err := h.checkModelAccessCtx(ctx, key, candidateRef); err != nil {
+				coveredByCombo := comboName != "" && !slices.Contains(adapterModels, entry) &&
+					h.checkModelAccessCtx(ctx, key, comboName) == nil
+				if !coveredByCombo && h.checkModelAccessCtx(ctx, key, candidateRef) != nil {
 					log.Info("combo", "skipping candidate denied by api key allowlist", "model", candidateRef)
 					continue
 				}

@@ -57,6 +57,9 @@ func (r *Repo) blockedIPSet(ctx context.Context) (map[string]struct{}, error) {
 	}
 	kv, err := r.GetKVScopeContext(ctx, ScopeBlockedIPs)
 	if err != nil {
+		if r.blockedIPs != nil {
+			return r.blockedIPs, nil // an outage must not lift the blocks
+		}
 		return nil, err
 	}
 	set := make(map[string]struct{}, len(kv))
@@ -70,7 +73,7 @@ func (r *Repo) blockedIPSet(ctx context.Context) (map[string]struct{}, error) {
 
 func (r *Repo) invalidateBlockedIPCache() {
 	r.blockedIPsMu.Lock()
-	r.blockedIPs = nil
+	r.blockedIPsAt = time.Time{}
 	r.blockedIPsMu.Unlock()
 }
 

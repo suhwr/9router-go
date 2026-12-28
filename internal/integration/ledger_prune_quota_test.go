@@ -90,7 +90,7 @@ func TestLedgerPrunePreservesKeyQuotaEnforcement(t *testing.T) {
 	// list would let an unauthenticated local caller truncate the ledger whenever
 	// requireLogin is off — the mistake this very PR made and fixed.
 	beforeRefused := countLedgerRows(t, env)
-	unauthorised := env.Post(t, "/api/settings/database/prune-usage", map[string]any{"days": 30})
+	unauthorised := env.Post(t, "/api/settings/database/prune-usage", map[string]any{"days": 30}, WithAPIKey(testAPIKey))
 	if unauthorised.Status == http.StatusOK {
 		t.Fatal("prune-usage accepted a caller with no admin credential")
 	}

@@ -1,9 +1,10 @@
 package vault
 
 import (
-	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -207,37 +208,21 @@ func TestRewrapOnlyTouchesTheDEK(t *testing.T) {
 	}
 }
 
-func TestNewFromEnv(t *testing.T) {
-	random := make([]byte, KeySize)
-	if _, err := rand.Read(random); err != nil {
-		t.Fatalf("rand: %v", err)
-	}
-	encoded := base64.StdEncoding.EncodeToString(random)
-
-	tests := []struct {
-		name        string
-		master      string
-		previous    string
-		wantEnabled bool
-	}{
-		{"absent degrades to plaintext", "", "", false},
-		{"blank degrades to plaintext", "   ", "", false},
-		{"short key degrades to plaintext", base64.StdEncoding.EncodeToString(random[:8]), "", false},
-		{"non base64 degrades to plaintext", "not base64!!", "", false},
-		{"valid key enables sealing", encoded, "", true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv(MasterKeyEnv, tt.master)
-			t.Setenv(PreviousMasterKeyEnv, tt.previous)
-			if got := NewFromEnv().Enabled(); got != tt.wantEnabled {
-				t.Errorf("Enabled = %v, want %v", got, tt.wantEnabled)
+func TestLoadRefusesUnusableEnvKeys(t *testing.T) {
+	for name, value := range map[string]string{
+		"short key":  base64.StdEncoding.EncodeToString(testKey(1)[:8]),
+		"not base64": "not base64!!",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(MasterKeyEnv, value)
+			if _, err := Load(t.TempDir(), false); err == nil {
+				t.Error("the key was accepted")
 			}
 		})
 	}
 }
 
-func TestNewFromEnvUsesPreviousKeyForReads(t *testing.T) {
+func TestLoadUsesPreviousKeyForReads(t *testing.T) {
 	old := testKey(3)
 	v, err := New(old)
 	if err != nil {
@@ -250,7 +235,7 @@ func TestNewFromEnvUsesPreviousKeyForReads(t *testing.T) {
 
 	t.Setenv(MasterKeyEnv, base64.StdEncoding.EncodeToString(testKey(4)))
 	t.Setenv(PreviousMasterKeyEnv, base64.StdEncoding.EncodeToString(old))
-	got, err := NewFromEnv().Open(wrapped, ciphertext)
+	got, err := mustLoad(t, t.TempDir()).Open(wrapped, ciphertext)
 	if err != nil {
 		t.Fatalf("Open with the retired key in %s: %v", PreviousMasterKeyEnv, err)
 	}
@@ -266,5 +251,202 @@ func TestOpenRejectsMalformedBase64(t *testing.T) {
 	}
 	if _, err := v.Open("aGVsbG8=", "!!!not base64!!!"); err == nil {
 		t.Error("Open accepted a ciphertext that is not base64")
+	}
+}
+
+func mustLoad(t *testing.T, dir string) *Vault {
+	t.Helper()
+	v, err := Load(dir, false)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	return v
+}
+
+func TestLoad(t *testing.T) {
+	t.Run("unset env auto-creates 0600 master.key and reloads it", func(t *testing.T) {
+		t.Setenv(MasterKeyEnv, "")
+		t.Setenv(PreviousMasterKeyEnv, "")
+		dir := t.TempDir()
+
+		v1 := mustLoad(t, dir)
+		if !v1.Enabled() {
+			t.Fatal("expected auto-created vault to be enabled")
+		}
+		keyPath := filepath.Join(dir, MasterKeyFilename)
+		fi, err := os.Stat(keyPath)
+		if err != nil {
+			t.Fatalf("stat %s: %v", keyPath, err)
+		}
+		if fi.Mode().Perm() != 0600 {
+			t.Errorf("master.key mode = %o, want 0600", fi.Mode().Perm())
+		}
+
+		wrapped, ciphertext, err := v1.Seal("secret-value")
+		if err != nil {
+			t.Fatalf("Seal: %v", err)
+		}
+
+		v2 := mustLoad(t, dir)
+		if !v2.Enabled() {
+			t.Fatal("expected reloaded vault to be enabled")
+		}
+		got, err := v2.Open(wrapped, ciphertext)
+		if err != nil {
+			t.Fatalf("Open with reloaded key: %v", err)
+		}
+		if got != "secret-value" {
+			t.Errorf("Open = %q, want secret-value", got)
+		}
+	})
+
+	t.Run("env key takes precedence over master.key", func(t *testing.T) {
+		dir := t.TempDir()
+		fileKey := testKey(11)
+		keyPath := filepath.Join(dir, MasterKeyFilename)
+		if err := os.WriteFile(keyPath, []byte(base64.StdEncoding.EncodeToString(fileKey)+"\n"), 0600); err != nil {
+			t.Fatalf("write key file: %v", err)
+		}
+		envKey := testKey(12)
+		t.Setenv(MasterKeyEnv, base64.StdEncoding.EncodeToString(envKey))
+		t.Setenv(PreviousMasterKeyEnv, "")
+
+		vEnv := mustLoad(t, dir)
+		wrapped, ciphertext, err := vEnv.Seal("env-secret")
+		if err != nil {
+			t.Fatalf("Seal: %v", err)
+		}
+
+		fileVault, err := New(fileKey)
+		if err != nil {
+			t.Fatalf("New(fileKey): %v", err)
+		}
+		if _, err := fileVault.Open(wrapped, ciphertext); err == nil {
+			t.Fatal("expected file key not to decrypt ciphertext sealed with env key")
+		}
+		expectedVault, err := New(envKey)
+		if err != nil {
+			t.Fatalf("New(envKey): %v", err)
+		}
+		got, err := expectedVault.Open(wrapped, ciphertext)
+		if err != nil || got != "env-secret" {
+			t.Fatalf("Open with env key = (%q, %v), want (env-secret, nil)", got, err)
+		}
+	})
+
+	t.Run("malformed env key is refused without creating master.key", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv(MasterKeyEnv, "not-valid-base64!!!")
+		t.Setenv(PreviousMasterKeyEnv, "")
+
+		if _, err := Load(dir, false); err == nil {
+			t.Fatal("a malformed key must stop the start instead of storing plaintext")
+		}
+		keyPath := filepath.Join(dir, MasterKeyFilename)
+		if _, err := os.Stat(keyPath); !os.IsNotExist(err) {
+			t.Fatalf("expected %s not to be created when env key is malformed, stat err=%v", keyPath, err)
+		}
+	})
+
+	t.Run("rotate persists updated master.key", func(t *testing.T) {
+		t.Setenv(MasterKeyEnv, "")
+		t.Setenv(PreviousMasterKeyEnv, "")
+		dir := t.TempDir()
+
+		v := mustLoad(t, dir)
+		wrapped, ciphertext, err := v.Seal("rotate-me")
+		if err != nil {
+			t.Fatalf("Seal: %v", err)
+		}
+
+		newKey := testKey(21)
+		rewrapped, err := v.Rewrap(wrapped, newKey)
+		if err != nil {
+			t.Fatalf("Rewrap: %v", err)
+		}
+		if err := v.Rotate(newKey); err != nil {
+			t.Fatalf("Rotate: %v", err)
+		}
+
+		reloaded := mustLoad(t, dir)
+		got, err := reloaded.Open(rewrapped, ciphertext)
+		if err != nil {
+			t.Fatalf("Open after reload of rotated key: %v", err)
+		}
+		if got != "rotate-me" {
+			t.Errorf("Open = %q, want rotate-me", got)
+		}
+	})
+}
+
+func TestLoadRefusesADamagedKeyFile(t *testing.T) {
+	t.Setenv(MasterKeyEnv, "")
+	dir := t.TempDir()
+	path := filepath.Join(dir, MasterKeyFilename)
+	if err := os.WriteFile(path, []byte("truncated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(dir, false); err == nil {
+		t.Fatal("a damaged key file was accepted")
+	}
+	if raw, _ := os.ReadFile(path); string(raw) != "truncated" {
+		t.Error("the damaged file was replaced; the operator may still repair it")
+	}
+}
+
+// The process can die between storing the new key and moving the rows to it.
+func TestInterruptedRotationKeepsOldValuesReadable(t *testing.T) {
+	t.Setenv(MasterKeyEnv, "")
+	t.Setenv(PreviousMasterKeyEnv, "")
+	dir := t.TempDir()
+	v := mustLoad(t, dir)
+	sealed, err := v.SealText("place", "value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Rotate(testKey(5)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := mustLoad(t, dir).OpenText("place", sealed); err != nil || got != "value" {
+		t.Fatalf("OpenText after an interrupted rotation = %q, %v", got, err)
+	}
+}
+
+func TestSealedTextOpensOnlyWhereItBelongs(t *testing.T) {
+	v, err := New(testKey(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := v.SealText("settings/password", "value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !IsSealedText(sealed) || strings.Contains(sealed, "value") {
+		t.Fatalf("sealed = %q", sealed)
+	}
+	if got, err := v.OpenText("settings/password", sealed); err != nil || got != "value" {
+		t.Errorf("OpenText = %q, %v", got, err)
+	}
+	if _, err := v.OpenText("settings/webhookUrl", sealed); err == nil {
+		t.Error("a sealed value opened for another purpose")
+	}
+	// A credential column value has no purpose bound to it.
+	wrapped, ciphertext, err := v.Seal("provider key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.OpenText("settings/webhookUrl", textPrefix+wrapped+":"+ciphertext); err == nil {
+		t.Error("a provider credential opened as a setting")
+	}
+	if got, err := v.OpenText("settings/password", "plain"); err != nil || got != "plain" {
+		t.Errorf("an unsealed value must pass through, got %q, %v", got, err)
+	}
+	moved, err := v.RewrapText("settings/password", sealed, testKey(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _ := New(testKey(2))
+	if got, err := other.OpenText("settings/password", moved); err != nil || got != "value" {
+		t.Errorf("after rewrap = %q, %v", got, err)
 	}
 }

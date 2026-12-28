@@ -2,11 +2,12 @@ package dashboard
 
 import (
 	json "encoding/json/v2"
-	"errors"
 	"io"
 	"net/http"
 
+	"9router/proxy/internal/config"
 	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/log"
 	"9router/proxy/internal/vault"
 )
 
@@ -36,8 +37,7 @@ func (h *DashboardHandler) HandleGetVaultStatus(w http.ResponseWriter, r *http.R
 // encryption — so this is cheap regardless of how many connections hold
 // credentials.
 //
-// Rows whose DEK cannot be unwrapped are reported and skipped, never rewritten:
-// a rotation must not destroy the rows it cannot read.
+// When one row cannot follow, its name is returned and the key stays as it was.
 func (h *DashboardHandler) HandleRotateVault(w http.ResponseWriter, r *http.Request) {
 	v := h.Repo.Vault()
 	if v == nil || !v.Enabled() {
@@ -70,23 +70,31 @@ func (h *DashboardHandler) HandleRotateVault(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	rewrapped, failures, err := h.Repo.RewrapConnectionDEKs(r.Context(), v, newKey)
+	// Rotation replaces the only key that opens every credential, so a session
+	// alone is not enough.
+	if !h.requireStepUp(w, r) {
+		return
+	}
+	rewrapped, failures, err := h.Repo.RotateMasterKey(r.Context(), newKey)
 	if err != nil {
-		if errors.Is(err, vault.ErrDisabled) {
-			handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
-			return
-		}
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := v.Rotate(newKey); err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+	if len(failures) > 0 {
+		handlerutil.WriteJSON(w, http.StatusConflict, map[string]any{
+			"error":    "Some stored credentials do not open with the current key. The key was not changed.",
+			"failures": failures,
+		})
 		return
 	}
-
+	backups, err := RewrapBackupFiles(v, config.ResolveDataDir(), newKey)
+	if err != nil {
+		log.Warn("vault", "some backups still need the previous master key", "error", err)
+	}
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
 		"status":    "ok",
 		"rewrapped": rewrapped,
-		"failures":  failures,
+		"backups":   backups,
+		"failures":  []string{},
 	})
 }

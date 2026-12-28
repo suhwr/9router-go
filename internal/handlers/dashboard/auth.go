@@ -11,6 +11,7 @@ import (
 
 	"9router/proxy/internal/auth"
 	"9router/proxy/internal/config"
+	"9router/proxy/internal/handlers/sso"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
 )
@@ -25,7 +26,7 @@ const resetHint = "Forgot password? Run `9router-go reset-password` on the machi
 // INITIAL_PASSWORD / "123456" fallback, and no session cookie for a remote
 // caller still on the well-known default password (CVE-2026-56679 class).
 func (h *DashboardHandler) HandleAuthLogin(w http.ResponseWriter, r *http.Request) {
-	ip := auth.LoginClientIP(r)
+	ip := auth.LoginClientKey(r)
 	if locked, retryAfter := auth.LoginLocked(ip); locked {
 		writeLoginLocked(w, retryAfter)
 		return
@@ -58,6 +59,30 @@ func (h *DashboardHandler) HandleAuthLogin(w http.ResponseWriter, r *http.Reques
 		writePlainError(w, http.StatusForbidden, msg)
 		return
 	}
+
+	if !hasStoredPassword(raw) && config.LoadConfig().InitialPassword == "" {
+		noStore(w)
+		msg := "No password configured yet. Complete first-run setup from localhost, set INITIAL_PASSWORD, or run `9router-go reset-password` on the machine."
+		if !nodeRequestIsLocal(r) {
+			msg = "No password configured yet. Set INITIAL_PASSWORD or run `9router-go reset-password` on the server before remote access."
+		}
+		handlerutil.WriteJSON(w, http.StatusForbidden, map[string]any{
+			"success":            false,
+			"error":              msg,
+			"mustChangePassword": true,
+		})
+		return
+	}
+
+	// Admission comes last before the check: a lockout that started while the
+	// body was being read has to stop this guess too.
+	done, retryAfter, ok := auth.BeginLogin(ip)
+	if !ok {
+		h.RecordLogin(r, http.StatusTooManyRequests, "")
+		writeLoginLocked(w, retryAfter)
+		return
+	}
+	defer done()
 
 	if h.verifyDashboardPassword(payload.Password) {
 		// The fresh-install guard runs before ANY post-login branch: a remote
@@ -117,6 +142,7 @@ func (h *DashboardHandler) HandleAuthLogin(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		auth.SetCookie(w, r, token, ttl)
+		auth.GrantStepUp(w, r, token)
 		// Attribute the success to the session it just created, so an operator's
 		// later actions trace back to this login in the audit log.
 		h.RecordLogin(r, http.StatusOK, token)
@@ -196,9 +222,9 @@ func (h *DashboardHandler) HandleAuthStatus(w http.ResponseWriter, r *http.Reque
 		"requireLogin":   auth.LoginRequiredFor(h.Repo, r),
 		"authMode":       stringOr(raw, "authMode", "password"),
 		"ssoType":        stringOr(raw, "ssoType", "oidc"),
-		"oidcConfigured": oidcConfigured(raw),
+		"oidcConfigured": oidcConfigured(raw) && sso.AllowlistConfigured(raw),
 		"oidcLoginLabel": loginLabel(raw, "oidcLoginLabel", "Sign in with OIDC"),
-		"samlConfigured": samlConfigured(raw),
+		"samlConfigured": samlConfigured(raw) && sso.AllowlistConfigured(raw),
 		"samlLoginLabel": loginLabel(raw, "samlLoginLabel", "Sign in with SAML SSO"),
 		"hasPassword":    hasStoredPassword(raw),
 		"requestIsLocal": nodeRequestIsLocal(r),
@@ -238,16 +264,9 @@ func (h *DashboardHandler) HandleAuthStatus(w http.ResponseWriter, r *http.Reque
 // session instead of a client-side flag.
 func (h *DashboardHandler) HandleRequireLogin(w http.ResponseWriter, r *http.Request) {
 	raw := settingsOrEmpty(h)
-	tunnelAccess := true
-	if v, ok := raw["tunnelDashboardAccess"].(bool); ok {
-		tunnelAccess = v
-	}
-	noStore(w)
-	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
-		"requireLogin":                 auth.LoginRequiredFor(h.Repo, r),
-		"tunnelDashboardAccess":        tunnelAccess,
-		"tunnelUrl":                    stringOr(raw, "tunnelUrl", ""),
-		"tailscaleUrl":                 stringOr(raw, "tailscaleUrl", ""),
+	requireLogin := auth.LoginRequiredFor(h.Repo, r)
+	out := map[string]any{
+		"requireLogin":                 requireLogin,
 		"authenticated":                auth.SessionValid(r),
 		"appName":                      stringOr(raw, "appName", ""),
 		"appSubtitle":                  stringOr(raw, "appSubtitle", ""),
@@ -262,7 +281,15 @@ func (h *DashboardHandler) HandleRequireLogin(w http.ResponseWriter, r *http.Req
 		"footerText":                   stringOr(raw, "footerText", ""),
 		"accentColor":                  stringOr(raw, "accentColor", ""),
 		"loginCardStyle":               stringOr(raw, "loginCardStyle", "glass"),
-	})
+	}
+	if !requireLogin || auth.SessionValid(r) {
+		// Where the dashboard is reachable from outside is not for visitors.
+		out["tunnelDashboardAccess"] = boolOr(raw, "tunnelDashboardAccess", false)
+		out["tunnelUrl"] = stringOr(raw, "tunnelUrl", "")
+		out["tailscaleUrl"] = stringOr(raw, "tailscaleUrl", "")
+	}
+	noStore(w)
+	handlerutil.WriteJSON(w, http.StatusOK, out)
 }
 
 func settingsOrEmpty(h *DashboardHandler) map[string]any {
@@ -316,6 +343,10 @@ func ssoPasswordDisabled(raw map[string]any) (string, bool) {
 	switch mode {
 	case "sso", "saml", "oidc":
 	default:
+		return "", false
+	}
+	// With nobody on the SSO allowlist, password login is the only way in.
+	if !sso.AllowlistConfigured(raw) {
 		return "", false
 	}
 	if ssoTypeOf(raw, mode) == "saml" {

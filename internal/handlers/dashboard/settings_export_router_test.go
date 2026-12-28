@@ -20,7 +20,7 @@ func TestHandleExportDatabase_PasswordHeaderReachesTheRealRoute(t *testing.T) {
 
 	repo, cleanup := setupSettingsTestDB(t)
 	defer cleanup()
-	router := setupTestRouter(repo)
+	router := setupAnonymousRouter(repo)
 	storePassword(t, repo, "correct-horse")
 
 	t.Run("correct password header is accepted", func(t *testing.T) {

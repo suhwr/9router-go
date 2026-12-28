@@ -31,7 +31,7 @@ func createProviderNodeStatus(t *testing.T, baseURL string) int {
 	req := httptest.NewRequest(http.MethodPost, "/api/provider-nodes", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	r.ServeHTTP(rec, confirmed(req))
 	return rec.Code
 }
 

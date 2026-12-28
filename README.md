@@ -182,12 +182,11 @@ Claude Code / Codex / OpenClaw / Cursor / Cline Settings:
 **Alternatives:**
 
 ```bash
-# Docker — no build needed
-docker run -d --name 9router-go --restart unless-stopped \
-  -p 20130:20130 -v "$HOME/.9router:/data" \
-  -e PORT=20130 -e DATA_DIR=/data \
-  -e INITIAL_PASSWORD=your-secure-password \
-  luqmenul/9router-go:latest
+# Docker — built from this repository, reachable on this machine only
+git clone https://github.com/suhwr/9router-go && cd 9router-go
+echo "ROUTER_MASTER_KEY=$(openssl rand -base64 32)" >> .env   # keep a copy
+make docker
+docker compose exec 9router-go 9router-go reset-password     # prints the first password
 
 # Manual download — pick your file, no command line guesswork:
 # Windows → .exe | Mac M1+ → darwin-arm64 | Mac Intel → darwin-amd64
@@ -304,7 +303,7 @@ separately and are never offered to a normal install:
 One-line install of the newest experimental build (no Docker, no build):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/luqman-v1/9router-go/main/install.sh \
+curl -fsSL https://raw.githubusercontent.com/suhwr/9router-go/main/install.sh \
   | VERSION=exp bash
 # CPU without AVX? add VARIANT=noavx, or use install-noavx.sh with VERSION=exp.
 ```
@@ -510,6 +509,7 @@ Repository references:
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — routing, providers, runtime layout
 - [`DATABASE.md`](DATABASE.md) — SQLite/PostgreSQL schema & operator contract
+- [`docs/SECURITY_HARDENING.md`](docs/SECURITY_HARDENING.md): safe defaults, what is encrypted, recovery commands, signed updates
 - [`ROADMAP.md`](ROADMAP.md) — proposals only, not current behavior
 - [`CHANGELOG.md`](CHANGELOG.md) — release history (Go **v1.9.17**, upstream baseline `decolua/9router`). Work merged since the last tag lives in [`.changes/`](.changes/) and is folded in at the next release; the dashboard's changelog modal shows both. Check what you are running with `9router-go version`.
 - [`docs/TELEGRAM_RELEASE_NOTIFICATIONS.md`](docs/TELEGRAM_RELEASE_NOTIFICATIONS.md) — one-time setup for the release notice posted to Telegram

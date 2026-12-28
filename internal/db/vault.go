@@ -45,6 +45,8 @@ var providerSpecificSecretFields = []string{
 	// the site's document path answers the router or challenges it.
 	"deepSeekCookie",
 	"firebaseIdToken",
+	// A proxy address may carry the proxy's password.
+	"connectionProxyUrl",
 }
 
 var slotFields = map[string][]string{
@@ -64,7 +66,12 @@ var SealedSlots = []string{SlotSecret, SlotToken, SlotRefresh}
 
 const sealedColumns = `secretWrappedDEK, secretCiphertext, tokenWrappedDEK, tokenCiphertext, refreshWrappedDEK, refreshCiphertext`
 
-func (r *Repo) SetVault(v *vault.Vault) { r.vault.Store(v) }
+// SetVault installs the vault and drops settings parsed without it.
+func (r *Repo) SetVault(v *vault.Vault) {
+	r.vault.Store(v)
+	r.settingsCache.Store(nil)
+	r.rawSettingsCache.Store(nil)
+}
 
 func (r *Repo) Vault() *vault.Vault {
 	v, _ := r.vault.Load().(*vault.Vault)
@@ -194,70 +201,45 @@ func (r *Repo) VaultCounts(ctx context.Context) (sealed, plaintext int, err erro
 	return sealed, plaintext, nil
 }
 
-func (r *Repo) RewrapConnectionDEKs(ctx context.Context, v *vault.Vault, newMasterKey []byte) (rewrapped int, failures []string, err error) {
-	if v == nil || !v.Enabled() {
-		return 0, nil, vault.ErrDisabled
-	}
-	rows, err := r.db.QueryContext(ctx, `SELECT id, `+sealedColumns+` FROM providerConnections
+// rewrapConnections moves the wrapped keys of every provider credential to
+// newKey. The ciphertext columns are never written: writing them back would
+// race a token refresh and destroy the newer credential.
+func (r *Repo) rewrapConnections(ctx context.Context, tx *sql.Tx, v *vault.Vault, newKey []byte) (moved int, failures []string, err error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, secretWrappedDEK, tokenWrappedDEK, refreshWrappedDEK FROM providerConnections
 		WHERE secretWrappedDEK <> '' OR tokenWrappedDEK <> '' OR refreshWrappedDEK <> ''`)
 	if err != nil {
-		return 0, nil, fmt.Errorf("rewrap connection DEKs: %w", err)
+		return 0, nil, fmt.Errorf("rotate master key: read connections: %w", err)
 	}
 	type target struct{ id, slot, wrapped string }
 	var targets []target
 	for rows.Next() {
-		var (
-			id                             string
-			secretDEK, secretCT, tokenDEK  string
-			tokenCT, refreshDEK, refreshCT string
-		)
-		if err = rows.Scan(&id, &secretDEK, &secretCT, &tokenDEK, &tokenCT, &refreshDEK, &refreshCT); err != nil {
+		var id string
+		var wrapped [3]string
+		if err := rows.Scan(&id, &wrapped[0], &wrapped[1], &wrapped[2]); err != nil {
 			rows.Close()
-			return 0, nil, fmt.Errorf("rewrap connection DEKs: scan: %w", err)
+			return 0, nil, fmt.Errorf("rotate master key: read connections: %w", err)
 		}
-		for i, wrapped := range []string{secretDEK, tokenDEK, refreshDEK} {
-			if wrapped != "" {
-				targets = append(targets, target{id: id, slot: SealedSlots[i], wrapped: wrapped})
+		for i, slot := range SealedSlots {
+			if wrapped[i] != "" {
+				targets = append(targets, target{id: id, slot: slot, wrapped: wrapped[i]})
 			}
 		}
 	}
-	if err = rows.Err(); err != nil {
-		rows.Close()
-		return 0, nil, fmt.Errorf("rewrap connection DEKs: %w", err)
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return 0, nil, fmt.Errorf("rotate master key: read connections: %w", err)
 	}
-	rows.Close()
-
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, nil, fmt.Errorf("rewrap connection DEKs: begin tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	pending := make([]target, 0, len(targets))
 	for _, t := range targets {
-		wrapped, rewrapErr := v.Rewrap(t.wrapped, newMasterKey)
-		if rewrapErr != nil {
+		wrapped, err := v.Rewrap(t.wrapped, newKey)
+		if err != nil {
 			failures = append(failures, t.id+"/"+t.slot)
 			continue
 		}
-		pending = append(pending, target{id: t.id, slot: t.slot, wrapped: wrapped})
-	}
-	if len(failures) > 0 {
-		// Fail atomically rather than leaving half the rows under the new key
-		// and half under the old key.
-		return 0, failures, nil
-	}
-	for _, t := range pending {
-		col := t.slot + "WrappedDEK"
-		if _, execErr := tx.ExecContext(ctx, `UPDATE providerConnections SET `+col+` = ? WHERE id = ?`, t.wrapped, t.id); execErr != nil {
-			return 0, append(failures, t.id+"/"+t.slot), fmt.Errorf("rewrap connection DEKs: update %s/%s: %w", t.id, t.slot, execErr)
+		if _, err := tx.ExecContext(ctx, `UPDATE providerConnections SET `+slotColumns[t.slot][0]+` = ? WHERE id = ?`, wrapped, t.id); err != nil {
+			return 0, nil, fmt.Errorf("rotate master key: update %s/%s: %w", t.id, t.slot, err)
 		}
-		rewrapped++
+		moved++
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, nil, fmt.Errorf("rewrap connection DEKs: commit: %w", err)
-	}
-	return rewrapped, failures, nil
+	return moved, failures, nil
 }
 
 // ConnectionIsSealed reports whether any credential of the row is encrypted.

@@ -5,10 +5,10 @@
   import Toggle from '../lib/ui/Toggle.svelte'
   import Modal from '../lib/ui/Modal.svelte'
   import Button from '../lib/ui/Button.svelte'
-  import Input from '../lib/ui/Input.svelte'
   import { api, getAuthHeaders, responseErrorMessage, type DatabaseStats, type Settings } from '../api/client'
   import { isCompactUnitsEnabled, isProviderTogglePersistent, setCompactUnits, setProviderTogglePersistent } from '../lib/compactNumber'
-  import { oidcClientSecretUpdate } from '../lib/oidcSettings'
+  import { fetchConfirmed } from '../api/stepUp'
+  import { allowedUsersText, oidcClientSecretUpdate } from '../lib/oidcSettings'
   import { isAdvancedSettingsVisible, setAdvancedSettingsVisible, ANIMATION_LEVELS, getAnimationLevel, setAnimationLevel } from '../lib/displayPrefs'
   import {
     isFavoritesEnabled,
@@ -44,7 +44,7 @@
   }: Props = $props()
 
   // General Settings State
-  let requireLogin = $state(false)
+  let requireLogin = $state(true)
   let sessionTimeout = $state('24h')
   let observabilityMode = $state<'full' | 'errors_only' | 'off'>('full')
   let retentionDays = $state<number>(7)
@@ -164,6 +164,7 @@
   let samlEntryPoint = $state('')
   let samlIssuer = $state('')
   let samlCert = $state('')
+  let ssoAllowedUsers = $state('')
   let samlLoginLabel = $state('Sign in with SAML SSO')
 
   // Save states
@@ -174,13 +175,12 @@
   let isDownloadingBackup = $state(false)
   let isImportingBackup = $state(false)
   let fileInput: HTMLInputElement | null = $state(null)
-  let dbPassword = $state('')
   let dbAuthOpen = $state(false)
   let pendingImportFile: File | null = $state(null)
 
   $effect(() => {
     if (settings) {
-      requireLogin = !!settings.requireLogin
+      requireLogin = settings.requireLogin !== false
       if (settings.observabilityMode === 'full' || settings.observabilityMode === 'errors_only' || settings.observabilityMode === 'off') {
         observabilityMode = settings.observabilityMode
       }
@@ -220,6 +220,7 @@
       if (typeof settings.samlEntryPoint === 'string') samlEntryPoint = settings.samlEntryPoint
       if (typeof settings.samlIssuer === 'string') samlIssuer = settings.samlIssuer
       if (typeof settings.samlCert === 'string') samlCert = settings.samlCert
+      ssoAllowedUsers = allowedUsersText(settings.ssoAllowedUsers)
       if (typeof settings.samlLoginLabel === 'string') samlLoginLabel = settings.samlLoginLabel
 
       // Feature Visibility
@@ -244,7 +245,7 @@
     try {
       const s = await api.getSettings()
       if (s) {
-        requireLogin = !!s.requireLogin
+        requireLogin = s.requireLogin !== false
         if (s.sessionTimeout) sessionTimeout = String(s.sessionTimeout)
         if (s.fallbackStrategy) fallbackStrategy = String(s.fallbackStrategy)
         if (typeof s.stickyRoundRobinLimit === 'number') stickyRoundRobinLimit = s.stickyRoundRobinLimit
@@ -281,6 +282,7 @@
         if (s.samlEntryPoint) samlEntryPoint = String(s.samlEntryPoint)
         if (s.samlIssuer) samlIssuer = String(s.samlIssuer)
         if (s.samlCert) samlCert = String(s.samlCert)
+        ssoAllowedUsers = allowedUsersText(s.ssoAllowedUsers)
         if (s.samlLoginLabel) samlLoginLabel = String(s.samlLoginLabel)
         applyCurrency(s.displayCurrency)
       }
@@ -440,6 +442,7 @@
         samlEntryPoint,
         samlIssuer,
         samlCert,
+        ssoAllowedUsers: ssoAllowedUsers.trim(),
         samlLoginLabel,
         displayCurrency: currencySetting(),
       })
@@ -471,8 +474,8 @@
       passwordErrorMessage = 'Passwords do not match'
       return
     }
-    if (newPassword.length < 6) {
-      passwordErrorMessage = 'Password must be at least 6 characters'
+    if (newPassword.length < 12) {
+      passwordErrorMessage = 'Password must be at least 12 characters'
       return
     }
 
@@ -495,7 +498,7 @@
     }
   }
 
-  // closeDbAuth is the single dismissal path for the password modal. Modal
+  // closeDbAuth is the single dismissal path for the backup modal. Modal
   // wires Escape, the overlay and both ✕ buttons to onClose, and an import
   // already in flight is a destructive operation the user must not be able to
   // abandon by pressing a key — dismissing the dialog would leave the POST
@@ -503,24 +506,19 @@
   function closeDbAuth() {
     if (isImportingBackup || isDownloadingBackup) return
     dbAuthOpen = false
-    dbPassword = ''
     pendingImportFile = null
   }
 
   function handleDownloadBackup() {
     if (isImportingBackup || isDownloadingBackup) return
-    dbPassword = ''
     pendingImportFile = null
     dbAuthOpen = true
   }
 
   async function runDownloadBackup() {
     isDownloadingBackup = true
-    const password = dbPassword
     try {
-      const res = await fetch('/api/settings/database', {
-        headers: { ...getAuthHeaders(), 'x-9r-password': password },
-      })
+      const res = await fetchConfirmed('/api/settings/database', { headers: getAuthHeaders() })
       if (!res.ok) {
         throw new Error(await responseErrorMessage(res, 'Failed to export database'))
       }
@@ -541,7 +539,6 @@
     } finally {
       isDownloadingBackup = false
       dbAuthOpen = false
-      dbPassword = ''
     }
   }
 
@@ -553,34 +550,29 @@
 
     target.value = ''
     pendingImportFile = file
-    dbPassword = ''
     dbAuthOpen = true
   }
 
   async function runImportBackup() {
     const file = pendingImportFile
     if (!file) return
-    // Snapshot the password before the first await: file.text() and
-    // JSON.parse() can both yield, and reading live state afterwards would let a
-    // concurrent dismissal blank the credential the request is authorized with.
-    const password = dbPassword
     isImportingBackup = true
     try {
       let res: Response
       const isZip = file.name.endsWith('.zip') || file.type === 'application/zip'
       if (isZip) {
         const buffer = await file.arrayBuffer()
-        res = await fetch('/api/settings/database', {
+        res = await fetchConfirmed('/api/settings/database', {
           method: 'POST',
-          headers: { ...getAuthHeaders(), 'x-9r-password': password, 'Content-Type': 'application/zip' },
+          headers: { ...getAuthHeaders(), 'Content-Type': 'application/zip' },
           body: buffer,
         })
       } else {
         const raw = await file.text()
         const payload = JSON.parse(raw)
-        res = await fetch('/api/settings/database', {
+        res = await fetchConfirmed('/api/settings/database', {
           method: 'POST',
-          headers: { ...getAuthHeaders(), 'x-9r-password': password, 'Content-Type': 'application/json' },
+          headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         })
       }
@@ -595,7 +587,6 @@
       isImportingBackup = false
       pendingImportFile = null
       dbAuthOpen = false
-      dbPassword = ''
     }
   }
 
@@ -878,7 +869,7 @@
                   type={showCurrPwd ? "text" : "password"}
 
                   bind:value={currentPassword}
-                  placeholder="123456"
+                  placeholder="Current password"
                   class="w-full px-3 py-1.5 rounded-lg bg-bg border border-border text-xs font-mono text-text-main focus:outline-none focus:border-brand-500"
                   required
                 />
@@ -966,6 +957,7 @@
       bind:samlEntryPoint
       bind:samlIssuer
       bind:samlCert
+      bind:ssoAllowedUsers
     />
     <RoutingStrategyCard
       bind:fallbackStrategy
@@ -1455,14 +1447,8 @@
         <p class="text-text-muted">
           {pendingImportFile
             ? `Import "${pendingImportFile.name}"? This will overwrite existing server data.`
-            : 'Download a full backup of the dashboard database (.json file)?'}
+            : 'Download a backup of the dashboard database (.json file)? Provider keys in it stay encrypted: to restore them elsewhere, that gateway needs the same master key.'}
         </p>
-        <Input
-          type="password"
-          label="Dashboard password"
-          placeholder="Enter password to authorize"
-          bind:value={dbPassword}
-        />
       </div>
       {#snippet footer()}
         <Button variant="ghost" onclick={closeDbAuth} disabled={isImportingBackup || isDownloadingBackup}>

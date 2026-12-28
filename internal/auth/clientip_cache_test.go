@@ -13,7 +13,7 @@ func TestLoginClientIPTrustedProxyXFFHop(t *testing.T) {
 	t.Setenv("TRUST_PROXY", "true")
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
 	req.RemoteAddr = "127.0.0.1:45678"
-	req.Header.Set("X-Forwarded-For", "203.0.113.9, 10.0.0.2")
+	req.Header.Set("X-Forwarded-For", "203.0.113.9, 127.0.0.1")
 	if got := LoginClientIP(req); got != "203.0.113.9" {
 		t.Errorf("TRUST_PROXY loopback peer + XFF hop must resolve to the client hop, got %q", got)
 	}

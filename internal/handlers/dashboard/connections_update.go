@@ -384,6 +384,13 @@ func (h *DashboardHandler) HandleUpdateConnection(w http.ResponseWriter, r *http
 			}
 		}
 
+		// The stored key goes wherever this row points, and prompts go to
+		// whoever owns the key, so changing either needs more than a session.
+		before := map[string]any{}
+		_ = json.Unmarshal([]byte(existing.Data), &before)
+		if (destinationChanged(before, dataMap) || db.ConnectionSecretsReplaced(before, dataMap)) && !h.requireStepUp(w, r) {
+			return
+		}
 		if b, err := json.Marshal(dataMap); err == nil {
 			dataStr = string(b)
 		}

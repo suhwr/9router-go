@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -20,6 +19,7 @@ import (
 	"9router/proxy/internal/proxy"
 	"9router/proxy/internal/proxy/cursorsession"
 
+	"9router/proxy/internal/childenv"
 	_ "modernc.org/sqlite"
 )
 
@@ -213,7 +213,7 @@ func (h *OAuthHandler) HandleCursorAutoImport(w http.ResponseWriter, r *http.Req
 // readCursorSafeStoragePassword reads the Cursor Safe Storage keychain
 // password on macOS (upstream readCursorSafeStoragePassword).
 func readCursorSafeStoragePassword(ctx context.Context) (string, error) {
-	out, err := exec.CommandContext(ctx, "security", "find-generic-password",
+	out, err := childenv.Command(ctx, "security", "find-generic-password",
 		"-s", "Cursor Safe Storage", "-a", "Cursor", "-w").Output()
 	if err != nil {
 		return "", fmt.Errorf("read the Cursor Safe Storage keychain item: %w", err)

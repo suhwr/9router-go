@@ -20,10 +20,10 @@ import (
 var CurrentVersion = "1.9.21"
 
 // DefaultUpdateURL is the primary remote version manifest URL.
-var DefaultUpdateURL = "https://raw.githubusercontent.com/luqman-v1/9router-go/main/version.json"
+var DefaultUpdateURL = "https://raw.githubusercontent.com/suhwr/9router-go/main/version.json"
 
 // DefaultGitHubRepo is the repository for GitHub Releases API fallback.
-var DefaultGitHubRepo = "luqman-v1/9router-go"
+var DefaultGitHubRepo = "suhwr/9router-go"
 
 // DefaultCheckInterval is the periodic background update check interval (6 hours).
 const DefaultCheckInterval = 6 * time.Hour
@@ -305,8 +305,13 @@ func runCheckCycle(ctx context.Context) {
 	}
 
 	if IsAutoUpdateEnabled() || os.Getenv("AUTO_UPDATE") == "true" {
+		if !UnattendedUpdatesAllowed() {
+			log.Warn("updater", "auto-update skipped: this build has no release signing key, so nobody vouches for the file — run '9router-go update' yourself",
+				"latest", info.LatestVersion)
+			return
+		}
 		log.Info("updater", "auto-update is enabled — applying update...", "version", info.LatestVersion)
-		if err := PerformSelfUpdate(info.DownloadURL, info.SHA256); err != nil {
+		if err := InstallUpdate(ctx, info); err != nil {
 			log.Error("updater", "auto-update download/apply failed", "error", err)
 		} else {
 			log.Info("updater", "auto-update applied successfully! Restarting process...")

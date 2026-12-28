@@ -128,7 +128,7 @@ func ResolveShortID(custom string) string {
 }
 
 func ensureTunnelDir() error {
-	return os.MkdirAll(tunnelDir(), 0o755)
+	return os.MkdirAll(tunnelDir(), 0o700)
 }
 
 // LoadState reads the persisted identity. A missing or corrupt file is not an

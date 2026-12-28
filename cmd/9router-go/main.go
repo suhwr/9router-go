@@ -136,6 +136,8 @@ func buildApp(self string) *cli.App {
 			connectCommand(),
 			resetPasswordCommand(),
 			exportKeysCommand(),
+			disableTotpCommand(),
+			openBackupCommand(),
 			{
 				Name:  "version",
 				Usage: "Display version details and check for updates",
@@ -169,7 +171,7 @@ func buildApp(self string) *cli.App {
 						return nil
 					}
 					fmt.Printf("Downloading update v%s...\n", info.LatestVersion)
-					if err := updater.PerformSelfUpdate(info.DownloadURL, info.SHA256); err != nil {
+					if err := updater.InstallUpdate(cCtx.Context, info); err != nil {
 						return fmt.Errorf("update failed: %w", err)
 					}
 					fmt.Println("✅ 9router-go updated successfully!")

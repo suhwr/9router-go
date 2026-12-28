@@ -1,12 +1,12 @@
 package browserlogin
 
 import (
+	"9router/proxy/internal/childenv"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -85,7 +85,7 @@ func RunDeepSeek(ctx context.Context) (*DeepSeekResult, error) {
 		return nil, fmt.Errorf("allocate a debugging port: %w", err)
 	}
 
-	command := exec.CommandContext(ctx, binary,
+	command := childenv.Command(ctx, binary,
 		fmt.Sprintf("--user-data-dir=%s", profile),
 		fmt.Sprintf("--remote-debugging-port=%d", port),
 		"--no-first-run",

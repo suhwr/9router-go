@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"9router/proxy/internal/childenv"
 	"9router/proxy/internal/proc"
 )
 
@@ -236,7 +238,7 @@ func hasCron() bool {
 }
 
 var run = func(name string, args ...string) (string, error) {
-	cmd := exec.Command(name, args...)
+	cmd := childenv.Command(context.Background(), name, args...)
 	hideCommandWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

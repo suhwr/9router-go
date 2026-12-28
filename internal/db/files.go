@@ -20,16 +20,34 @@ type File struct {
 
 var (
 	ErrFileNotFound  = errors.New("file not found")
+	ErrFilesFull     = errors.New("file storage of this key is full")
 	ErrBatchNotFound = errors.New("batch not found or not cancellable")
 	fileIDSeq        int64
 )
 
+// MaxStoredFileBytes is what one gateway key may keep in uploaded files.
+const MaxStoredFileBytes = 1 << 30
+
+// SaveFile stores f, or returns ErrFilesFull when its key has no room left.
+// Uploads that arrive together can pass the check together, so the limit can be
+// exceeded by those few files.
 func (r *Repo) SaveFile(ctx context.Context, f *File) error {
+	var used int64
+	if err := r.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(bytes), 0) FROM files WHERE api_key_id = ?`, f.APIKeyID).Scan(&used); err != nil {
+		return fmt.Errorf("measure stored files: %w", err)
+	}
+	if used+f.Bytes > MaxStoredFileBytes {
+		return ErrFilesFull
+	}
 	const q = `
 		INSERT INTO files (id, api_key_id, filename, bytes, purpose, created_at, content)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 	`
-	_, err := r.db.ExecContext(ctx, q, f.ID, f.APIKeyID, f.Filename, f.Bytes, f.Purpose, f.CreatedAt, f.Content)
+	content, err := r.sealBytes(filePurpose, f.Content)
+	if err != nil {
+		return fmt.Errorf("save file: %w", err)
+	}
+	_, err = r.db.ExecContext(ctx, q, f.ID, f.APIKeyID, f.Filename, f.Bytes, f.Purpose, f.CreatedAt, content)
 	return err
 }
 
@@ -51,7 +69,10 @@ func (r *Repo) GetFileContentForKey(ctx context.Context, id, apiKeyID string) ([
 	if isNoRows(err) {
 		return nil, ErrFileNotFound
 	}
-	return content, err
+	if err != nil {
+		return nil, err
+	}
+	return r.openBytes(filePurpose, content)
 }
 
 func (r *Repo) GetFileContent(ctx context.Context, id string) ([]byte, error) {
@@ -61,7 +82,10 @@ func (r *Repo) GetFileContent(ctx context.Context, id string) ([]byte, error) {
 	if isNoRows(err) {
 		return nil, ErrFileNotFound
 	}
-	return content, err
+	if err != nil {
+		return nil, err
+	}
+	return r.openBytes(filePurpose, content)
 }
 
 func (r *Repo) ListFilesForKey(ctx context.Context, apiKeyID, purpose string) ([]*File, error) {

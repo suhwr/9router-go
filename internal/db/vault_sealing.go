@@ -377,6 +377,24 @@ func RedactConnectionSecrets(fields map[string]any) bool {
 	return removed
 }
 
+// ConnectionSecretsReplaced reports whether after carries a credential that
+// before did not have in the same place.
+func ConnectionSecretsReplaced(before, after map[string]any) bool {
+	names := slices.Clone(providerSpecificSecretFields)
+	for _, slot := range SealedSlots {
+		names = append(names, slotFields[slot]...)
+	}
+	differs := func(from, to map[string]any) bool {
+		return slices.ContainsFunc(names, func(name string) bool {
+			next, _ := to[name].(string)
+			return next != "" && next != from[name]
+		})
+	}
+	beforePSD, _ := before["providerSpecificData"].(map[string]any)
+	afterPSD, _ := after["providerSpecificData"].(map[string]any)
+	return differs(before, after) || differs(beforePSD, afterPSD)
+}
+
 // CopyConnectionSecrets fills credentials missing from dst with those in src.
 func CopyConnectionSecrets(dst, src map[string]any) {
 	fill := func(to, from map[string]any, name string) {

@@ -48,10 +48,11 @@ const (
 	ConnKeepAlive = "keep-alive"
 )
 
-// Default File Permissions
+// Default file permissions. Data, logs and configs hold keys or prompts, so
+// only the gateway's own user may read them.
 const (
-	FilePermDir  = 0755
-	FilePermFile = 0644
+	FilePermDir  = 0700
+	FilePermFile = 0600
 	FilePermKey  = 0600
 )
 

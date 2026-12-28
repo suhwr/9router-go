@@ -50,7 +50,7 @@ func TestDashboardSecurityLockoutsRouteIsMounted(t *testing.T) {
 func TestDashboardSecurityLockoutsRejectEngineAPIKey(t *testing.T) {
 	env := newEnv(t)
 
-	res := env.Get(t, "/api/security/lockouts")
+	res := env.Get(t, "/api/security/lockouts", WithAPIKey(testAPIKey))
 	if res.Status != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want %d — an engine client API key must not reach the lockout surface", res.Status, http.StatusUnauthorized)
 	}

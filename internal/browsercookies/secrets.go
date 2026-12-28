@@ -1,9 +1,9 @@
 package browsercookies
 
 import (
+	"9router/proxy/internal/childenv"
 	"context"
 	"os"
-	"os/exec"
 	"runtime"
 	"strings"
 )
@@ -65,7 +65,7 @@ func keychainPassword(service string) string {
 }
 
 var runCommand = func(name string, args ...string) (string, error) {
-	out, err := exec.Command(name, args...).Output()
+	out, err := childenv.Command(context.Background(), name, args...).Output()
 	if err != nil {
 		return "", err
 	}

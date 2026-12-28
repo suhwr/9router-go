@@ -165,7 +165,21 @@ jobs:
         env:
           CGO_ENABLED: "0"
           GOAMD64: v1
+          RELEASE_PUBLIC_KEY: ${{ vars.RELEASE_PUBLIC_KEY }}
         run: make cross
+
+      # The checksums sit next to the binaries, so they only catch a broken
+      # download. The signature proves the files came from this workflow; see
+      # scripts/sign-release.sh for how to create the key.
+      - name: Sign the binaries
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "$RELEASE_SIGNING_KEY" ]; then
+            echo "::warning::RELEASE_SIGNING_KEY is not set; this release is unsigned."
+            exit 0
+          fi
+          bash scripts/sign-release.sh "$(cat VERSION)" SHA256SUMS.txt
 
       - name: Generate changelog
         run: |
@@ -295,6 +309,7 @@ jobs:
             9router-go-tray-windows-amd64.exe
             9router-go-android-arm64
             SHA256SUMS.txt
+            *.sig
           body_path: /tmp/notes.md
           generate_release_notes: false
         env:

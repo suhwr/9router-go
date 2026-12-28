@@ -196,8 +196,18 @@ func TestHandleUpdateSettings_PasswordChange(t *testing.T) {
 		t.Fatalf("expected 200 for settings update, got %d: %s", rec.Code, rec.Body.String())
 	}
 
+	// Without INITIAL_PASSWORD, the well-known "123456" password must not set a password.
+	t.Setenv("INITIAL_PASSWORD", "")
+	req = httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"newPassword":"s3cret-pass-one","currentPassword":"123456"}`))
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when INITIAL_PASSWORD is unset and default password supplied, got %d: %s", rec.Code, rec.Body.String())
+	}
+
 	// First-time password set: requires the configured initial password.
-	req = httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"newPassword":"s3cret-pass","currentPassword":"`+defaultInitialPassword+`"}`))
+	t.Setenv("INITIAL_PASSWORD", "init-pass-123")
+	req = httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"newPassword":"s3cret-pass-one","currentPassword":"init-pass-123"}`))
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -212,10 +222,10 @@ func TestHandleUpdateSettings_PasswordChange(t *testing.T) {
 	if hash == "" {
 		t.Fatal("expected a stored password hash")
 	}
-	if hash == "s3cret-pass" {
+	if hash == "s3cret-pass-one" {
 		t.Fatal("password must be stored hashed, not plaintext")
 	}
-	if !strings.HasPrefix(hash, "$argon2id$") || !auth.VerifyPassword("s3cret-pass", hash) {
+	if !strings.HasPrefix(hash, "$argon2id$") || !auth.VerifyPassword("s3cret-pass-one", hash) {
 		t.Error("the stored verifier is not Argon2id for the new password")
 	}
 
@@ -240,17 +250,17 @@ func TestHandleUpdateSettings_PasswordChange(t *testing.T) {
 	}
 
 	// Correct current password rotates the hash.
-	req = httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"newPassword":"rotated-pass","currentPassword":"s3cret-pass"}`))
+	req = httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"newPassword":"rotated-pass-two","currentPassword":"s3cret-pass-one"}`))
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Errorf("expected 200 for password rotation, got %d: %s", rec.Code, rec.Body.String())
 	}
 	h := &DashboardHandler{Repo: repo}
-	if !h.verifyDashboardPassword("rotated-pass") {
+	if !h.verifyDashboardPassword("rotated-pass-two") {
 		t.Error("rotated password should verify")
 	}
-	if h.verifyDashboardPassword("s3cret-pass") {
+	if h.verifyDashboardPassword("s3cret-pass-one") {
 		t.Error("old password should no longer verify")
 	}
 	if h.verifyDashboardPassword("") {
@@ -261,7 +271,7 @@ func TestHandleUpdateSettings_PasswordChange(t *testing.T) {
 func TestHandleExportDatabase_RequiresPassword(t *testing.T) {
 	repo, cleanup := setupSettingsTestDB(t)
 	defer cleanup()
-	router := setupTestRouter(repo)
+	router := setupAnonymousRouter(repo)
 
 	// No password configured and no INITIAL_PASSWORD → reject.
 	req := httptest.NewRequest(http.MethodGet, "/api/settings/database", nil)
@@ -749,7 +759,7 @@ func TestHandleImportDatabase_ClientContract(t *testing.T) {
 	}
 
 	// Once a password is set, the x-9r-password header must authorize too.
-	hash, err := bcrypt.GenerateFromPassword([]byte("s3cret-pass"), bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte("s3cret-pass-one"), bcrypt.DefaultCost)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -760,7 +770,7 @@ func TestHandleImportDatabase_ClientContract(t *testing.T) {
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/settings/database", strings.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(passwordHeader, "s3cret-pass")
+	req.Header.Set(passwordHeader, "s3cret-pass-one")
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("password header should authorize import: %d %s", rec.Code, rec.Body.String())
@@ -780,7 +790,7 @@ func TestHandleImportDatabase_ClientContract(t *testing.T) {
 	}{
 		{"wrong password", "wrong"},
 		// The upstream default must not authorize once a password is stored.
-		{"default password", defaultInitialPassword},
+		{"default password", "123456"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec = httptest.NewRecorder()

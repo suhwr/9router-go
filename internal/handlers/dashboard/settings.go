@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"crypto/subtle"
-	"database/sql"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -16,8 +15,10 @@ import (
 	"9router/proxy/internal/db"
 	"9router/proxy/internal/handlers/sso"
 	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/log"
 	"9router/proxy/internal/pricing"
 	"9router/proxy/internal/resilience"
+	"9router/proxy/internal/secretpolicy"
 	"9router/proxy/internal/thinking"
 )
 
@@ -27,9 +28,6 @@ const (
 	proxyDefaultURL = "https://google.com/"
 	proxyMaxTimeout = 30 * time.Second
 	proxyTimeout    = 8 * time.Second
-	// defaultInitialPassword mirrors upstream DEFAULT_PASSWORD ("123456"):
-	// accepted when no bcrypt hash is stored and INITIAL_PASSWORD is unset.
-	defaultInitialPassword = "123456"
 )
 
 var protectedSettingKeys = []string{"password", "tokenVersion", "mitmSudoEncrypted", "ssoLastTestOk", "audit_chain_key"}
@@ -104,6 +102,29 @@ func (h *DashboardHandler) HandleUpdateSettings(w http.ResponseWriter, r *http.R
 		}
 	}
 
+	// A blank secret in the payload means "not present here", not "clear
+	// it": the SSO form sends oidcClientSecret only when the operator typed
+	// a new value, and a client that sends "" must not wipe the stored
+	// secret and silently break OIDC (issue #1749). UpdateSettingsRaw merges
+	// key by key, so the blank key has to be dropped before the write. The
+	// import path guards the same keys the same way (importDatabase).
+	// `password` is in secretSettingKeys too, but the protected-key check
+	// above already rejects any payload carrying it, so in practice this
+	// loop only ever drops a blank oidcClientSecret.
+	for _, key := range secretSettingKeys {
+		if s, ok := updates[key].(string); ok && strings.TrimSpace(s) == "" {
+			delete(updates, key)
+		}
+	}
+	current := settingsOrEmpty(h)
+	if submitted, ok := updates["outboundProxyUrl"].(string); ok {
+		stored, _ := current["outboundProxyUrl"].(string)
+		updates["outboundProxyUrl"] = restoreURLPassword(submitted, stored)
+	}
+	if changesSensitiveSetting(current, updates) && !h.requireStepUp(w, r) {
+		return
+	}
+
 	// The session lifetime is a closed set the dropdown owns; reject an unknown
 	// value before it is stored and later read back as a blank select.
 	if raw, ok := updates["sessionTimeout"]; ok {
@@ -134,7 +155,17 @@ func (h *DashboardHandler) HandleUpdateSettings(w http.ResponseWriter, r *http.R
 		if claims := auth.SessionClaimSet(r); claims != nil {
 			extra = *claims
 		}
+		ip := auth.LoginClientKey(r)
+		done, retryAfter, ok := auth.BeginLogin(ip)
+		if !ok {
+			writeLoginLocked(w, retryAfter)
+			return
+		}
+		defer done()
 		if err := h.changeDashboardPassword(currentPassword, newPassword); err != nil {
+			if errors.Is(err, errWrongCurrentPassword) {
+				auth.RecordLoginFail(ip)
+			}
 			handlerutil.WriteJSONError(w, http.StatusUnauthorized, err.Error())
 			return
 		}
@@ -147,6 +178,7 @@ func (h *DashboardHandler) HandleUpdateSettings(w http.ResponseWriter, r *http.R
 		}
 		if token, signErr := auth.SignWith(auth.Secret(), time.Now(), extra, ttl); signErr == nil {
 			auth.SetCookie(w, r, token, ttl)
+			auth.GrantStepUp(w, r, token)
 		}
 	} else {
 		delete(updates, "currentPassword")
@@ -197,20 +229,6 @@ func (h *DashboardHandler) HandleUpdateSettings(w http.ResponseWriter, r *http.R
 	// is read before the write so the path is known, and the file is removed
 	// only after the write succeeds: a failed write must leave the stored logo
 	// and its file in agreement, not one pointing at a deleted asset.
-	// A blank secret in the payload means "not present here", not "clear
-	// it": the SSO form sends oidcClientSecret only when the operator typed
-	// a new value, and a client that sends "" must not wipe the stored
-	// secret and silently break OIDC (issue #1749). UpdateSettingsRaw merges
-	// key by key, so the blank key has to be dropped before the write. The
-	// import path guards the same keys the same way (importDatabase).
-	// `password` is in secretSettingKeys too, but the protected-key check
-	// above already rejects any payload carrying it, so in practice this
-	// loop only ever drops a blank oidcClientSecret.
-	for _, key := range secretSettingKeys {
-		if s, ok := updates[key].(string); ok && strings.TrimSpace(s) == "" {
-			delete(updates, key)
-		}
-	}
 	// SSO-only gate (9router-pro v0.5.109-pro.16): an SSO-only mode or any
 	// IdP-field change must describe a configuration that passed a
 	// connection test, because the write can disable password login and lock
@@ -253,6 +271,7 @@ func (h *DashboardHandler) HandleUpdateSettings(w http.ResponseWriter, r *http.R
 			ttl := auth.SessionTTL(h.Repo)
 			if token, signErr := auth.SignWith(auth.Secret(), time.Now(), *claims, ttl); signErr == nil {
 				auth.SetCookie(w, r, token, ttl)
+				auth.MoveStepUp(w, r, token)
 			}
 		}
 	}
@@ -281,6 +300,8 @@ func (h *DashboardHandler) HandleUpdateSettings(w http.ResponseWriter, r *http.R
 	handlerutil.WriteJSON(w, http.StatusOK, sanitizeSettings(updated))
 }
 
+var errWrongCurrentPassword = errors.New("Invalid current password")
+
 func (h *DashboardHandler) changeDashboardPassword(currentPassword, newPassword string) error {
 	raw, err := h.Repo.GetSettingsRaw()
 	if err != nil || raw == nil {
@@ -289,19 +310,19 @@ func (h *DashboardHandler) changeDashboardPassword(currentPassword, newPassword 
 	hash, _ := raw["password"].(string)
 	if hash != "" {
 		if !auth.VerifyPassword(currentPassword, hash) {
-			return errors.New("Invalid current password")
+			return errWrongCurrentPassword
 		}
 	} else {
 		initial := config.LoadConfig().InitialPassword
 		if initial == "" {
-			initial = defaultInitialPassword
+			return errors.New("No password configured yet. Complete first-run setup from localhost, set INITIAL_PASSWORD, or run '9router-go reset-password'.")
 		}
 		if subtle.ConstantTimeCompare([]byte(currentPassword), []byte(initial)) != 1 {
-			return errors.New("Invalid current password")
+			return errWrongCurrentPassword
 		}
 	}
-	if len(newPassword) < 8 {
-		return errors.New("Password must be at least 8 characters")
+	if err := secretpolicy.CheckPassword(newPassword); err != nil {
+		return err
 	}
 
 	hashed, err := auth.HashPassword(newPassword)
@@ -318,13 +339,16 @@ func (h *DashboardHandler) changeDashboardPassword(currentPassword, newPassword 
 	}); err != nil {
 		return err
 	}
+	// Whoever copied the old secrets must not outlive the old password.
+	if _, err := auth.RotateLocalSecrets(); err != nil {
+		log.Warn("auth", "password changed, but the local secrets were not replaced", "error", err)
+	}
 	auth.SetSessionEpoch(next, auth.PasswordFingerprint(hashed))
 	return nil
 }
 
-// verifyDashboardPassword mirrors Next's verifyDashboardPassword: a stored
-// hash wins, otherwise INITIAL_PASSWORD wins, otherwise the well-known
-// "123456" default (upstream DEFAULT_PASSWORD) is accepted.
+// verifyDashboardPassword verifies against the stored hash, or INITIAL_PASSWORD
+// when no hash has been stored yet. It never accepts a hardcoded default password.
 func (h *DashboardHandler) verifyDashboardPassword(password string) bool {
 	if password == "" {
 		return false
@@ -336,7 +360,7 @@ func (h *DashboardHandler) verifyDashboardPassword(password string) bool {
 	}
 	initial := config.LoadConfig().InitialPassword
 	if initial == "" {
-		initial = defaultInitialPassword
+		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(initial), []byte(password)) == 1
 }
@@ -353,6 +377,13 @@ func (h *DashboardHandler) verifyStepUpPassword(r *http.Request, password string
 	if password == "" {
 		return false
 	}
+	return h.checkPassword(r, password, r.Header.Get(totpHeader))
+}
+
+func (h *DashboardHandler) checkPassword(r *http.Request, password, totpCode string) bool {
+	if password == "" {
+		return false
+	}
 	raw := settingsOrEmpty(h)
 	if auth.TunnelLoginBlocked(r, raw) {
 		return false
@@ -360,28 +391,21 @@ func (h *DashboardHandler) verifyStepUpPassword(r *http.Request, password string
 	if _, disabled := ssoPasswordDisabled(raw); disabled {
 		return false
 	}
-	ip := auth.LoginClientIP(r)
-	if locked, _ := auth.LoginLocked(ip); locked {
+	ip := auth.LoginClientKey(r)
+	done, _, ok := auth.BeginLogin(ip)
+	if !ok {
 		return false
 	}
+	defer done()
 	if mustChangeDefaultPassword(r, raw) || !h.verifyDashboardPassword(password) {
 		auth.RecordLoginFail(ip)
 		return false
 	}
-	if auth.TotpEnabled(h.Repo) {
-		totpCode := strings.TrimSpace(r.Header.Get("x-9r-totp"))
-		if !auth.TotpVerifyLogin(h.Repo, totpCode) {
-			auth.RecordLoginFail(ip)
-			return false
-		}
+	if auth.TotpEnabled(h.Repo) && !auth.TotpVerifyLogin(h.Repo, strings.TrimSpace(totpCode)) {
+		auth.RecordLoginFail(ip)
+		return false
 	}
 	return true
-}
-
-func (h *DashboardHandler) exportAuthorized(r *http.Request) bool {
-	return trustedRequest(r) || auth.SessionValid(r) ||
-		h.verifyStepUpPassword(r, r.Header.Get(passwordHeader)) ||
-		!auth.LoginRequiredFor(h.Repo, r)
 }
 
 func validateProviderThinking(v any) error {
@@ -502,10 +526,18 @@ func sanitizeSettings(raw map[string]any) map[string]any {
 	// ssoLastTestOk is server-managed: the dashboard neither needs it nor may
 	// read it back, so a client cannot learn (or replay) a recorded pass.
 	delete(out, sso.SSOLastTestOKKey)
+	if raw, ok := out["outboundProxyUrl"].(string); ok {
+		out["outboundProxyUrl"] = hideURLPassword(raw)
+	}
 	sanitizeNavVisibility(out)
 	sanitizeDisplayCurrency(out)
 	sanitizeWhitelabel(out)
 	out["hasPassword"] = hasPassword
+	// Unset means required. Say so, or the settings page shows the switch as
+	// off and stores that with the next save.
+	if _, ok := out["requireLogin"].(bool); !ok {
+		out["requireLogin"] = true
+	}
 	return out
 }
 
@@ -518,26 +550,4 @@ func stripSecretSettings(raw map[string]any) map[string]any {
 		delete(out, key)
 	}
 	return out
-}
-
-func readSettingsSecrets(tx *sql.Tx) (map[string]any, error) {
-	var data string
-	err := tx.QueryRow(`SELECT data FROM settings WHERE id = 1`).Scan(&data)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	raw := map[string]any{}
-	if err := json.Unmarshal([]byte(data), &raw); err != nil {
-		return nil, err
-	}
-	secrets := make(map[string]any, len(secretSettingKeys))
-	for _, key := range secretSettingKeys {
-		if v, ok := raw[key]; ok && v != nil {
-			secrets[key] = v
-		}
-	}
-	return secrets, nil
 }

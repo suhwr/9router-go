@@ -60,7 +60,7 @@ func targetFileName(target, ext string) string {
 
 func logoDir() (string, error) {
 	dir := filepath.Join(config.ResolveDataDir(), uploadsDirName)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	return dir, nil

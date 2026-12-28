@@ -23,7 +23,7 @@ func localRequest(method, path string) *http.Request {
 }
 
 func TestRequireDashboardAuth(t *testing.T) {
-	t.Setenv("JWT_SECRET", "middleware-test-secret")
+	t.Setenv("JWT_SECRET", "middleware-test-secret-0123456789abcdef")
 	t.Setenv("DATA_DIR", t.TempDir())
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
@@ -145,7 +145,7 @@ func TestRequireDashboardAuth(t *testing.T) {
 // With login ON the gate is unchanged: a session cookie or the CLI token, and
 // never a client API key.
 func TestStorageMaintenanceAdmittedWhenLoginDisabled(t *testing.T) {
-	t.Setenv("JWT_SECRET", "middleware-test-secret")
+	t.Setenv("JWT_SECRET", "middleware-test-secret-0123456789abcdef")
 	t.Setenv("DATA_DIR", t.TempDir())
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
@@ -197,7 +197,7 @@ func TestStorageMaintenanceAdmittedWhenLoginDisabled(t *testing.T) {
 // NOT part of the storage-maintenance exemption: an open install must still
 // need a session or the CLI token to export.
 func TestBackupExportStaysGatedWhenLoginDisabled(t *testing.T) {
-	t.Setenv("JWT_SECRET", "middleware-test-secret")
+	t.Setenv("JWT_SECRET", "middleware-test-secret-0123456789abcdef")
 	t.Setenv("DATA_DIR", t.TempDir())
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
@@ -217,7 +217,7 @@ func TestBackupExportStaysGatedWhenLoginDisabled(t *testing.T) {
 }
 
 func TestRequireConsoleLogAuth(t *testing.T) {
-	t.Setenv("JWT_SECRET", "middleware-test-secret")
+	t.Setenv("JWT_SECRET", "middleware-test-secret-0123456789abcdef")
 	t.Setenv("DATA_DIR", t.TempDir())
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
@@ -253,7 +253,7 @@ func TestRequireConsoleLogAuth(t *testing.T) {
 }
 
 func TestRequireDashboardAuth_ProtectsAntigravityExchange(t *testing.T) {
-	t.Setenv("JWT_SECRET", "middleware-test-secret")
+	t.Setenv("JWT_SECRET", "middleware-test-secret-0123456789abcdef")
 	t.Setenv("DATA_DIR", t.TempDir())
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
@@ -268,7 +268,7 @@ func TestRequireDashboardAuth_ProtectsAntigravityExchange(t *testing.T) {
 }
 
 func TestRequireAdminAuth(t *testing.T) {
-	t.Setenv("JWT_SECRET", "middleware-test-secret")
+	t.Setenv("JWT_SECRET", "middleware-test-secret-0123456789abcdef")
 	t.Setenv("DATA_DIR", t.TempDir())
 
 	gate := RequireAdminAuth()(okHandler())
@@ -319,7 +319,7 @@ func TestRequireAdminAuth(t *testing.T) {
 // and the OAuth auto-imports, because none of those handlers check a credential
 // of their own. These cases pin the header to the one path that can honour it.
 func TestPasswordHeaderIsHonouredOnlyWhereTheHandlerVerifiesIt(t *testing.T) {
-	t.Setenv("JWT_SECRET", "middleware-test-secret")
+	t.Setenv("JWT_SECRET", "middleware-test-secret-0123456789abcdef")
 	t.Setenv("DATA_DIR", t.TempDir())
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
@@ -388,7 +388,7 @@ func TestPasswordHeaderIsHonouredOnlyWhereTheHandlerVerifiesIt(t *testing.T) {
 // A session or the CLI token still authorizes every always-protected path; the
 // scoping above must not narrow the credentials those paths already accepted.
 func TestPasswordHeaderScopeKeepsOtherCredentialsWorking(t *testing.T) {
-	t.Setenv("JWT_SECRET", "middleware-test-secret")
+	t.Setenv("JWT_SECRET", "middleware-test-secret-0123456789abcdef")
 	t.Setenv("DATA_DIR", t.TempDir())
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
@@ -433,7 +433,7 @@ func TestPasswordHeaderScopeKeepsOtherCredentialsWorking(t *testing.T) {
 }
 
 func TestRequireDashboardPage_Redirects(t *testing.T) {
-	t.Setenv("JWT_SECRET", "middleware-test-secret")
+	t.Setenv("JWT_SECRET", "middleware-test-secret-0123456789abcdef")
 	t.Setenv("DATA_DIR", t.TempDir())
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
@@ -462,7 +462,7 @@ func TestRequireDashboardPage_Redirects(t *testing.T) {
 }
 
 func TestCommandcodeAutoImportAlwaysProtected(t *testing.T) {
-	t.Setenv("JWT_SECRET", "middleware-test-secret")
+	t.Setenv("JWT_SECRET", "middleware-test-secret-0123456789abcdef")
 	t.Setenv("DATA_DIR", t.TempDir())
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
@@ -511,7 +511,7 @@ func TestCommandcodeAutoImportAlwaysProtected(t *testing.T) {
 }
 
 func TestRequireDashboardAuthRejectsExpiredApiKey(t *testing.T) {
-	t.Setenv("JWT_SECRET", "middleware-test-secret")
+	t.Setenv("JWT_SECRET", "middleware-test-secret-0123456789abcdef")
 	t.Setenv("DATA_DIR", t.TempDir())
 	database, cleanup := setupTestDB(t)
 	defer cleanup()

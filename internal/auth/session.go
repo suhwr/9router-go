@@ -12,6 +12,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/netip"
 	"os"
 	"sort"
 	"strings"
@@ -127,8 +128,6 @@ type SessionClaims struct {
 	// TV is the revocation epoch the token was issued at; PH is a fingerprint
 	// of the stored password hash. A password change bumps the epoch and
 	// changes the fingerprint, so every token issued before it stops verifying.
-	// Tokens minted before this check carry neither and are read as epoch 0, so
-	// deploying the check alone logs nobody out.
 	TV int    `json:"tv,omitempty"`
 	PH string `json:"ph,omitempty"`
 }
@@ -143,6 +142,7 @@ var currentSessionEpoch atomic.Pointer[sessionEpoch]
 // SetSessionEpoch installs the revocation state the next token is stamped with
 // and every later token is checked against.
 func SetSessionEpoch(version int, fingerprint string) {
+	markSessionStateFresh()
 	currentSessionEpoch.Store(&sessionEpoch{version: version, fingerprint: fingerprint})
 }
 
@@ -170,34 +170,13 @@ func SessionTokenVersion(raw map[string]any) int {
 	return 0
 }
 
-// LoadSessionEpoch installs the epoch from the stored settings. Called once at
-// boot, before the router serves; a settings row it cannot read leaves the
-// legacy epoch in place (0, ""), which is what every token minted before this
-// check carries.
-func LoadSessionEpoch(repo *db.Repo) {
-	if repo == nil {
-		return
-	}
-	raw, err := repo.GetSettingsRaw()
-	if err != nil || raw == nil {
-		return
-	}
-	hash, _ := raw["password"].(string)
-	SetSessionEpoch(SessionTokenVersion(raw), PasswordFingerprint(hash))
-}
-
 // claimsCurrent reports whether a verified token is still inside the current
-// revocation epoch. A token without PH (minted before the fingerprint existed)
-// is judged by its epoch alone, exactly like upstream's legacy fallback.
+// revocation epoch. The fingerprint must match even when the token has none:
+// the version alone is a small number anybody could write.
 func claimsCurrent(c *SessionClaims) bool {
 	epoch := sessionEpochNow()
-	if c.TV != epoch.version {
-		return false
-	}
-	if c.PH != "" && c.PH != epoch.fingerprint {
-		return false
-	}
-	return true
+	return c.TV == epoch.version &&
+		subtle.ConstantTimeCompare([]byte(c.PH), []byte(epoch.fingerprint)) == 1
 }
 
 func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
@@ -243,9 +222,31 @@ func SignWith(secret string, now time.Time, extra SessionClaims, ttl time.Durati
 	return signingInput + "." + b64(mac.Sum(nil)), nil
 }
 
+// pendingSecret signs logins that still wait for a second factor. It differs
+// from Secret, so a pending token can never pass as a session.
+func pendingSecret() string {
+	secret := Secret()
+	if secret == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("9router pending login"))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// SignPending records an identity whose login is not finished yet.
+func SignPending(claims SessionClaims, now time.Time, ttl time.Duration) (string, error) {
+	return SignWith(pendingSecret(), now, claims, ttl)
+}
+
+// PendingClaims returns the identity in a live SignPending token, or nil.
+func PendingClaims(token string) *SessionClaims {
+	return decodeClaims(token, pendingSecret())
+}
+
 var (
 	revokedTokensMu sync.Mutex
-	revokedTokens   = map[string]int64{} // sha256(token) -> expiry unix (0 => 24h TTL)
+	revokedTokens   = map[string]int64{} // sha256(token) -> expiry unix
 )
 
 const maxRevokedTokens = 10000
@@ -255,26 +256,37 @@ func tokenDigest(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// RevokeToken records a logged-out JWT hash in memory so replaying the cookie
-// before its exp fails immediately.
+// RevokeToken makes a token unusable for the rest of its life. The digest is
+// also stored, so a restart does not bring a logged-out session back.
 func RevokeToken(token string) {
 	if token == "" {
 		return
 	}
-	now := time.Now().Unix()
-	exp := now + int64(TokenTTL.Seconds())
+	now := time.Now()
+	exp := now.Add(TokenTTL).Unix()
 	if parts := strings.Split(token, "."); len(parts) == 3 {
 		if raw, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {
 			var c SessionClaims
-			if json.Unmarshal(raw, &c) == nil && c.Exp > now {
-				exp = c.Exp
+			if json.Unmarshal(raw, &c) == nil {
+				switch {
+				case c.Exp == 0:
+					exp = now.Add(foreverRevoked).Unix()
+				case c.Exp > now.Unix():
+					exp = c.Exp
+				}
 			}
 		}
 	}
 	key := tokenDigest(token)
+	rememberRevokedToken(key, exp)
+	persistRevokedToken(key, exp)
+}
+
+func rememberRevokedToken(key string, exp int64) {
+	now := time.Now().Unix()
 	revokedTokensMu.Lock()
 	defer revokedTokensMu.Unlock()
-	if len(revokedTokens) >= maxRevokedTokens {
+	if _, known := revokedTokens[key]; !known && len(revokedTokens) >= maxRevokedTokens {
 		for k, v := range revokedTokens {
 			if v <= now {
 				delete(revokedTokens, k)
@@ -294,12 +306,14 @@ func RevokeToken(token string) {
 	revokedTokens[key] = exp
 }
 
-// RevokeRequestSession revokes the session cookie carried by r, if present.
+// RevokeRequestSession ends the session the request carries. Logout is open to
+// everybody, so a cookie that is not a live session is ignored instead of
+// filling the revocation list.
 func RevokeRequestSession(r *http.Request) {
 	if r == nil {
 		return
 	}
-	if c, err := r.Cookie(CookieName); err == nil && c.Value != "" {
+	if c, err := r.Cookie(CookieName); err == nil && Verify(c.Value, Secret()) {
 		RevokeToken(c.Value)
 	}
 }
@@ -324,37 +338,7 @@ func isTokenRevoked(token string) bool {
 }
 
 // Verify checks a session token's signature, authenticated claim and expiry.
-func Verify(token, secret string) bool {
-	if token == "" || secret == "" || isTokenRevoked(token) {
-		return false
-	}
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return false
-	}
-	signingInput := parts[0] + "." + parts[1]
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(signingInput))
-	got, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil || subtle.ConstantTimeCompare(mac.Sum(nil), got) != 1 {
-		return false
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return false
-	}
-	var claims SessionClaims
-	if err := json.Unmarshal(raw, &claims); err != nil {
-		return false
-	}
-	if !claims.Authenticated {
-		return false
-	}
-	if claims.Exp > 0 && time.Now().Unix() > claims.Exp {
-		return false
-	}
-	return claimsCurrent(&claims)
-}
+func Verify(token, secret string) bool { return decodeClaims(token, secret) != nil }
 
 // SessionValid reports whether the request carries a valid session cookie.
 func SessionValid(r *http.Request) bool {
@@ -377,6 +361,7 @@ func SessionClaimSet(r *http.Request) *SessionClaims {
 }
 
 func decodeClaims(token, secret string) *SessionClaims {
+	refreshSessionState()
 	if token == "" || secret == "" || isTokenRevoked(token) {
 		return nil
 	}
@@ -408,13 +393,21 @@ func decodeClaims(token, secret string) *SessionClaims {
 	return &claims
 }
 
-// secureCookie sets Secure when forced by env, when served directly over TLS,
-// or when X-Forwarded-Proto: https arrives from a configured trusted proxy.
-func secureCookie(r *http.Request) bool {
+// SecureCookie decides the Secure flag of every login cookie. It is on unless
+// the browser runs on this machine, where plain HTTP never leaves the host.
+// AUTH_COOKIE_SECURE=true forces it, AUTH_COOKIE_SECURE=false is the opt-out
+// for a dashboard served over plain HTTP on a trusted network.
+func SecureCookie(r *http.Request) bool {
 	if r != nil && (r.TLS != nil || (RequestIsFromTrustedProxy(r) && strings.EqualFold(r.Header.Get("x-forwarded-proto"), "https"))) {
 		return true
 	}
-	return strings.EqualFold(strings.TrimSpace(os.Getenv("AUTH_COOKIE_SECURE")), "true")
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AUTH_COOKIE_SECURE"))) {
+	case "true":
+		return true
+	case "false":
+		return false
+	}
+	return r == nil || !RequestIsLocal(r)
 }
 
 // SetCookie writes the session cookie (httpOnly, SameSite=Lax). A zero or
@@ -430,7 +423,7 @@ func SetCookie(w http.ResponseWriter, r *http.Request, token string, ttl time.Du
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   secureCookie(r),
+		Secure:   SecureCookie(r),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   maxAge,
 	})
@@ -445,7 +438,7 @@ func ClearCookie(w http.ResponseWriter, r *http.Request) {
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   secureCookie(r),
+		Secure:   SecureCookie(r),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 	})
@@ -457,6 +450,9 @@ func ClearCookie(w http.ResponseWriter, r *http.Request) {
 const (
 	maxLoginFailsBeforeLock = 5
 	loginFailWindow         = time.Hour
+	// maxConcurrentLogins bounds password checks admitted at once across all
+	// clients. The rest are told to retry instead of queueing without end.
+	maxConcurrentLogins = 64
 )
 
 var loginLockSteps = []time.Duration{
@@ -471,19 +467,89 @@ type loginAttempt struct {
 	lockUntil time.Time
 	lockLevel int
 	lastFail  time.Time
+	// inFlight counts guesses admitted but not judged yet. They count towards
+	// the limit, or a burst would be answered before the first failure lands.
+	inFlight int
 }
 
 var (
 	loginMu       sync.Mutex
 	loginAttempts = map[string]*loginAttempt{}
+	loginsRunning int
 )
+
+// loginBucket maps a client address to the bucket it shares. IPv6 customers
+// receive a whole /64, so every address in it is one client.
+func loginBucket(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || addr.Unmap().Is4() {
+		return ip
+	}
+	prefix, err := addr.WithZone("").Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return prefix.String()
+}
+
+// BeginLogin admits one credential check for the client. Every path that
+// compares a password or a code calls it first and calls done afterwards. When
+// ok is false the client waits retryAfter seconds.
+func BeginLogin(ip string) (done func(), retryAfter int, ok bool) {
+	loginMu.Lock()
+	defer loginMu.Unlock()
+	key := loginBucket(ip)
+	e := loginEntryLocked(key)
+	if e != nil {
+		if remaining := time.Until(e.lockUntil); remaining > 0 {
+			return nil, int(math.Ceil(remaining.Seconds())), false
+		}
+		if e.fails+e.inFlight >= maxLoginFailsBeforeLock {
+			return nil, 1, false
+		}
+	}
+	if loginsRunning >= maxConcurrentLogins {
+		return nil, 1, false
+	}
+	if e == nil {
+		e = addLoginBucketLocked(key)
+	}
+	e.inFlight++
+	loginsRunning++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			loginMu.Lock()
+			defer loginMu.Unlock()
+			e.inFlight--
+			loginsRunning--
+			if e.inFlight == 0 && e.lastFail.IsZero() && loginAttempts[key] == e {
+				delete(loginAttempts, key)
+			}
+		})
+	}, 0, true
+}
+
+func addLoginBucketLocked(key string) *loginAttempt {
+	if len(loginAttempts) >= maxLoginBuckets {
+		// Evict buckets silent for a full window; if still full (active
+		// distributed scan), drop the oldest lastFail to stay bounded.
+		sweepLoginBucketsLocked()
+		if len(loginAttempts) >= maxLoginBuckets {
+			evictOldestLoginBucketLocked()
+		}
+	}
+	e := &loginAttempt{}
+	loginAttempts[key] = e
+	return e
+}
 
 // LoginLocked reports whether the client bucket is currently locked and how
 // many whole seconds remain. Unknown state reads as unlocked.
 func LoginLocked(ip string) (bool, int) {
 	loginMu.Lock()
 	defer loginMu.Unlock()
-	e := loginEntryLocked(ip)
+	e := loginEntryLocked(loginBucket(ip))
 	if e == nil || e.lockUntil.IsZero() {
 		return false, 0
 	}
@@ -500,18 +566,10 @@ const maxLoginBuckets = 5000
 // hit, and returns attempts left before the next lockout.
 func RecordLoginFail(ip string) int {
 	loginMu.Lock()
-	e := loginEntryLocked(ip)
+	key := loginBucket(ip)
+	e := loginEntryLocked(key)
 	if e == nil {
-		if len(loginAttempts) >= maxLoginBuckets {
-			// Evict buckets silent for a full window; if still full (active
-			// distributed scan), drop the oldest lastFail to stay bounded.
-			sweepLoginBucketsLocked()
-			if len(loginAttempts) >= maxLoginBuckets {
-				evictOldestLoginBucketLocked()
-			}
-		}
-		e = &loginAttempt{}
-		loginAttempts[ip] = e
+		e = addLoginBucketLocked(key)
 	}
 	e.fails++
 	e.lastFail = time.Now()
@@ -537,7 +595,7 @@ func RecordLoginFail(ip string) int {
 func RecordLoginSuccess(ip string) {
 	loginMu.Lock()
 	defer loginMu.Unlock()
-	delete(loginAttempts, ip)
+	delete(loginAttempts, loginBucket(ip))
 }
 
 var loginFailSink atomic.Pointer[func(ip string, fails int)]
@@ -564,6 +622,7 @@ func ResetLoginLimiter() {
 	loginMu.Lock()
 	defer loginMu.Unlock()
 	loginAttempts = map[string]*loginAttempt{}
+	loginsRunning = 0
 }
 
 // LoginLockout is one client bucket's lockout state for the operator view —
@@ -623,10 +682,17 @@ func sweepLoginBucketsLocked() {
 func evictOldestLoginBucketLocked() {
 	var oldestIP string
 	var oldest time.Time
-	first := true
+	first, oldestLocked := true, false
+	now := time.Now()
 	for ip, e := range loginAttempts {
-		if first || e.lastFail.Before(oldest) {
-			oldestIP, oldest, first = ip, e.lastFail, false
+		if e.inFlight > 0 {
+			continue
+		}
+		// A running lockout goes last: a scan from many addresses must not be
+		// able to push it out and buy new guesses.
+		locked := e.lockUntil.After(now)
+		if first || oldestLocked && !locked || locked == oldestLocked && e.lastFail.Before(oldest) {
+			oldestIP, oldest, oldestLocked, first = ip, e.lastFail, locked, false
 		}
 	}
 	if !first {
@@ -641,7 +707,7 @@ func loginEntryLocked(ip string) *loginAttempt {
 	if !ok {
 		return nil
 	}
-	if !e.lastFail.IsZero() &&
+	if e.inFlight == 0 && !e.lastFail.IsZero() &&
 		time.Since(e.lastFail) > loginFailWindow &&
 		(time.Now().After(e.lockUntil) || e.lockUntil.IsZero()) {
 		delete(loginAttempts, ip)

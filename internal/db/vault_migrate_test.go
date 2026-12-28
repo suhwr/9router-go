@@ -3,7 +3,6 @@ package db
 import (
 	"context"
 	"database/sql"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -76,11 +75,11 @@ func seedPlaintextConn(t *testing.T, repo *Repo, id, secret string) {
 // vault switched on for an install that already holds credentials must seal
 // them, or the operator believes they are encrypted while nothing is.
 func TestMigratePlaintextCredentialsSealsExistingRows(t *testing.T) {
-	repo, path := migrationEnv(t)
+	repo, _ := migrationEnv(t)
 	seedPlaintextConn(t, repo, "conn-a", "sk-secret-a")
 	seedPlaintextConn(t, repo, "conn-b", "sk-secret-b")
 
-	result, err := repo.MigratePlaintextCredentials(context.Background(), path)
+	result, err := repo.MigratePlaintextCredentials(context.Background())
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -98,10 +97,10 @@ func TestMigratePlaintextCredentialsSealsExistingRows(t *testing.T) {
 // this pass every time, so a second pass must not re-seal or churn a row that
 // is already sealed.
 func TestMigratePlaintextCredentialsIsIdempotent(t *testing.T) {
-	repo, path := migrationEnv(t)
+	repo, _ := migrationEnv(t)
 	seedPlaintextConn(t, repo, "conn-a", "sk-secret-a")
 
-	if _, err := repo.MigratePlaintextCredentials(context.Background(), path); err != nil {
+	if _, err := repo.MigratePlaintextCredentials(context.Background()); err != nil {
 		t.Fatalf("first migration: %v", err)
 	}
 	wrapped, ciphertext, ok, err := repo.GetConnectionSealed("conn-a", SlotSecret)
@@ -109,7 +108,7 @@ func TestMigratePlaintextCredentialsIsIdempotent(t *testing.T) {
 		t.Fatalf("first pass did not seal: ok=%v err=%v", ok, err)
 	}
 
-	second, err := repo.MigratePlaintextCredentials(context.Background(), path)
+	second, err := repo.MigratePlaintextCredentials(context.Background())
 	if err != nil {
 		t.Fatalf("second migration: %v", err)
 	}
@@ -125,10 +124,10 @@ func TestMigratePlaintextCredentialsIsIdempotent(t *testing.T) {
 // not seal the credential away: the connection still authenticates with the
 // same secret, and the non-secret config the model resolver reads survives.
 func TestMigratePlaintextCredentialsKeepsCredentialUsable(t *testing.T) {
-	repo, path := migrationEnv(t)
+	repo, _ := migrationEnv(t)
 	seedPlaintextConn(t, repo, "conn-a", "sk-secret-a")
 
-	if _, err := repo.MigratePlaintextCredentials(context.Background(), path); err != nil {
+	if _, err := repo.MigratePlaintextCredentials(context.Background()); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	conn, err := repo.GetProviderConnectionByID("conn-a")
@@ -148,14 +147,14 @@ func TestMigratePlaintextCredentialsKeepsCredentialUsable(t *testing.T) {
 // TestMigratePlaintextCredentialsLeavesNonSecrets is the backward-compatibility
 // guarantee: a connection with nothing to seal is left alone.
 func TestMigratePlaintextCredentialsLeavesNonSecrets(t *testing.T) {
-	repo, path := migrationEnv(t)
+	repo, _ := migrationEnv(t)
 	data := `{"baseUrl":"https://example.invalid/v1","enabledModels":"gpt-4o"}`
 	priority := 1
 	if err := repo.CreateProviderConnectionFull(context.Background(), "conn-plain", "openai", "apikey", "plain", &priority, data); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
-	result, err := repo.MigratePlaintextCredentials(context.Background(), path)
+	result, err := repo.MigratePlaintextCredentials(context.Background())
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -177,7 +176,7 @@ func TestMigratePlaintextCredentialsNoOpWithoutVault(t *testing.T) {
 	repo := NewRepo(database)
 	seedPlaintextConn(t, repo, "conn-a", "sk-secret-a")
 
-	result, err := repo.MigratePlaintextCredentials(context.Background(), path)
+	result, err := repo.MigratePlaintextCredentials(context.Background())
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -186,33 +185,5 @@ func TestMigratePlaintextCredentialsNoOpWithoutVault(t *testing.T) {
 	}
 	if stored := rawConnectionData(t, repo, "conn-a"); !strings.Contains(stored, "sk-secret-a") {
 		t.Errorf("row was altered without a vault: %s", stored)
-	}
-}
-
-// TestMigratePlaintextCredentialsTakesBackup is the operator's restore point:
-// sealing rewrites every credential row, so a copy has to exist before the
-// first write, not after.
-func TestMigratePlaintextCredentialsTakesBackup(t *testing.T) {
-	repo, path := migrationEnv(t)
-	seedPlaintextConn(t, repo, "conn-a", "sk-secret-a")
-
-	if _, err := repo.MigratePlaintextCredentials(context.Background(), path); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	backups, err := filepath.Glob(filepath.Join(filepath.Dir(path), "pre-vault-*.sqlite"))
-	if err != nil {
-		t.Fatalf("glob backups: %v", err)
-	}
-	if len(backups) != 1 {
-		t.Fatalf("found %d pre-migration backups, want 1", len(backups))
-	}
-	// The backup is a snapshot of the pre-migration state, so it must still
-	// hold the plaintext the sealed row no longer has.
-	data, err := os.ReadFile(backups[0])
-	if err != nil {
-		t.Fatalf("read backup: %v", err)
-	}
-	if !strings.Contains(string(data), "sk-secret-a") {
-		t.Error("backup was taken after sealing; it cannot restore the original credential")
 	}
 }

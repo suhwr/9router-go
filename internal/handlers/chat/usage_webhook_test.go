@@ -27,6 +27,9 @@ func webhookCapture(t *testing.T) (*httptest.Server, *chan map[string]any) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(srv.Close)
+	// Webhook delivery always refuses loopback, so the capture server needs its
+	// own client.
+	t.Cleanup(webhook.SetHTTPClientForTest(srv.Client()))
 	return srv, &ch
 }
 

@@ -8,23 +8,24 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/spf13/viper"
 
 	"9router/proxy/internal/atomicfile"
 	"9router/proxy/internal/constants"
 	"9router/proxy/internal/log"
+	"9router/proxy/internal/secretpolicy"
 )
 
 // Config holds the proxy gateway configuration.
 type Config struct {
 	Host                string
 	Port                int
+	DataDir             string
 	DatabasePath        string
 	JWTSecret           string
 	InitialPassword     string
-	APIKeySecret        string
-	MachineIDSalt       string
 	RTKEnabled          bool
 	CavemanEnabled      bool
 	PonytailEnabled     bool
@@ -48,8 +49,6 @@ func NewViperWithFile(configFile string) *viper.Viper {
 	v.AutomaticEnv()
 
 	v.SetDefault("PORT", 20130)
-	v.SetDefault("API_KEY_SECRET", "endpoint-proxy-api-key-secret")
-	v.SetDefault("MACHINE_ID_SALT", "endpoint-proxy-salt")
 	v.SetDefault("RTK_ENABLED", true)
 	v.SetDefault("CAVEMAN_ENABLED", false)
 	v.SetDefault("PONYTAIL_ENABLED", false)
@@ -187,6 +186,9 @@ func LoadConfigFromViper(v *viper.Viper) *Config {
 	if host == "" {
 		host = strings.TrimSpace(v.GetString("BIND_ADDR"))
 	}
+	if host == "" {
+		host = "127.0.0.1"
+	}
 
 	port := v.GetInt("PORT")
 	if port <= 0 {
@@ -201,6 +203,11 @@ func LoadConfigFromViper(v *viper.Viper) *Config {
 	// Ensure the base data directory exists
 	if err := os.MkdirAll(dataDir, constants.FilePermDir); err != nil {
 		log.Warn("config", "create data dir failed", "dir", dataDir, "error", err)
+	}
+	if v.GetString("DATA_DIR") == "" {
+		// Older versions created it readable by every account. A directory the
+		// operator chose may serve other purposes, so its mode is left alone.
+		_ = os.Chmod(dataDir, constants.FilePermDir)
 	}
 
 	// DATABASE_URL selects the engine via its DSN prefix (postgres:// →
@@ -228,15 +235,12 @@ func LoadConfigFromViper(v *viper.Viper) *Config {
 	// INITIAL_PASSWORD has no hardcoded default — an empty value forces the
 	// operator to set one explicitly rather than shipping a known password.
 	initialPassword := v.GetString("INITIAL_PASSWORD")
-
-	apiKeySecret := v.GetString("API_KEY_SECRET")
-	if apiKeySecret == "" {
-		apiKeySecret = "endpoint-proxy-api-key-secret"
-	}
-
-	machineIDSalt := v.GetString("MACHINE_ID_SALT")
-	if machineIDSalt == "" {
-		machineIDSalt = "endpoint-proxy-salt"
+	if initialPassword != "" {
+		if err := secretpolicy.CheckPassword(initialPassword); err != nil {
+			warnOnce("INITIAL_PASSWORD ignored; set a stronger one, use first-run setup on this machine, or run `9router-go reset-password`",
+				"INITIAL_PASSWORD", err)
+			initialPassword = ""
+		}
 	}
 
 	rtkEnabled := v.GetBool("RTK_ENABLED")
@@ -248,11 +252,10 @@ func LoadConfigFromViper(v *viper.Viper) *Config {
 	return &Config{
 		Host:                host,
 		Port:                port,
+		DataDir:             dataDir,
 		DatabasePath:        dbPath,
 		JWTSecret:           loadJWTSecret(v, dataDir),
 		InitialPassword:     initialPassword,
-		APIKeySecret:        apiKeySecret,
-		MachineIDSalt:       machineIDSalt,
 		RTKEnabled:          rtkEnabled,
 		CavemanEnabled:      cavemanEnabled,
 		PonytailEnabled:     ponytailEnabled,
@@ -261,7 +264,19 @@ func LoadConfigFromViper(v *viper.Viper) *Config {
 	}
 }
 
-func loadJWTSecret(v *viper.Viper, dataDir string) string {
+var warnedSettings sync.Map
+
+// warnOnce reports a refused setting a single time: the configuration is
+// reloaded on many requests, and the warning would flood the log.
+func warnOnce(message, setting string, err error) {
+	if _, seen := warnedSettings.LoadOrStore(setting, true); !seen {
+		log.Warn("config", message, "reason", err)
+	}
+}
+
+// externalJWTSecret returns the operator's JWT_SECRET when it is strong enough
+// to sign sessions.
+func externalJWTSecret(v *viper.Viper) (string, bool) {
 	var secret string
 	if v != nil {
 		secret = v.GetString("JWT_SECRET")
@@ -269,26 +284,57 @@ func loadJWTSecret(v *viper.Viper, dataDir string) string {
 	if secret == "" {
 		secret = os.Getenv("JWT_SECRET")
 	}
-	if secret != "" {
+	if secret == "" {
+		return "", false
+	}
+	if err := secretpolicy.CheckSigningSecret(secret); err != nil {
+		warnOnce("JWT_SECRET ignored; using the generated secret in DATA_DIR instead", "JWT_SECRET", err)
+		return "", false
+	}
+	return secret, true
+}
+
+func loadJWTSecret(v *viper.Viper, dataDir string) string {
+	if secret, ok := externalJWTSecret(v); ok {
 		return secret
 	}
-
-	secretFile := filepath.Join(dataDir, "jwt-secret")
-	data, err := atomicfile.ReadPrivate(secretFile)
-	if err == nil {
-		return string(data)
+	if data, err := atomicfile.ReadPrivate(filepath.Join(dataDir, jwtSecretFilename)); err == nil {
+		// A truncated or hand-edited file is replaced like a weak JWT_SECRET.
+		if stored := strings.TrimSpace(string(data)); secretpolicy.CheckSigningSecret(stored) == nil {
+			return stored
+		}
 	}
-
-	// Generate 32 cryptographically secure random bytes
-	bytes := make([]byte, 32)
-	if _, err := rand.Read(bytes); err != nil {
-		log.Error("config", "crypto/rand failed to generate JWT secret; refusing to fall back to a static secret", "error", err)
-		return ""
-	}
-
-	generated := hex.EncodeToString(bytes)
-	if err := atomicfile.WriteFile(secretFile, []byte(generated), constants.FilePermKey); err != nil {
-		log.Warn("config", "write JWT secret failed", "file", secretFile, "error", err)
+	generated, err := writeNewJWTSecret(dataDir)
+	if err != nil {
+		log.Warn("config", "write JWT secret failed", "dir", dataDir, "error", err)
 	}
 	return generated
+}
+
+const jwtSecretFilename = "jwt-secret"
+
+// writeNewJWTSecret replaces the stored signing secret. The secret is returned
+// even when it could not be persisted, so this process can keep serving; it is
+// empty only when the system has no randomness, never a static fallback.
+func writeNewJWTSecret(dataDir string) (string, error) {
+	random := make([]byte, 32)
+	if _, err := rand.Read(random); err != nil {
+		return "", err
+	}
+	secret := hex.EncodeToString(random)
+	return secret, atomicfile.WriteFile(filepath.Join(dataDir, jwtSecretFilename), []byte(secret), constants.FilePermKey)
+}
+
+// RotateJWTSecret replaces the generated signing secret, which ends every
+// session. It reports false when the secret in use comes from JWT_SECRET: only
+// the operator can change that one.
+func RotateJWTSecret() (bool, error) {
+	v := NewViper()
+	if _, external := externalJWTSecret(v); external {
+		return false, nil
+	}
+	if _, err := writeNewJWTSecret(LoadConfigFromViper(v).DataDir); err != nil {
+		return false, err
+	}
+	return true, nil
 }

@@ -17,7 +17,7 @@ import (
 // dashboard.RegisterRoutes table — the trap that made the jailbreak excludes
 // pair answer 404 on the live gateway while dashboard tests passed.
 func TestSetupServerRouter_SkillsRoutesAreLive(t *testing.T) {
-	t.Setenv("JWT_SECRET", "skills-router-test-secret")
+	t.Setenv("JWT_SECRET", "skills-router-test-secret-0123456789abcdef")
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
 	repo := db.NewRepo(database)
@@ -25,7 +25,7 @@ func TestSetupServerRouter_SkillsRoutesAreLive(t *testing.T) {
 	r := chi.NewRouter()
 	SetupServerRouter(r, repo, nil)
 
-	token, err := auth.Sign("skills-router-test-secret", time.Now(), auth.TokenTTL)
+	token, err := auth.Sign("skills-router-test-secret-0123456789abcdef", time.Now(), auth.TokenTTL)
 	if err != nil {
 		t.Fatalf("sign session token: %v", err)
 	}

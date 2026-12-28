@@ -179,7 +179,7 @@ func OpenAppLogFile(path string) error {
 	if appLogFile != nil {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	maxSize := parseAppLogFileSize(os.Getenv("APP_LOG_MAX_FILE_SIZE"))

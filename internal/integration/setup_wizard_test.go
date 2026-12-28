@@ -85,7 +85,7 @@ func TestSetupWizardRejectsShortPassword(t *testing.T) {
 // override the operator's chosen first-login password.
 func TestSetupWizardRefusedWhenInitialPasswordSet(t *testing.T) {
 	auth.ResetLoginLimiter()
-	t.Setenv("INITIAL_PASSWORD", "123456")
+	t.Setenv("INITIAL_PASSWORD", "configured-by-operator")
 	env := newEnv(t)
 
 	res := env.Post(t, "/api/setup", map[string]string{"password": "first-run-password"}, WithoutAPIKey())

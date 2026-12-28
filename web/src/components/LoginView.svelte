@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { api } from '../api/client'
+  import { loginErrorText, waitsForSsoCode } from '../lib/ssoLogin'
   import { branding } from '../lib/branding.svelte'
 
   let {
@@ -20,6 +21,8 @@
   // password verified but the login needs a TOTP (or backup) code.
   let totpCode = $state('')
   let totpRequired = $state(false)
+  // The SSO provider confirmed the account; only the code is missing.
+  let ssoCodeStep = $state(false)
   let hasPassword = $state<boolean | null>(null)
   let authMode = $state('password')
   let ssoType = $state('oidc')
@@ -78,7 +81,8 @@
   onMount(() => {
     // Surface SSO callback failures (?error=...) like upstream /login.
     const queryError = new URLSearchParams(window.location.search).get('error')
-    if (queryError) errorMessage = queryError
+    if (queryError) errorMessage = loginErrorText(queryError)
+    ssoCodeStep = waitsForSsoCode(window.location.search)
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), 5000)
     fetch('/api/auth/status', { signal: controller.signal })
@@ -222,6 +226,24 @@
           tick().then(() => document.querySelector<HTMLElement>('#login-totp')?.focus())
         }
       }
+    } finally {
+      isLoading = false
+    }
+  }
+
+  async function handleSsoCode(e: SubmitEvent) {
+    e.preventDefault()
+    if (!totpCode.trim() || isLoading || retryAfter > 0) return
+    isLoading = true
+    errorMessage = ''
+    try {
+      await api.finishSsoLogin(totpCode.trim())
+      if (onSuccess) onSuccess()
+      else window.location.assign('/dashboard')
+    } catch (err: unknown) {
+      errorMessage = err instanceof Error ? err.message : 'The code could not be checked. Try again.'
+      const wait = (err as LoginFailure)?.retryAfter
+      if (typeof wait === 'number') retryAfter = wait
     } finally {
       isLoading = false
     }
@@ -375,7 +397,9 @@
           <p class="text-sm text-text-muted mb-1">{appTagline}</p>
         {/if}
         <p class="text-text-muted">
-          {#if loginSubtitle}
+          {#if ssoCodeStep}
+            One more step to sign in
+          {:else if loginSubtitle}
             {loginSubtitle}
           {:else if samlAvailable}
             Sign in with SAML 2.0 Single Sign-On
@@ -400,10 +424,10 @@
                   <input
                     id="setup-password"
                     type={showSetupPassword ? 'text' : 'password'}
-                    placeholder="At least 8 characters"
+                    placeholder="At least 12 characters"
                     bind:value={newPassword}
                     required
-                    minlength="8"
+                    minlength="12"
                     data-login-focus
                     class="w-full py-2.5 px-3 pr-10 text-sm text-text-main bg-surface-2 rounded-[10px] border border-transparent placeholder-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 transition-colors"
                   />
@@ -447,7 +471,7 @@
               </div>
               <button
                 type="submit"
-                disabled={isLoading || !newPassword || newPassword.length < 8 || newPassword !== confirmPassword}
+                disabled={isLoading || !newPassword || newPassword.length < 12 || newPassword !== confirmPassword}
                 class="w-full h-9 px-4 text-sm rounded-[10px] font-medium bg-brand-500 hover:bg-brand-600 text-white shadow-sm disabled:bg-surface-3 disabled:text-text-muted disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2 cursor-pointer"
               >
                 <span>Continue</span>
@@ -458,7 +482,7 @@
                 disabled={isLoading || skipLoading}
                 class="text-xs text-text-muted hover:text-text-main transition-colors cursor-pointer"
               >
-                {skipLoading ? 'Skipping...' : 'Skip — keep the default password (123456)'}
+                {skipLoading ? 'Skipping...' : 'Skip — disable login on localhost only'}
               </button>
               <p class="text-xs text-center text-text-muted">
                 Step 1 of 2. This is accepted from the local machine only, while no
@@ -543,6 +567,47 @@
               </p>
             </form>
           {/if}
+        {:else if ssoCodeStep}
+          <form onsubmit={handleSsoCode} class="flex flex-col gap-4">
+            <div class="flex flex-col gap-2">
+              <label for="sso-totp" class="text-sm font-medium text-text-main">Authenticator or backup code</label>
+              <input
+                id="sso-totp"
+                type="text"
+                autocomplete="one-time-code"
+                bind:value={totpCode}
+                required
+                data-login-focus
+                aria-describedby="sso-totp-help"
+                class="w-full min-h-11 px-3 text-sm text-text-main bg-surface-2 rounded-[10px] border border-border focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500"
+              />
+              <p id="sso-totp-help" class="text-xs text-text-muted">
+                Your SSO account is confirmed. This gateway also asks for its own code.
+              </p>
+              {#if errorMessage}
+                <p role="alert" class="text-sm text-red-700 dark:text-red-400">{errorMessage}</p>
+              {/if}
+            </div>
+            <button
+              type="submit"
+              disabled={isLoading || !totpCode.trim() || retryAfter > 0}
+              class="w-full min-h-11 px-4 text-sm rounded-[10px] font-medium bg-brand-500 hover:bg-brand-600 active:bg-brand-600 text-white shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500 disabled:bg-surface-3 disabled:text-text-muted disabled:cursor-not-allowed transition-colors cursor-pointer"
+            >
+              {#if retryAfter > 0}Wait {retryAfter}s{:else if isLoading}Checking the code{:else}Finish sign-in{/if}
+            </button>
+            <button
+              type="button"
+              onclick={() => {
+                ssoCodeStep = false
+                errorMessage = ''
+                totpCode = ''
+                tick().then(focusPasswordField)
+              }}
+              class="min-h-11 text-sm text-text-muted hover:text-text-main transition-colors cursor-pointer"
+            >
+              Use another way to sign in
+            </button>
+          </form>
         {:else if mustChange}
           <form onsubmit={handleSetNewPassword} class="flex flex-col gap-4">
             <p class="text-sm text-amber-600 dark:text-amber-400 text-center">
@@ -681,14 +746,9 @@
                   {/if}
                 </button>
 
-                {#if !loginHideDefaultPasswordHint}
-                  <p class="text-xs text-center text-text-muted mt-2">
-                    Default password is <code class="bg-surface-2 px-1.5 py-0.5 rounded text-text-main font-mono">123456</code>
-                  </p>
-                {/if}
                 {#if hasPassword === false}
                   <p class="text-xs text-center text-amber-600 dark:text-amber-400">
-                    Security risk: no password set. You will be asked to set one when logging in remotely.
+                    No password configured yet. Complete first-run setup from localhost, set <code class="bg-surface-2 px-1.5 py-0.5 rounded text-text-main font-mono">INITIAL_PASSWORD</code>, or run <code class="bg-surface-2 px-1.5 py-0.5 rounded text-text-main font-mono">9router-go reset-password</code> on the server.
                   </p>
                 {/if}
               </form>

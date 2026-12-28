@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"9router/proxy/internal/db"
-	"github.com/go-chi/chi/v5"
 )
 
 func TestHandleTestProxyPool_FallbackProbe(t *testing.T) {
@@ -64,8 +63,7 @@ func TestHandleTestProxyPool_FallbackProbe(t *testing.T) {
 	h := NewDashboardHandler(repo)
 	h.PrimaryProbeURL = probeServer.URL + "/primary"
 	h.SecondaryProbeURL = probeServer.URL + "/secondary"
-	router := chi.NewRouter()
-	RegisterRoutes(router, h)
+	router := setupTestRouterWith(repo, h)
 
 	// Helper to create a proxy pool
 	createPool := func(name, url string) string {

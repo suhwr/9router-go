@@ -54,7 +54,7 @@ func TestVerifyRejectsExpired(t *testing.T) {
 }
 
 func TestSessionValidReadsCookie(t *testing.T) {
-	t.Setenv("JWT_SECRET", "session-test-secret")
+	t.Setenv("JWT_SECRET", "session-test-secret-0123456789abcdef")
 	t.Setenv("DATA_DIR", t.TempDir())
 
 	token, err := Sign(Secret(), time.Now(), TokenTTL)
@@ -117,10 +117,12 @@ func TestLoginClientIPIgnoresSpoofedHeaders(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
 	req.RemoteAddr = "10.0.0.1:45678"
 	req.Header.Set("X-Forwarded-For", "203.0.113.9")
-	t.Setenv("TRUST_PROXY", "true")
+	t.Setenv("TRUSTED_PROXIES", "10.0.0.1")
 	if got := LoginClientIP(req); got != "203.0.113.9" {
 		t.Errorf("trusted proxy must read XFF, got %q", got)
 	}
+	t.Setenv("TRUSTED_PROXIES", "")
+	t.Setenv("TRUST_PROXY", "true")
 
 	// TRUST_PROXY alone must NOT implicitly trust CF-Connecting-IP.
 	req = httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
@@ -249,7 +251,7 @@ func TestSessionTTLValue(t *testing.T) {
 
 func TestNeverTokenHasNoExpiry(t *testing.T) {
 	epochReset(t)
-	t.Setenv("JWT_SECRET", "test-secret")
+	t.Setenv("JWT_SECRET", "test-secret-0123456789abcdef")
 	t.Setenv("DATA_DIR", t.TempDir())
 
 	token, err := Sign(Secret(), time.Now().Add(-365*24*time.Hour), 0)

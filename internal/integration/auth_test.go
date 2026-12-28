@@ -212,9 +212,9 @@ func TestDashboardAuthGate(t *testing.T) {
 			wantCode: http.StatusUnauthorized,
 		},
 		{
-			name:     "client api key is accepted for cli compatibility",
-			opts:     nil,
-			wantCode: http.StatusOK,
+			name:     "client api key is refused",
+			opts:     []RequestOpt{WithAPIKey(testAPIKey)},
+			wantCode: http.StatusUnauthorized,
 		},
 		{
 			name:     "dashboard session cookie is accepted",
@@ -238,7 +238,7 @@ func TestDashboardAuthGate(t *testing.T) {
 	}
 
 	t.Run("always-protected path refuses a client api key", func(t *testing.T) {
-		res := env.Post(t, "/admin/health/reset?provider=deepseek&model=deepseek-chat", nil)
+		res := env.Post(t, "/admin/health/reset?provider=deepseek&model=deepseek-chat", nil, WithAPIKey(testAPIKey))
 		if res.Status != http.StatusUnauthorized {
 			t.Fatalf("POST /admin/health/reset with an api key = %d, want 401 (body: %s)",
 				res.Status, truncate(res.Body))
@@ -246,7 +246,7 @@ func TestDashboardAuthGate(t *testing.T) {
 	})
 
 	t.Run("always-protected blocked-ips refuses a client api key", func(t *testing.T) {
-		res := env.Post(t, "/api/blocked-ips", nil)
+		res := env.Post(t, "/api/blocked-ips", nil, WithAPIKey(testAPIKey))
 		if res.Status != http.StatusUnauthorized {
 			t.Fatalf("POST /api/blocked-ips with an api key = %d, want 401 (body: %s)",
 				res.Status, truncate(res.Body))

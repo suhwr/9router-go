@@ -77,6 +77,7 @@ func WriteFile(path string, content []byte, perm os.FileMode) error {
 	if err := writeTemp(f, tmp, content, perm); err != nil {
 		return err
 	}
+	keepOwner(tmp, path)
 	if err := os.Rename(tmp, path); err != nil {
 		return fmt.Errorf("%w: rename %s → %s: %w", ErrWriteFailed, tmp, path, err)
 	}

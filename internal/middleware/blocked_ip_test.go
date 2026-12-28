@@ -71,12 +71,9 @@ func TestEnforceBlockedIP(t *testing.T) {
 		t.Errorf("unknown IP got %d, want 200", recUnknown.Code)
 	}
 
-	// Fail-open on repo lookup error (e.g. closed database). The middleware
-	// fails open whenever IsIPBlockedContext errors, so a cold-cache repo over
-	// the closed handle still answers 200. Once the cache is warm a broken
-	// database no longer produces an error: the gate serves the cached set,
-	// which is why the blocked IP below still gets 403 after the close (#2836
-	// moved the reads onto the in-process set).
+	// A broken database must not lift the blocklist. A gate that never read the
+	// list cannot tell who is blocked, so it answers 503; one that read it keeps
+	// using the last list it saw, however old.
 	if err := database.Close(); err != nil {
 		t.Fatalf("close db: %v", err)
 	}
@@ -88,8 +85,8 @@ func TestEnforceBlockedIP(t *testing.T) {
 	reqLookupErr.RemoteAddr = "198.51.100.55:12345"
 	recLookupErr := httptest.NewRecorder()
 	coldHandler.ServeHTTP(recLookupErr, reqLookupErr)
-	if recLookupErr.Code != http.StatusOK {
-		t.Errorf("lookup error fail-open got %d, want 200", recLookupErr.Code)
+	if recLookupErr.Code != http.StatusServiceUnavailable {
+		t.Errorf("unreadable blocklist got %d, want 503", recLookupErr.Code)
 	}
 	recWarm := httptest.NewRecorder()
 	handler.ServeHTTP(recWarm, reqLookupErr)
@@ -127,7 +124,7 @@ func TestEnforceBlockedIP(t *testing.T) {
 }
 
 func TestEnforceBlockedIPAuthenticatedOperatorRecovery(t *testing.T) {
-	t.Setenv("JWT_SECRET", "middleware-test-secret")
+	t.Setenv("JWT_SECRET", "middleware-test-secret-0123456789abcdef")
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
 	repo := db.NewRepo(database)

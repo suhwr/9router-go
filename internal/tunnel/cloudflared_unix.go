@@ -3,6 +3,7 @@
 package tunnel
 
 import (
+	"9router/proxy/internal/childenv"
 	"context"
 	"os/exec"
 	"strconv"
@@ -31,5 +32,5 @@ func killCloudflaredByPort(port int) {
 	// The timeout bounds a pkill that hangs on a signal it cannot deliver.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = exec.CommandContext(ctx, "pkill", "-f", pattern).Run()
+	_ = childenv.Command(ctx, "pkill", "-f", pattern).Run()
 }

@@ -15,6 +15,7 @@ import (
 	json "encoding/json/v2"
 
 	"9router/proxy/internal/app"
+	"9router/proxy/internal/auth"
 	"9router/proxy/internal/db"
 	"9router/proxy/internal/handlers"
 	"9router/proxy/internal/handlers/chat"
@@ -88,7 +89,7 @@ func newEnvWithTokenSaver(t *testing.T, build func(*db.Repo) *handlers.TokenSave
 	// writing the developer's real ~/.9router. JWT_SECRET pins the HS256
 	// session secret so a minted cookie verifies regardless of the machine.
 	t.Setenv("DATA_DIR", t.TempDir())
-	t.Setenv("JWT_SECRET", "integration-suite-jwt-secret")
+	t.Setenv("JWT_SECRET", "integration-suite-jwt-secret-0123456789abcdef")
 
 	conn, err := db.OpenDatabase(filepath.Join(t.TempDir(), "data.sqlite"))
 	if err != nil {
@@ -185,10 +186,11 @@ func (r *Result) ErrorMessage(t *testing.T) string {
 // RequestOpt mutates a request before it is sent.
 type RequestOpt func(*http.Request)
 
-// WithAPIKey authenticates as the given client key. Pass an empty string to
-// send the request unauthenticated.
+// WithAPIKey authenticates as the given client key and nothing else. Pass an
+// empty string to send the request unauthenticated.
 func WithAPIKey(key string) RequestOpt {
 	return func(r *http.Request) {
+		r.Header.Del(auth.CLITokenHeader)
 		if key == "" {
 			r.Header.Del("Authorization")
 			return
@@ -197,9 +199,13 @@ func WithAPIKey(key string) RequestOpt {
 	}
 }
 
-// WithoutAPIKey sends the request with no Authorization header at all.
-func WithoutAPIKey() RequestOpt {
-	return func(r *http.Request) { r.Header.Del("Authorization") }
+// WithoutAPIKey sends the request with no credential at all.
+func WithoutAPIKey() RequestOpt { return WithAPIKey("") }
+
+// managementPath reports whether a path belongs to the operator. An engine key
+// does not open those, so Do adds this machine's own CLI token to them.
+func managementPath(path string) bool {
+	return strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/admin/") || strings.HasPrefix(path, "/headroom")
 }
 
 // WithHeader sets an arbitrary request header.
@@ -233,6 +239,9 @@ func (e *Env) Do(t *testing.T, method, path string, body any, opts ...RequestOpt
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Authorization", "Bearer "+e.APIKey)
+	if managementPath(path) {
+		req.Header.Set(auth.CLITokenHeader, auth.CLIToken())
+	}
 	for _, opt := range opts {
 		opt(req)
 	}

@@ -191,8 +191,12 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 	versionH := chat.NewChatHandler(repo, ts)
 	r.Get("/version", versionH.HandleVersion)
 	r.Get("/api/version", versionH.HandleVersion)
-	r.Get("/api/version/status", versionH.HandleVersionStatus)
-	r.Get("/api/version/check", versionH.HandleCheckUpdate)
+	// A check makes this server call GitHub, so visitors cannot trigger it.
+	r.Group(func(r chi.Router) {
+		r.Use(middleware.RequireDashboardAuth(repo))
+		r.Get("/api/version/status", versionH.HandleVersionStatus)
+		r.Get("/api/version/check", versionH.HandleCheckUpdate)
+	})
 	// Embedded Native Dashboard SPA with dynamic branding injection
 	webH := web.HandlerWithSettings(func() map[string]any {
 		if repo == nil {
@@ -289,17 +293,20 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 	// are needed. The settings *tests* stay in the dashboard group, because
 	// those are admin reads that echo the IdP configuration.
 	ssoPubH := sso.NewHandler(repo)
+	ssoPubH.OnLogin = dashH.RecordLogin
 	r.Get("/api/auth/oidc/start", ssoPubH.HandleOIDCStart)
 	r.Get("/api/auth/oidc/callback", ssoPubH.HandleOIDCCallback)
 	r.Get("/api/auth/saml/start", ssoPubH.HandleSAMLStart)
 	r.Post("/api/auth/saml/acs", ssoPubH.HandleSAMLACS)
 	r.Get("/api/auth/saml/metadata", ssoPubH.HandleSamlMetadata)
+	r.Post("/api/auth/sso/totp", ssoPubH.HandleSSOTotp)
 	r.Get("/api/settings/require-login", dashH.HandleRequireLogin)
 
 	// Admin-only operations (health reset, shutdown, update) - strictly requires session cookie or CLI token.
 	// Standard client API keys are rejected, matching upstream ALWAYS_PROTECTED.
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.RequireAdminAuth())
+		r.Use(dashH.ConfirmSensitive)
 
 		// Health reset endpoint — dashboard calls this via headroom proxy
 		r.Post("/admin/health/reset", func(w http.ResponseWriter, r *http.Request) {
@@ -445,6 +452,7 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 	// before any traffic, so the cache on that instance never fills.
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.RequireDashboardAuth(repo))
+		r.Use(dashH.ConfirmSensitive)
 		// The audit trail records every mutating dashboard request (plus the
 		// sensitive reads it names) and serves the log itself. It reads the
 		// recorder from the repo per request — the recorder starts in the boot
@@ -469,6 +477,7 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 	// local CLI token — same policy as the rest of the dashboard group.
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.RequireDashboardAuth(repo))
+		r.Use(dashH.ConfirmSensitive)
 		r.Get("/api/cli-tools/all-statuses", media.NewCLIToolsHandler().HandleAllStatuses)
 		// Hermes configuration is per-profile and writes into ~/.hermes on the
 		// operator's disk, so it belongs to the dashboard group: the SPA reaches

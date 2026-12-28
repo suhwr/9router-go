@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"9router/proxy/internal/childenv"
 	"9router/proxy/internal/handlerutil"
 )
 
@@ -153,7 +154,7 @@ func runDetector(ctx context.Context, d toolDetector) (s *cliStatus) {
 func binVersion(ctx context.Context, bin string) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, cliVersionTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, bin, "--version")
+	cmd := childenv.Command(cctx, bin, "--version")
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
 	if err := cmd.Run(); err != nil {

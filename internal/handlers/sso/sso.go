@@ -32,6 +32,8 @@ const (
 // Handler serves the dashboard SSO settings routes.
 type Handler struct {
 	Repo *db.Repo
+	// OnLogin records a finished or refused login in the audit log.
+	OnLogin func(r *http.Request, status int, token string)
 }
 
 // NewHandler creates an SSO settings handler bound to the repo.

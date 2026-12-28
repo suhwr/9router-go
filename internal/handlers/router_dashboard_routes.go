@@ -454,6 +454,7 @@ func SetupDashboardRoutes(r chi.Router, repo *db.Repo, chatH *chat.ChatHandler) 
 	// key — see IsAlwaysProtectedPath in internal/middleware.
 	r.Get("/api/auth/totp", dashH.HandleAuthTotpGet)
 	r.Post("/api/auth/totp", dashH.HandleAuthTotpPost)
+	r.Post("/api/auth/step-up", dashH.HandleAuthStepUp)
 
 	// Settings backup/restore + outbound proxy diagnostics (profile page)
 	r.Get("/api/settings/database", dashH.HandleExportDatabase)

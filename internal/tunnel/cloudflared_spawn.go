@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	neturl "net/url"
@@ -13,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"9router/proxy/internal/childenv"
 	"9router/proxy/internal/log"
 )
 
@@ -45,11 +47,11 @@ func spawnCloudflared(bin string, opts SpawnOptions) (*SpawnResult, error) {
 	//nolint:noctx // deliberate: the tunnel must outlive the request that
 	// created it. Binding it to a request context would kill cloudflared the
 	// moment the operator closed the dashboard tab.
-	cmd := exec.Command(bin, args...) //nolint:gosec // bin resolved from PATH or the data dir
+	cmd := childenv.Command(context.Background(), bin, args...) //nolint:gosec // bin resolved from PATH or the data dir
 	cmd.Dir = os.TempDir()
 	if !opts.QuickTunnel {
 		if tok := extractConnectorToken(opts.Token); tok != "" {
-			cmd.Env = append(os.Environ(), "TUNNEL_TOKEN="+tok)
+			cmd.Env = append(childenv.Environ(), "TUNNEL_TOKEN="+tok)
 		}
 	}
 	configureDetached(cmd)

@@ -117,23 +117,24 @@ func TestApiKeysAreMaskedForApiKeyCallers(t *testing.T) {
 	requireApiKey(t, listApiKeys(t, env), "other-key")
 
 	res := env.Get(t, "/api/keys", WithAPIKey("sk-other-secret-value"))
-	if res.Status != http.StatusOK {
-		t.Fatalf("GET /api/keys as an api-key caller = %d, want 200: %s", res.Status, truncate(res.Body))
+	if res.Status != http.StatusUnauthorized {
+		t.Fatalf("GET /api/keys as an api-key caller = %d, want 401: %s", res.Status, truncate(res.Body))
 	}
 	if strings.Contains(string(res.Body), "sk-other-secret-value") {
 		t.Errorf("GET /api/keys leaked a full key to an api-key caller: %s", truncate(res.Body))
 	}
 
-	// The same route with the local CLI token — an operator credential — does
-	// return the secret. That is what the endpoint table's reveal and copy
-	// buttons read; WithoutAPIKey is required because Env.Do otherwise
-	// authenticates every request as the seeded client key.
+	// The operator sees the row but not the secret either: only a hash of the
+	// key is stored, so there is nothing to reveal after creation.
 	privileged := env.Get(t, "/api/keys",
 		WithoutAPIKey(),
 		WithHeader(auth.CLITokenHeader, auth.CLIToken()),
 	)
-	if !strings.Contains(string(privileged.Body), "sk-other-secret-value") {
-		t.Errorf("CLI-token caller did not receive the full key: %s", truncate(privileged.Body))
+	if privileged.Status != http.StatusOK {
+		t.Errorf("GET /api/keys as the operator = %d, want 200: %s", privileged.Status, truncate(privileged.Body))
+	}
+	if strings.Contains(string(privileged.Body), "sk-other-secret-value") {
+		t.Errorf("GET /api/keys returned a stored key in full: %s", truncate(privileged.Body))
 	}
 }
 

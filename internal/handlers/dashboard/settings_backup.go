@@ -58,6 +58,9 @@ func (h *DashboardHandler) writeSnapshotLocked(ctx context.Context, prefix strin
 	if err != nil {
 		return "", fmt.Errorf("encode snapshot: %w", err)
 	}
+	if body, err = sealBackup(h.Repo.Vault(), body); err != nil {
+		return "", err
+	}
 	names, err := listSnapshots(dir, prefix)
 	if err != nil {
 		return "", fmt.Errorf("list snapshots: %w", err)
@@ -146,7 +149,7 @@ func createSnapshot(dir, prefix string, names []snapshotFile, keep int, body []b
 	if err != nil {
 		return "", fmt.Errorf("reserve snapshot sequence: %w", err)
 	}
-	// CreateTemp uses 0600: snapshots contain credentials. A crash during the
+	// CreateTemp uses 0600. A crash during the
 	// write leaves only an unrecognized temporary file, never a partial backup.
 	f, err := os.CreateTemp(dir, ".snapshot-*")
 	if err != nil {

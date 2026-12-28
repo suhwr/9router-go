@@ -37,6 +37,12 @@ func RequestIsLocal(r *http.Request) bool {
 		return false
 	}
 
+	// A local reverse proxy that forgets X-Forwarded-For still forwards the
+	// public Host header, and DNS rebinding sets Host to the attacker's domain.
+	if !loopbackHost(r.Host) {
+		return false
+	}
+
 	if r.Header.Get("Forwarded") != "" {
 		return false
 	}

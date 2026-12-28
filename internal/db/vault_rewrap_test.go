@@ -10,13 +10,11 @@ import (
 
 func rewrapEnv(t *testing.T) (*Repo, *vault.Vault) {
 	t.Helper()
-	database, cleanup := setupTestDB(t)
-	t.Cleanup(cleanup)
 	v, err := vault.New([]byte("abcdef0123456789abcdef0123456789"))
 	if err != nil {
 		t.Fatalf("build vault: %v", err)
 	}
-	repo := NewRepo(database)
+	repo := vaultTestRepo(t, t.TempDir())
 	repo.SetVault(v)
 	return repo, v
 }
@@ -77,19 +75,16 @@ func installCiphertextWriteGuards(t *testing.T, repo *Repo) func() int {
 // (sealOnWrite from a token refresh) and would replace the fresh
 // (wrappedDEK, ciphertext) pair with the rewrap's stale snapshot, silently
 // destroying the newer credential (#2953).
-func TestRewrapConnectionDEKsNeverWritesCiphertext(t *testing.T) {
-	repo, v := rewrapEnv(t)
+func TestRotationNeverWritesCredentialCiphertext(t *testing.T) {
+	repo, _ := rewrapEnv(t)
 	const connID = "conn-rewrap"
 	orig := seedSealedConn(t, repo, connID)
 	guardCount := installCiphertextWriteGuards(t, repo)
 
 	newKey := []byte("0123456789abcdef0123456789abcdef")
-	if err := v.Rotate(newKey); err != nil {
-		t.Fatalf("rotate: %v", err)
-	}
-	rewrapped, failures, err := repo.RewrapConnectionDEKs(context.Background(), v, newKey)
+	rewrapped, failures, err := repo.RotateMasterKey(context.Background(), newKey)
 	if err != nil {
-		t.Fatalf("RewrapConnectionDEKs: %v", err)
+		t.Fatalf("RotateMasterKey: %v", err)
 	}
 	if len(failures) != 0 || rewrapped != len(SealedSlots) {
 		t.Fatalf("rewrapped=%d failures=%v, want %d rewrapped and none", rewrapped, failures, len(SealedSlots))

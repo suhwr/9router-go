@@ -1,3 +1,4 @@
+import { fetchConfirmed } from './stepUp'
 import type { ProviderConnection } from './types'
 
 export function isAuthenticated(): boolean {
@@ -166,7 +167,7 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
   // exactly that case.
   if (options.body instanceof FormData) delete headers['Content-Type']
   Object.assign(headers, (options.headers as Record<string, string>) || {})
-  const res = await fetch(path, { ...options, headers })
+  const res = await fetchConfirmed(path, { ...options, headers })
   if (res.status === 401) {
     handleUnauthorized(path)
   }

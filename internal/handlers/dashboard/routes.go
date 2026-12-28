@@ -369,6 +369,7 @@ func RegisterRoutes(r chi.Router, h *DashboardHandler) {
 		// TOTP second factor for dashboard login (issue #2663).
 		r.Get("/auth/totp", h.HandleAuthTotpGet)
 		r.Post("/auth/totp", h.HandleAuthTotpPost)
+		r.Post("/auth/step-up", h.HandleAuthStepUp)
 
 		// Models
 		r.Get("/models/custom", h.HandleGetCustomModels)

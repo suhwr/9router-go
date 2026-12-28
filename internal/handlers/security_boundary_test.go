@@ -48,8 +48,6 @@ var publicRoutes = map[string]bool{
 	"/api/health":                 true,
 	"/version":                    true,
 	"/api/version":                true,
-	"/api/version/check":          true,
-	"/api/version/status":         true,
 	"/api/hello":                  true,
 	"/api/auth/status":            true,
 	"/api/auth/login":             true,
@@ -59,6 +57,7 @@ var publicRoutes = map[string]bool{
 	"/api/auth/saml/start":        true,
 	"/api/auth/saml/acs":          true,
 	"/api/auth/saml/metadata":     true,
+	"/api/auth/sso/totp":          true, // second step of an SSO login; needs the pending cookie
 	"/api/settings/require-login": true,
 	"/api/setup":                  true,
 }
@@ -85,7 +84,7 @@ type boundaryCase struct {
 
 func boundaryRouter(t *testing.T) (*chi.Mux, *db.Repo, string) {
 	t.Helper()
-	t.Setenv("JWT_SECRET", "boundary-test-secret")
+	t.Setenv("JWT_SECRET", "boundary-test-secret-0123456789abcdef")
 	t.Setenv("DATA_DIR", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("TRUSTED_PROXIES", "")

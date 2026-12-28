@@ -11,6 +11,7 @@
     samlEntryPoint: string
     samlIssuer: string
     samlCert: string
+    ssoAllowedUsers: string
   }
 
   let {
@@ -22,6 +23,7 @@
     samlEntryPoint = $bindable(),
     samlIssuer = $bindable(),
     samlCert = $bindable(),
+    ssoAllowedUsers = $bindable(),
   }: Props = $props()
 </script>
 
@@ -125,6 +127,29 @@
                 class="w-full p-2.5 rounded-lg bg-bg border border-border text-xs font-mono text-text-main"
               ></textarea>
             </div>
+          </div>
+        {/if}
+
+        {#if authMode !== 'password'}
+          <div class="space-y-1 pt-2 border-t border-border/60">
+            <label for="sso-allowed-users" class="block font-semibold text-text-muted">Allowed users</label>
+            <textarea
+              id="sso-allowed-users"
+              bind:value={ssoAllowedUsers}
+              rows={3}
+              aria-describedby="sso-allowed-users-help"
+              placeholder="you@example.com"
+              class="w-full p-2.5 rounded-lg bg-bg border border-border text-xs font-mono text-text-main focus:outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500/30"
+            ></textarea>
+            <p id="sso-allowed-users-help" class="text-text-muted">
+              One per line: an email address, a whole domain such as @example.com, or sub: followed by the account id.
+              Everyone listed can manage this gateway.
+            </p>
+            {#if ssoAllowedUsers.trim() === ''}
+              <p role="status" class="text-amber-700 dark:text-amber-400">
+                The list is empty, so nobody can sign in through SSO yet. Password sign-in keeps working.
+              </p>
+            {/if}
           </div>
         {/if}
       </div>

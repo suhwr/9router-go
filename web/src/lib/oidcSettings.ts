@@ -12,3 +12,9 @@ export function oidcClientSecretUpdate(secret: string): Record<string, string> {
   if (value === '') return {}
   return { oidcClientSecret: value }
 }
+
+/** The stored list as the form shows it, one entry per line. The API accepts text or an array. */
+export function allowedUsersText(stored: unknown): string {
+  if (Array.isArray(stored)) return stored.filter((entry) => typeof entry === 'string').join('\n')
+  return typeof stored === 'string' ? stored : ''
+}

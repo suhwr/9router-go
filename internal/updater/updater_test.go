@@ -6,8 +6,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	json "encoding/json/v2"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -590,7 +593,7 @@ func TestRunCheckCycle_SkipsPrereleaseForFinalInstall(t *testing.T) {
 	payload := bytes.Repeat([]byte("NEW_BINARY_PAYLOAD"), 200)
 	digest := ComputeSHA256(payload)
 	assetName := platformBinaryAsset()
-	var release, base string
+	var release, base, signature string
 	server := releaseServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/repos/owner/repo/releases/latest":
@@ -608,6 +611,8 @@ func TestRunCheckCycle_SkipsPrereleaseForFinalInstall(t *testing.T) {
 			fmt.Fprintf(w, "%s  %s\n", digest, assetName)
 		case r.URL.Path == "/"+assetName:
 			w.Write(updateAssetTarGz(t, payload))
+		case r.URL.Path == "/"+assetName+signatureSuffix:
+			io.WriteString(w, signature)
 		default:
 			http.NotFound(w, r)
 		}
@@ -653,9 +658,23 @@ func TestRunCheckCycle_SkipsPrereleaseForFinalInstall(t *testing.T) {
 		t.Fatalf("restarts after the rc = %d, want 0", got)
 	}
 
-	// The final release is applied: the binary is replaced and the process is
-	// scheduled for a restart.
+	// Nobody watches this install, so without a signing key even a final
+	// release with a valid checksum waits for the operator.
 	release = "1.9.8"
+	t.Setenv("UPDATE_PUBLIC_KEY", "")
+	runCheckCycle(context.Background())
+	if got := restarts.Load(); got != 0 {
+		t.Fatalf("an unsigned release was applied unattended (%d restarts)", got)
+	}
+
+	// The signed final release is applied: the binary is replaced and the
+	// process is scheduled for a restart.
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("UPDATE_PUBLIC_KEY", base64.StdEncoding.EncodeToString(public))
+	signature = base64.StdEncoding.EncodeToString(ed25519.Sign(private, releaseMessage(release, assetName, digest)))
 	runCheckCycle(context.Background())
 
 	installed, err := os.ReadFile(stub)

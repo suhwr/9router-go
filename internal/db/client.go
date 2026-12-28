@@ -91,7 +91,7 @@ func openPostgres(dsn string) (*sql.DB, error) {
 func openSQLite(path string) (*sql.DB, error) {
 	// Ensure the parent directory of the database file exists
 	dbDir := filepath.Dir(path)
-	if err := os.MkdirAll(dbDir, 0755); err != nil {
+	if err := os.MkdirAll(dbDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create db dir %s: %w", dbDir, err)
 	}
 	// The DB stores provider API keys/tokens in plaintext, so keep the file

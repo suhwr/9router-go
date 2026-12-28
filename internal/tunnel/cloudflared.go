@@ -36,7 +36,7 @@ const (
 	downloadTimeout = 10 * time.Minute
 )
 
-var releaseBaseURL = "https://github.com/cloudflare/cloudflared/releases/latest/download"
+var releaseBaseURL = "https://github.com/cloudflare/cloudflared/releases/download/" + pinnedVersion
 
 var (
 	binLookPathFn = exec.LookPath
@@ -176,7 +176,7 @@ func EnsureCloudflared(ctx context.Context) (string, error) {
 		return p, nil
 	}
 
-	if err := os.MkdirAll(binDir(), 0o755); err != nil {
+	if err := os.MkdirAll(binDir(), 0o700); err != nil {
 		return "", fmt.Errorf("tunnel.EnsureCloudflared: create bin dir: %w", err)
 	}
 
@@ -220,12 +220,15 @@ func downloadBinary(ctx context.Context, url, dest string) (string, error) {
 	if err := tmp.Close(); err != nil {
 		return "", fmt.Errorf("tunnel.downloadBinary: close temp: %w", err)
 	}
+	if err := checkDigest(tmpName, url); err != nil {
+		return "", err
+	}
 	if !isValidBinary(tmpName) {
 		return "", fmt.Errorf("tunnel.downloadBinary: %s is not a valid %s executable", url, runtime.GOOS)
 	}
-	// 0755 before the rename, so the binary is never briefly present without
+	// 0700 before the rename, so the binary is never briefly present without
 	// its execute bit.
-	if err := os.Chmod(tmpName, 0o755); err != nil {
+	if err := os.Chmod(tmpName, 0o700); err != nil {
 		return "", fmt.Errorf("tunnel.downloadBinary: chmod: %w", err)
 	}
 	if err := os.Rename(tmpName, dest); err != nil {
@@ -244,6 +247,9 @@ func downloadAndExtract(ctx context.Context, url string) (string, error) {
 	defer func() { _ = tmp.Close() }()
 
 	if err := fetchToFile(ctx, url, tmp); err != nil {
+		return "", err
+	}
+	if err := checkDigest(tmpName, url); err != nil {
 		return "", err
 	}
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
@@ -300,7 +306,7 @@ func downloadAndExtract(ctx context.Context, url string) (string, error) {
 	if !isValidBinary(outTmpName) {
 		return "", fmt.Errorf("tunnel.downloadAndExtract: extracted binary is not valid for %s", runtime.GOOS)
 	}
-	if err := os.Chmod(outTmpName, 0o755); err != nil {
+	if err := os.Chmod(outTmpName, 0o700); err != nil {
 		return "", fmt.Errorf("tunnel.downloadAndExtract: chmod: %w", err)
 	}
 	if err := os.Rename(outTmpName, dest); err != nil {

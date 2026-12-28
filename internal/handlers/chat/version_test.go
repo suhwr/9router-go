@@ -2,11 +2,13 @@ package chat
 
 import (
 	"bytes"
+	"encoding/base64"
 	json "encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -16,7 +18,15 @@ import (
 
 func TestHandleVersion(t *testing.T) {
 	handler := NewChatHandler(nil, nil)
+	// The exact version tells a stranger which known holes to try.
+	visitor := httptest.NewRecorder()
+	handler.HandleVersion(visitor, httptest.NewRequest("GET", "/api/version", nil))
+	if body := visitor.Body.String(); visitor.Code != http.StatusOK || strings.Contains(body, updater.CurrentVersion) || strings.Contains(body, runtime.Version()) {
+		t.Errorf("a visitor was told the version: %d %s", visitor.Code, body)
+	}
+
 	req := httptest.NewRequest("GET", "/api/version", nil)
+	req.RemoteAddr, req.Host = "127.0.0.1:1", "localhost:20130"
 	rec := httptest.NewRecorder()
 
 	handler.HandleVersion(rec, req)
@@ -61,6 +71,14 @@ func TestHandleToggleAutoUpdate(t *testing.T) {
 	handler := NewChatHandler(repo, nil)
 
 	body := `{"enabled":true}`
+	t.Setenv("UPDATE_PUBLIC_KEY", "")
+	unsigned := httptest.NewRecorder()
+	handler.HandleToggleAutoUpdate(unsigned, httptest.NewRequest("POST", "/api/version/auto-update", strings.NewReader(body)))
+	if unsigned.Code != http.StatusConflict || updater.IsAutoUpdateEnabled() {
+		t.Fatalf("switched on without a release key: %d %s", unsigned.Code, unsigned.Body.String())
+	}
+	t.Setenv("UPDATE_PUBLIC_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Cleanup(func() { updater.SetAutoUpdate(false) })
 	req := httptest.NewRequest("POST", "/api/version/auto-update", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 

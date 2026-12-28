@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"9router/proxy/internal/childenv"
 	json "encoding/json/v2"
 )
 
@@ -35,7 +36,7 @@ var ptsTimeRE = regexp.MustCompile(`pts_time:([0-9]+(?:\.[0-9]*)?|\.[0-9]+)`)
 type videoCommandRunner func(ctx context.Context, executable string, args ...string) (string, string, error)
 
 func defaultVideoCommandRunner(ctx context.Context, executable string, args ...string) (string, string, error) {
-	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd := childenv.Command(ctx, executable, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

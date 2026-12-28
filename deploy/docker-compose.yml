@@ -2,7 +2,7 @@ version: "3.9"
 
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     restart: unless-stopped
     environment:
       POSTGRES_DB: router
@@ -40,8 +40,12 @@ services:
     networks: [backend]
 
   router:
-    image: ghcr.io/luqman-v1/9router-go:latest
-    # atau build: . kalau build lokal
+    # Built from this checkout, so what runs is the code you can read here.
+    image: 9router-go:local
+    build: &build
+      context: ..
+      args:
+        GO_VERSION: ${GO_VERSION:?GO_VERSION is not set - see deploy/README.md}
     restart: unless-stopped
     depends_on:
       db:
@@ -50,20 +54,31 @@ services:
       DATABASE_URL: postgres://router:${POSTGRES_PASSWORD}@db:5432/router?sslmode=disable
       DB_MAX_CONNS: "50"
       DB_MAX_IDLE_CONNS: "10"
+      HOST: "0.0.0.0"
       PORT: "20130"
+      DATA_DIR: /data
+      # Encrypts provider tokens, settings secrets and backups. Keep a copy:
+      # without it that data cannot be read again.
+      ROUTER_MASTER_KEY: ${ROUTER_MASTER_KEY:?set it to the output of "openssl rand -base64 32"; when migrating, use the first line of ~/.9router/master.key}
+    volumes:
+      - router-data:/data
     ports:
       - "127.0.0.1:20130:20130"
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     networks: [backend]
-    # Kalau butuh data SQLite lama untuk migrasi pertama:
-    # volumes:
-    #   - ~/.9router:/root/.9router:ro
 
   migrate:
-    image: ghcr.io/luqman-v1/9router-go:latest
+    image: 9router-go:local
+    build: *build
+    # The SQLite folder is readable by its owner only, so run as that user.
+    user: "${MIGRATE_UID:-1000}:${MIGRATE_GID:-1000}"
+    entrypoint: ["sh", "-c"]
     depends_on:
       db:
         condition: service_healthy
@@ -72,15 +87,15 @@ services:
     volumes:
       - ~/.9router/db:/sqlite-src:ro
       - ./migrate:/migrate
-    command: >
-      sh -c '
-        9router-go db export --from /sqlite-src/data.sqlite --out /migrate/ &&
-        9router-go db import --to "$DATABASE_URL" --from /migrate/
-      '
+    command:
+      - 9router-go db export --from /sqlite-src/data.sqlite --out /migrate/ && 9router-go db import --to "$$DATABASE_URL" --from /migrate/
+    networks: [backend]
     profiles: ["migrate"]   # hanya jalan kalau: docker compose --profile migrate up migrate
 
 volumes:
   pgdata:
+    driver: local
+  router-data:
     driver: local
 
 networks:

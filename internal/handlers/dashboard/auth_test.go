@@ -17,7 +17,7 @@ import (
 
 func authTestEnv(t *testing.T) {
 	t.Helper()
-	t.Setenv("JWT_SECRET", "dashboard-auth-test-secret")
+	t.Setenv("JWT_SECRET", "dashboard-auth-test-secret-0123456789abcdef")
 	t.Setenv("DATA_DIR", t.TempDir())
 }
 
@@ -55,6 +55,7 @@ func TestHandleAuthLogin_InvalidPassword(t *testing.T) {
 	auth.ResetLoginLimiter()
 	repo, cleanup := setupTestDB(t)
 	defer cleanup()
+	storePassword(t, repo, "correct-horse-battery")
 
 	rec := postLogin(t, NewDashboardHandler(repo), "wrong")
 	if rec.Code != http.StatusUnauthorized {
@@ -198,6 +199,7 @@ func TestHandleAuthLogin_LocksOutAfterFiveFails(t *testing.T) {
 	auth.ResetLoginLimiter()
 	repo, cleanup := setupTestDB(t)
 	defer cleanup()
+	storePassword(t, repo, "correct-horse-battery")
 	h := NewDashboardHandler(repo)
 
 	var last *httptest.ResponseRecorder
@@ -325,14 +327,38 @@ func TestHandleAuthLogin_LocalFreshInstall_NewPasswordRotationSucceeds(t *testin
 	defer cleanup()
 	h := NewDashboardHandler(repo)
 
-	// A local peer on a fresh install may still rotate the default password.
-	body := `{"password":"123456","newPassword":"operator-password"}`
+	// Without INITIAL_PASSWORD, the well-known "123456" password must be refused
+	// even from loopback (with or without newPassword).
+	t.Setenv("INITIAL_PASSWORD", "")
+	for _, body := range []string{`{"password":"123456"}`, `{"password":"123456","newPassword":"operator-password"}`} {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:55555"
+		req.Host = "127.0.0.1:20130"
+		rec := httptest.NewRecorder()
+		h.HandleAuthLogin(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 without INITIAL_PASSWORD for %s, got %d: %s", body, rec.Code, rec.Body.String())
+		}
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == auth.CookieName && c.Value != "" {
+				t.Errorf("refused fresh-install login must not issue a session cookie for %s", body)
+			}
+		}
+		if hasStoredPassword(settingsOrEmpty(h)) {
+			t.Errorf("refused fresh-install login must not store a password for %s", body)
+		}
+	}
+
+	// With INITIAL_PASSWORD explicitly configured, local rotation succeeds.
+	t.Setenv("INITIAL_PASSWORD", "boot-secret-123")
+	body := `{"password":"boot-secret-123","newPassword":"operator-password"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(body))
 	req.RemoteAddr = "127.0.0.1:55555"
+	req.Host = "127.0.0.1:20130"
 	rec := httptest.NewRecorder()
 	h.HandleAuthLogin(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for local fresh-install rotation, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 200 for local fresh-install rotation with INITIAL_PASSWORD, got %d: %s", rec.Code, rec.Body.String())
 	}
 	var out map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
@@ -355,8 +381,11 @@ func TestHandleAuthLogin_LocalFreshInstall_NewPasswordRotationSucceeds(t *testin
 	if !h.verifyDashboardPassword("operator-password") {
 		t.Error("new password must verify successfully")
 	}
+	if h.verifyDashboardPassword("boot-secret-123") {
+		t.Error("old INITIAL_PASSWORD must no longer verify")
+	}
 	if h.verifyDashboardPassword("123456") {
-		t.Error("old default password must no longer verify")
+		t.Error("default password must never verify")
 	}
 }
 
@@ -388,6 +417,7 @@ func TestHandleAuthLogin_TunnelAndSSOGates(t *testing.T) {
 		"oidcIssuerUrl":         "https://idp.example.com",
 		"oidcClientId":          "client-id",
 		"oidcClientSecret":      "client-secret",
+		"ssoAllowedUsers":       []any{"operator@example.com"},
 	}); err != nil {
 		t.Fatalf("seed sso: %v", err)
 	}
@@ -422,6 +452,7 @@ func TestHandleAuthStatus_SSOFlagsAndIdentity(t *testing.T) {
 		"oidcClientSecret": "client-secret",
 		"samlEntryPoint":   "https://idp.example.com/sso",
 		"samlCert":         "cert-body",
+		"ssoAllowedUsers":  []any{"operator@example.com"},
 	}); err != nil {
 		t.Fatalf("seed sso settings: %v", err)
 	}
@@ -521,7 +552,9 @@ func TestHandleUpdateSettings_ReissuesCookieOnSessionTimeoutChange(t *testing.T)
 	}
 
 	req := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"sessionTimeout":"never"}`))
-	req.AddCookie(session)
+	for _, c := range login.Result().Cookies() {
+		req.AddCookie(c)
+	}
 	rec := httptest.NewRecorder()
 	h.HandleUpdateSettings(rec, req)
 	if rec.Code != http.StatusOK {
@@ -553,11 +586,63 @@ func TestHandleUpdateSettings_RejectsUnknownSessionTimeout(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"sessionTimeout":"30m"}`))
 	rec := httptest.NewRecorder()
-	NewDashboardHandler(repo).HandleUpdateSettings(rec, req)
+	NewDashboardHandler(repo).HandleUpdateSettings(rec, confirmed(req))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("unknown sessionTimeout = %d, want 400: %s", rec.Code, rec.Body.String())
 	}
 	if !strings.Contains(rec.Body.String(), "sessionTimeout") {
 		t.Errorf("error must name sessionTimeout, got %s", rec.Body.String())
+	}
+}
+
+// Upgrading an SSO-only install that never had an allowlist closes SSO, so the
+// password has to work again or nobody can sign in.
+func TestHandleAuthLogin_PasswordWorksWhileSSOHasNoAllowlist(t *testing.T) {
+	authTestEnv(t)
+	auth.ResetLoginLimiter()
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+	storePassword(t, repo, "correct-horse-battery")
+	if err := repo.UpdateSettingsRaw(map[string]any{
+		"authMode": "sso", "ssoType": "oidc", "oidcIssuerUrl": "https://idp.example.com",
+		"oidcClientId": "client-id", "oidcClientSecret": "client-secret",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := postLogin(t, NewDashboardHandler(repo), "correct-horse-battery"); rec.Code != http.StatusOK {
+		t.Fatalf("login = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// The tunnel address is where the dashboard can be attacked from outside, so
+// it is not handed to visitors who are not signed in.
+func TestHandleRequireLogin_HidesTunnelAddressesFromVisitors(t *testing.T) {
+	authTestEnv(t)
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+	if err := repo.UpdateSettingsRaw(map[string]any{
+		"tunnelUrl": "https://secret-name.trycloudflare.com", "tailscaleUrl": "https://box.tail1234.ts.net", "tunnelDashboardAccess": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := NewDashboardHandler(repo)
+	read := func(req *http.Request) map[string]any {
+		rec := httptest.NewRecorder()
+		h.HandleRequireLogin(rec, req)
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	visitor := read(httptest.NewRequest(http.MethodGet, "/api/settings/require-login", nil))
+	for _, key := range []string{"tunnelUrl", "tailscaleUrl", "tunnelDashboardAccess"} {
+		if _, told := visitor[key]; told {
+			t.Errorf("a visitor was told %s = %v", key, visitor[key])
+		}
+	}
+	owner := read(confirmed(httptest.NewRequest(http.MethodGet, "/api/settings/require-login", nil)))
+	if owner["tunnelUrl"] != "https://secret-name.trycloudflare.com" {
+		t.Errorf("the owner no longer sees the tunnel address: %v", owner["tunnelUrl"])
 	}
 }

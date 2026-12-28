@@ -4,9 +4,9 @@ package browsercookies
 
 import (
 	"context"
-	"os/exec"
 	"time"
 
+	"9router/proxy/internal/childenv"
 	"github.com/godbus/dbus/v5"
 )
 
@@ -28,7 +28,7 @@ func platformKeyringSecret(ctx context.Context, app string) string {
 func secretToolLookup(ctx context.Context, app string) string {
 	ctx, cancel := context.WithTimeout(ctx, dbusLookupTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "secret-tool", "lookup", "application", app).Output()
+	out, err := childenv.Command(ctx, "secret-tool", "lookup", "application", app).Output()
 	if err != nil {
 		return ""
 	}

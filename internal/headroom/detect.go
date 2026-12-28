@@ -1,13 +1,13 @@
 package headroom
 
 import (
+	"9router/proxy/internal/childenv"
 	"bytes"
 	"context"
 	json "encoding/json/v2"
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -80,8 +80,8 @@ func extendedPath() string {
 }
 
 func runOutput(ctx context.Context, name string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(os.Environ(), "PATH="+extendedPath())
+	cmd := childenv.Command(ctx, name, args...)
+	cmd.Env = append(childenv.Environ(), "PATH="+extendedPath())
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
 	if err := cmd.Run(); err != nil {

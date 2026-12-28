@@ -15,11 +15,18 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     volumes:
       - 9router-data:/data
     environment:
+      - HOST=0.0.0.0
       - PORT=20130
       - DATA_DIR=/data
+      # Encrypts provider tokens, settings secrets and backups. It stays outside
+      # the volume, so a copied volume is unreadable without it.
+      - ROUTER_MASTER_KEY=${ROUTER_MASTER_KEY:?set it to the output of "openssl rand -base64 32" and keep a copy; when upgrading, use the first line of master.key in the data volume}
       # Token saver toggles (all default off except RTK):
       # - RTK_ENABLED=true
       # - CAVEMAN_ENABLED=false

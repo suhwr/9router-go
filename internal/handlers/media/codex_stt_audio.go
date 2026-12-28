@@ -1,6 +1,7 @@
 package media
 
 import (
+	"9router/proxy/internal/childenv"
 	"context"
 	"errors"
 	"fmt"
@@ -62,7 +63,7 @@ func decodePCMAudio(ctx context.Context, fileBytes []byte, sampleRate int) ([]by
 	}
 	ffCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ffCtx, "ffmpeg",
+	cmd := childenv.Command(ffCtx, "ffmpeg",
 		"-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "1",
 		"-protocol_whitelist", "file,pipe", "-format_whitelist", "wav,mp3,mov,matroska,webm,ogg,flac,aac",
 		"-i", input, "-map", "0:a:0", "-vn", "-t", fmt.Sprintf("%.2f", float64(codexMaxAudioSeconds)+0.01),

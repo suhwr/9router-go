@@ -40,13 +40,7 @@ var cidrBlocks = func() []*net.IPNet {
 		"2002::/16",      // RFC3056 6to4
 		"fec0::/10",      // deprecated site-local
 	}
-	blocks := make([]*net.IPNet, 0, len(specs))
-	for _, spec := range specs {
-		if _, block, err := net.ParseCIDR(spec); err == nil {
-			blocks = append(blocks, block)
-		}
-	}
-	return blocks
+	return parseBlocks(specs...)
 }()
 
 // IsPrivateOrReserved reports whether an address belongs to loopback, private,
@@ -73,4 +67,34 @@ func IsPrivateOrReserved(ip net.IP) bool {
 		}
 	}
 	return false
+}
+
+var cloudMetadataBlocks = parseBlocks(
+	"169.254.0.0/16",     // IPv4 link-local: AWS/GCP/Azure/DigitalOcean IMDS, AWS ECS (169.254.170.2)
+	"100.100.100.200/32", // Alibaba Cloud
+	"192.0.0.192/32",     // Oracle Cloud
+	"fe80::/10",          // IPv6 link-local, which is where an IPv6 IMDS lives
+	"fd00:ec2::254/128",  // AWS IMDS over IPv6
+)
+
+// IsCloudMetadata reports whether ip is an address where a cloud hands a server
+// its own credentials. No provider lives there, so allowing private networking
+// never covers it.
+func IsCloudMetadata(ip net.IP) bool {
+	for _, block := range cloudMetadataBlocks {
+		if block.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseBlocks(specs ...string) []*net.IPNet {
+	blocks := make([]*net.IPNet, 0, len(specs))
+	for _, spec := range specs {
+		if _, block, err := net.ParseCIDR(spec); err == nil {
+			blocks = append(blocks, block)
+		}
+	}
+	return blocks
 }

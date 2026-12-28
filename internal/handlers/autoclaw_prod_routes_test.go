@@ -20,7 +20,7 @@ import (
 // and GET /api/autoclaw/checkins 404'd on a production boot. The MiniMax
 // sibling in SetupDashboardRoutes is the correct shape.
 func TestSetupServerRouter_AutoClawCheckinRoutesAreLive(t *testing.T) {
-	t.Setenv("JWT_SECRET", "autoclaw-router-test-secret")
+	t.Setenv("JWT_SECRET", "autoclaw-router-test-secret-0123456789abcdef")
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
 	repo := db.NewRepo(database)
@@ -28,7 +28,7 @@ func TestSetupServerRouter_AutoClawCheckinRoutesAreLive(t *testing.T) {
 	r := chi.NewRouter()
 	SetupServerRouter(r, repo, nil)
 
-	token, err := auth.Sign("autoclaw-router-test-secret", time.Now(), auth.TokenTTL)
+	token, err := auth.Sign("autoclaw-router-test-secret-0123456789abcdef", time.Now(), auth.TokenTTL)
 	if err != nil {
 		t.Fatalf("sign session token: %v", err)
 	}

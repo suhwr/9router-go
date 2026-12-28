@@ -31,10 +31,10 @@ var blockedIPv4Ranges = []struct {
 	{ip4(127, 0, 0, 0), 8},    // Loopback
 	{ip4(169, 254, 0, 0), 16}, // Link-local (includes 169.254.169.254 cloud metadata)
 	{ip4(172, 16, 0, 0), 12},  // RFC 1918
-	{ip4(192, 0, 0, 0), 24},    // RFC 6890 incl. Oracle Cloud IMDS 192.0.0.192
-	{ip4(192, 168, 0, 0), 16},  // RFC 1918
-	{ip4(198, 18, 0, 0), 15},   // RFC 2544 benchmark / host-internal
-	{ip4(240, 0, 0, 0), 4},     // Reserved / broadcast (incl. 255.255.255.255)
+	{ip4(192, 0, 0, 0), 24},   // RFC 6890 incl. Oracle Cloud IMDS 192.0.0.192
+	{ip4(192, 168, 0, 0), 16}, // RFC 1918
+	{ip4(198, 18, 0, 0), 15},  // RFC 2544 benchmark / host-internal
+	{ip4(240, 0, 0, 0), 4},    // Reserved / broadcast (incl. 255.255.255.255)
 }
 
 // parseNonStandardIPv4 handles inet_aton-style IPv4 literals (single integer,
@@ -290,12 +290,12 @@ func IsCloudMetadataURL(ctx context.Context, rawURL string) bool {
 	}
 	trimmed := strings.Trim(host, "[]")
 	if ip := netguard.ParseIP(trimmed); ip != nil {
-		return isCloudMetadataIP(ip)
+		return netguard.IsCloudMetadata(ip)
 	}
 	// Non-standard IPv4 (decimal integer, hex, octal, shorthand). inet_aton
 	// accepts them and so do some dialers/proxies, while net.ParseIP rejects them.
 	if ip := parseNonStandardIPv4(trimmed); ip != nil {
-		return isCloudMetadataIP(ip)
+		return netguard.IsCloudMetadata(ip)
 	}
 	// A hostname reaches the same service just as directly: on GCP the
 	// documented name is metadata.google.internal, and a wildcard-DNS name
@@ -312,7 +312,7 @@ func IsCloudMetadataURL(ctx context.Context, rawURL string) bool {
 		// nip.io takes the address with dots, sslip.io with dashes; normalise
 		// both and let the literal check decide.
 		prefix := strings.ReplaceAll(strings.TrimSuffix(host, suffix), "-", ".")
-		if ip := net.ParseIP(prefix); ip != nil && isCloudMetadataIP(ip) {
+		if ip := net.ParseIP(prefix); ip != nil && netguard.IsCloudMetadata(ip) {
 			return true
 		}
 	}
@@ -325,38 +325,12 @@ func IsCloudMetadataURL(ctx context.Context, rawURL string) bool {
 		return false
 	}
 	for _, ip := range addrs {
-		if isCloudMetadataIP(ip) {
+		if netguard.IsCloudMetadata(ip) {
 			return true
 		}
 	}
 	return false
 }
-
-func isCloudMetadataIP(ip net.IP) bool {
-	for _, block := range cloudMetadataAddrs {
-		if block.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
-
-var cloudMetadataAddrs = func() []*net.IPNet {
-	specs := []string{
-		"169.254.0.0/16",     // IPv4 link-local: AWS/GCP/Azure/DigitalOcean IMDS, AWS ECS (169.254.170.2)
-		"100.100.100.200/32", // Alibaba Cloud
-		"192.0.0.192/32",     // Oracle Cloud
-		"fe80::/10",          // IPv6 link-local, which is where an IPv6 IMDS lives
-		"fd00:ec2::254/128",  // AWS IMDS over IPv6
-	}
-	blocks := make([]*net.IPNet, 0, len(specs))
-	for _, spec := range specs {
-		if _, block, err := net.ParseCIDR(spec); err == nil {
-			blocks = append(blocks, block)
-		}
-	}
-	return blocks
-}()
 
 // AssertPublicURL checks that rawURL does not point to an internal or private address.
 // Returns an error if the URL is blocked (SSRF prevention).

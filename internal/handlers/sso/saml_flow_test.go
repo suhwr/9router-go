@@ -449,7 +449,7 @@ func TestPublicOriginIgnoresForwardedHeaders(t *testing.T) {
 
 func TestHandleSAMLACSRejectsUntrustedOrigin(t *testing.T) {
 	t.Setenv("BASE_URL", "")
-	t.Setenv("JWT_SECRET", "sso-saml-test-secret")
+	t.Setenv("JWT_SECRET", "sso-saml-test-secret-0123456789abcdef")
 	t.Setenv("DATA_DIR", t.TempDir())
 
 	repo, cleanup := newTestRepo(t)
@@ -457,6 +457,7 @@ func TestHandleSAMLACSRejectsUntrustedOrigin(t *testing.T) {
 
 	idp := newTestSAMLIdP(t)
 	if err := repo.UpdateSettingsRaw(map[string]any{
+		"authMode":       "saml",
 		"samlEntryPoint": "https://idp.example.com/sso",
 		"samlCert":       idp.certPEM,
 	}); err != nil {
