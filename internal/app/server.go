@@ -14,6 +14,7 @@ import (
 	"go.uber.org/fx"
 
 	"9router/proxy/internal/acp/agy"
+	"9router/proxy/internal/childenv"
 	"9router/proxy/internal/config"
 	"9router/proxy/internal/db"
 	"9router/proxy/internal/handlers/chat"
@@ -107,6 +108,9 @@ func ProvideServer(p ServerParams) *http.Server {
 
 	p.Lifecycle.Append(fx.Hook{
 		OnStart: func(ctx context.Context) error {
+			// From here on requests are served, and no request may start a
+			// program its owner did not allow in the service configuration.
+			childenv.Lock(os.Getenv(childenv.AllowEnv))
 			autoUpdate := p.CLIParams.AutoUpdate
 			if !autoUpdate && p.Repo != nil {
 				if settings, sErr := p.Repo.GetSettings(); sErr == nil && settings != nil {

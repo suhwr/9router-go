@@ -5,6 +5,7 @@ import (
 	"9router/proxy/internal/db"
 	"9router/proxy/internal/handlerutil"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -64,14 +65,12 @@ func IsAlwaysProtectedPath(path string) bool {
 		// must never reach it — an install with login disabled included.
 		"/api/security/lockouts",
 		"/api/auth/totp",
-		// Browser cookie / local login extraction and master-key rotation read
-		// host credentials or rewrite encrypted connection DEKs; client API
-		// keys and requireLogin=false must never reach them.
+		// Browser cookie and local login extraction read host credentials;
+		// client API keys and requireLogin=false must never reach them.
 		"/api/providers/gemini-web/import-chrome",
 		"/api/providers/deepseek-web/import-chrome",
 		"/api/providers/gemini-web/browser-login",
-		"/api/providers/deepseek-web/browser-login",
-		"/api/vault/rotate":
+		"/api/providers/deepseek-web/browser-login":
 		return true
 	default:
 		return false
@@ -140,11 +139,16 @@ func isEnginePath(path string) bool {
 // RequireEngineAuth gates the engine router. Model traffic needs an API key.
 // The router also carries management routes (/headroom starts processes and
 // installs packages), so any path not listed in enginePaths goes through the
-// dashboard gate and is closed to engine keys.
-func RequireEngineAuth(repo *db.Repo) func(http.Handler) http.Handler {
+// dashboard gate and is closed to engine keys. guards run on those management
+// routes only, first one outermost.
+func RequireEngineAuth(repo *db.Repo, guards ...func(http.Handler) http.Handler) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		engine := RequireApiKey(repo)(next)
-		management := RequireDashboardAuth(repo)(next)
+		guarded := next
+		for _, guard := range slices.Backward(guards) {
+			guarded = guard(guarded)
+		}
+		management := RequireDashboardAuth(repo)(guarded)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if isEnginePath(r.URL.Path) {
 				engine.ServeHTTP(w, r)

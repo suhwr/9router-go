@@ -395,6 +395,41 @@ func ConnectionSecretsReplaced(before, after map[string]any) bool {
 	return differs(before, after) || differs(beforePSD, afterPSD)
 }
 
+// ConnectionSecretsKept reports whether a credential of before is still part of
+// after, wherever it is stored there.
+func ConnectionSecretsKept(before, after map[string]any) bool {
+	names := append(slices.Clone(providerSpecificSecretFields), "clientSecret")
+	for _, slot := range SealedSlots {
+		names = append(names, slotFields[slot]...)
+	}
+	secrets := map[string]bool{}
+	beforePSD, _ := before["providerSpecificData"].(map[string]any)
+	for _, fields := range []map[string]any{before, beforePSD} {
+		for _, name := range names {
+			if s, _ := fields[name].(string); s != "" {
+				secrets[s] = true
+			}
+		}
+	}
+	var holds func(any) bool
+	holds = func(value any) bool {
+		switch x := value.(type) {
+		case string:
+			return secrets[x]
+		case map[string]any:
+			for _, item := range x {
+				if holds(item) {
+					return true
+				}
+			}
+		case []any:
+			return slices.ContainsFunc(x, holds)
+		}
+		return false
+	}
+	return holds(after)
+}
+
 // CopyConnectionSecrets fills credentials missing from dst with those in src.
 func CopyConnectionSecrets(dst, src map[string]any) {
 	fill := func(to, from map[string]any, name string) {

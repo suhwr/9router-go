@@ -3,6 +3,7 @@ package chat
 import (
 	"9router/proxy/internal/auth"
 	"9router/proxy/internal/changelogfrag"
+	"9router/proxy/internal/childenv"
 	json "9router/proxy/internal/fastjson"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
@@ -114,6 +115,12 @@ func (h *ChatHandler) HandleCheckUpdate(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *ChatHandler) HandleTriggerUpdate(w http.ResponseWriter, r *http.Request) {
+	// Replacing the program and starting the new one is work for the machine's
+	// owner, not for a request.
+	if childenv.Check("9router-go") != nil {
+		handlerutil.WriteJSONError(w, http.StatusForbidden, "Updates are installed on the server. Run '9router-go update' there and restart the service.")
+		return
+	}
 	info, err := updater.CheckUpdate(r.Context())
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadGateway, fmt.Sprintf("check update failed: %v", err))

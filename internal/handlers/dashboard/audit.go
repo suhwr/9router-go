@@ -399,7 +399,7 @@ func (h *DashboardHandler) HandleAuditVerify(w http.ResponseWriter, r *http.Requ
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
 	rec.Flush(ctx)
-	rep, err := audit.Verify(ctx, h.Repo.Audit(), rec.Key())
+	rep, err := audit.Verify(ctx, h.Repo.Audit(), rec.Key(), h.Repo.RetiredAuditKeys()...)
 	if err != nil {
 		log.Error("audit", "verify failed", "error", err)
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "audit verification failed")

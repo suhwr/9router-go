@@ -13,7 +13,7 @@
  * green. The `confirm` assertions below exist so that cannot happen twice.
  */
 
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -37,6 +37,8 @@ export interface Dashboard {
   baseURL: string
   /** The throwaway data directory, for a test that has to seed rows. */
   dataDir: string
+  /** What the machine's owner runs before a change the web cannot make alone. */
+  allowWebChanges: () => void
   /** Closes the browser and deletes the throwaway SQLite database. */
   stop: () => Promise<void>
 }
@@ -93,6 +95,10 @@ export async function startDashboard(port: number): Promise<Dashboard> {
     page,
     baseURL,
     dataDir,
+    allowWebChanges: () => {
+      const run = spawnSync(BINARY, ['allow-web-changes'], { env: { ...process.env, DATA_DIR: dataDir } })
+      if (run.status !== 0) throw new Error(`allow-web-changes failed: ${run.stderr}`)
+    },
     stop: async () => {
       await browser.close()
       server.kill()

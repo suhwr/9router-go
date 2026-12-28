@@ -720,6 +720,7 @@ func TestHandleImportDatabase_ClientContract(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/api/settings/database", strings.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(passwordHeader, "s3cret-pass-one")
+	allowWebChanges(t)
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("password header should authorize import: %d %s", rec.Code, rec.Body.String())

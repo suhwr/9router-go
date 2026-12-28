@@ -38,6 +38,23 @@ describe('confirming a sensitive change', () => {
     expect(calls.map((c) => c.body)).toEqual(['{"a":1}', '{"a":1}'])
   })
 
+  test('a change that needs the server asks for that next, and again until it is allowed', async () => {
+    const answers = [
+      Response.json(refusal, { status: 403 }),
+      Response.json({ error: 'Allow it', code: 'server_approval_required' }, { status: 403 }),
+      Response.json({ error: 'Allow it', code: 'server_approval_required' }, { status: 403 }),
+      Response.json({ ok: true }),
+    ]
+    globalThis.fetch = (async () => answers.shift()!) as unknown as typeof fetch
+    const asked: string[] = []
+    stop = onConfirmationNeeded(async (what) => {
+      asked.push(what.method)
+      return true
+    })
+    expect((await fetchConfirmed('/api/settings', { method: 'PATCH' })).ok).toBe(true)
+    expect(asked).toEqual(['password', 'server', 'server'])
+  })
+
   test('cancelling reports the refusal and changes nothing', async () => {
     const calls = gateway({ confirmed: false })
     stop = onConfirmationNeeded(async () => false)

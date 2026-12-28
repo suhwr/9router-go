@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -133,9 +134,18 @@ func (c boundaryCase) isPreflight() bool {
 	return c.method == http.MethodOptions && (c.pattern == "/tags" || c.pattern == "/api/tags")
 }
 
-func (c boundaryCase) reached(edit func(*http.Request)) bool {
+// request carries the pattern the router would have found, since only the
+// middleware runs.
+func (c boundaryCase) request() *http.Request {
 	req := httptest.NewRequest(c.method, c.path, strings.NewReader("{}"))
 	req.RemoteAddr = "203.0.113.9:4444"
+	found := chi.NewRouteContext()
+	found.RoutePatterns = []string{c.pattern}
+	return req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, found))
+}
+
+func (c boundaryCase) reached(edit func(*http.Request)) bool {
+	req := c.request()
 	if edit != nil {
 		edit(req)
 	}
@@ -306,7 +316,6 @@ func TestAlwaysProtectedLocalCredentialAndVaultRoutes(t *testing.T) {
 		"/api/providers/deepseek-web/import-chrome",
 		"/api/providers/gemini-web/browser-login",
 		"/api/providers/deepseek-web/browser-login",
-		"/api/vault/rotate",
 	} {
 		for _, mode := range []string{"anon", "client-key"} {
 			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))

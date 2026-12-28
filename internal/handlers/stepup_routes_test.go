@@ -4,11 +4,13 @@ import (
 	json "encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"9router/proxy/internal/auth"
+	"9router/proxy/internal/webchanges"
 )
 
 // With only a copied cookie, none of these may be reached: each one plants an
@@ -33,7 +35,8 @@ func TestASessionAloneCannotReachSensitiveRoutes(t *testing.T) {
 		"POST /api/settings/database/prune": true, "POST /api/settings/database/prune-usage": true,
 		"POST /api/system/restart": true,
 	}
-	seen := 0
+	seen, needPermission := 0, 0
+	dir := os.Getenv("DATA_DIR")
 	for _, c := range boundaryCases(t, router) {
 		if c.method == http.MethodGet || c.method == http.MethodHead || c.method == http.MethodOptions {
 			continue
@@ -46,8 +49,7 @@ func TestASessionAloneCannotReachSensitiveRoutes(t *testing.T) {
 			continue
 		}
 		seen++
-		req := httptest.NewRequest(c.method, c.path, strings.NewReader("{}"))
-		req.RemoteAddr = "203.0.113.9:4444"
+		req := c.request()
 		req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
 		rec := httptest.NewRecorder()
 		c.gate.ServeHTTP(rec, req)
@@ -59,21 +61,38 @@ func TestASessionAloneCannotReachSensitiveRoutes(t *testing.T) {
 
 		confirmed := httptest.NewRecorder()
 		auth.GrantStepUp(confirmed, req, token)
-		if !c.reached(func(r *http.Request) {
-			r.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
-			for _, cookie := range confirmed.Result().Cookies() {
-				r.AddCookie(cookie)
-			}
-		}) {
-			t.Errorf("%s %s stays closed after confirming", c.method, c.pattern)
+		opens := func() bool {
+			return c.reached(func(r *http.Request) {
+				r.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+				for _, cookie := range confirmed.Result().Cookies() {
+					r.AddCookie(cookie)
+				}
+			})
+		}
+		if opens() {
+			continue
+		}
+		// The rest also needs the machine's owner.
+		needPermission++
+		if _, err := webchanges.Allow(dir, time.Now(), time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if !opens() {
+			t.Errorf("%s %s stays closed for its owner", c.method, c.pattern)
+		}
+		if err := webchanges.Stop(dir); err != nil {
+			t.Fatal(err)
 		}
 	}
 	if seen < len(guarded)+40 {
 		t.Errorf("only %d sensitive routes found; the list no longer matches the router", seen)
 	}
+	if needPermission < 30 {
+		t.Errorf("only %d routes need the permission from the server", needPermission)
+	}
 }
 
-// Every other change is one click, or has its own check inside the handler.
+// Tests and previews are one click; settings have their own check in the handler.
 func TestEverydayRoutesDoNotAskForThePassword(t *testing.T) {
 	router, _, _ := boundaryRouter(t)
 	token, err := auth.Sign(auth.Secret(), time.Now(), time.Hour)
@@ -82,8 +101,8 @@ func TestEverydayRoutesDoNotAskForThePassword(t *testing.T) {
 	}
 	everyday := map[string]bool{
 		"GET /api/connections": true, "GET /api/tunnel/status": true, "GET /api/headroom/extras": true,
-		"PUT /api/settings": true, "POST /api/combos": true, "POST /api/connections/{id}/test": true,
-		"POST /api/settings/database/vacuum": true, "GET /api/version": true,
+		"PUT /api/settings": true, "POST /api/combos/{id}/smart/preview": true, "POST /api/connections/{id}/test": true,
+		"GET /api/version": true,
 	}
 	found := 0
 	for _, c := range boundaryCases(t, router) {

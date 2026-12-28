@@ -277,7 +277,8 @@ POST /api/tunnel/tailscale-disable
 
 ```text
 GET    /api/vault/status
-POST   /api/vault/rotate
+GET    /api/audit                       filters: outcome, action, actor, q, since, until, cursor
+GET    /api/audit/verify
 GET    /api/guardrails/policies
 POST   /api/guardrails/policies
 PUT    /api/guardrails/policies/{id}

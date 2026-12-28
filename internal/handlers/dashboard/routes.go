@@ -305,7 +305,6 @@ func RegisterRoutes(r chi.Router, h *DashboardHandler) {
 
 		// F-5 Credential vault: status and master-key rotation.
 		r.Get("/vault/status", h.HandleGetVaultStatus)
-		r.Post("/vault/rotate", h.HandleRotateVault)
 		r.Get("/metrics", observ.Handler().ServeHTTP)
 
 		// Guardrails: policy CRUD and the audit log.

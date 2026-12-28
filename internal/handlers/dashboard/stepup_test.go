@@ -107,7 +107,6 @@ func TestAStolenSessionIsNotEnough(t *testing.T) {
 		{"keep the session forever", "PUT", "/api/settings", `{"sessionTimeout":"never"}`},
 		{"download the database", "GET", "/api/settings/database", ``},
 		{"replace the database", "POST", "/api/settings/database", `{"settings":{}}`},
-		{"replace the master key", "POST", "/api/vault/rotate", `{"masterKey":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}`},
 		{"add their own second factor", "POST", "/api/auth/totp", `{"action":"setup"}`},
 	}
 	for _, a := range actions {
@@ -132,7 +131,7 @@ func TestAStolenSessionIsNotEnough(t *testing.T) {
 			continue
 		}
 		t.Run(a.name+" after confirming", func(t *testing.T) {
-			if rec := f.send(a.method, a.path, a.body, confirmed...); rec.Code >= 400 {
+			if rec := f.send(a.method, a.path, a.body, confirmed...); rec.Code >= 400 && !approvalRequired(rec) {
 				t.Errorf("confirmed: %d %s", rec.Code, rec.Body.String())
 			}
 		})
@@ -290,6 +289,10 @@ func TestTurningLoginOffNeedsThePassword(t *testing.T) {
 	if !auth.RequireLogin(f.repo) {
 		t.Fatal("login was turned off without the password")
 	}
+	if rec := turnOff(f.confirm(t, stepUpPassword)...); !approvalRequired(rec) {
+		t.Errorf("password alone: %d %s, want server_approval_required", rec.Code, rec.Body.String())
+	}
+	allowWebChanges(t)
 	if rec := turnOff(f.confirm(t, stepUpPassword)...); rec.Code != http.StatusOK || auth.RequireLogin(f.repo) {
 		t.Errorf("confirmed: %d %s", rec.Code, rec.Body.String())
 	}

@@ -30,7 +30,7 @@ const (
 	proxyTimeout    = 8 * time.Second
 )
 
-var protectedSettingKeys = []string{"password", "tokenVersion", "mitmSudoEncrypted", "ssoLastTestOk", "audit_chain_key"}
+var protectedSettingKeys = []string{"password", "tokenVersion", "mitmSudoEncrypted", "ssoLastTestOk", "audit_chain_key", "audit_retired_keys"}
 
 func writePlainError(w http.ResponseWriter, status int, message string) {
 	handlerutil.WriteJSON(w, status, map[string]any{"error": message})
@@ -43,6 +43,7 @@ var secretSettingKeys = []string{
 	"oidcClientSecret",
 	"webhookSecret",
 	"audit_chain_key",
+	"audit_retired_keys",
 	"mitmSudoEncrypted",
 	"tunnelToken",
 	"tunnelCfApiToken",
@@ -121,7 +122,10 @@ func (h *DashboardHandler) HandleUpdateSettings(w http.ResponseWriter, r *http.R
 		stored, _ := current["outboundProxyUrl"].(string)
 		updates["outboundProxyUrl"] = restoreURLPassword(submitted, stored)
 	}
-	if changesSensitiveSetting(current, updates) && !h.requireStepUp(w, r) {
+	if changesServerSetting(current, updates) && !h.requireServer(w, r) {
+		return
+	}
+	if changesPasswordSetting(current, updates) && !h.requireStepUp(w, r) {
 		return
 	}
 

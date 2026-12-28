@@ -3,9 +3,12 @@ package dashboard
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
+	"9router/proxy/internal/childenv"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/service"
 	"9router/proxy/internal/shutdown"
@@ -70,6 +73,12 @@ func planRestart() (func(), error) {
 	// file on disk proves nothing. With the unit installed but inactive, asking
 	// for a stop would leave the gateway down, so an inactive or unknown state
 	// falls through to the self-restart.
+	if startedBySystemd() {
+		return requestStop, nil
+	}
+	if err := childenv.Check("9router-go"); err != nil {
+		return nil, err
+	}
 	if info, ok := serviceStatus(); ok && info.Active && !info.ActiveUnknown && supervisorRestartsOnExit(info.Backend) {
 		return requestStop, nil
 	}
@@ -77,6 +86,13 @@ func planRestart() (func(), error) {
 		return nil, err
 	}
 	return restartSelf, nil
+}
+
+// startedBySystemd reports whether this very process is a systemd service.
+// systemd writes the pid it started into the environment, so an inherited value
+// does not count.
+func startedBySystemd() bool {
+	return os.Getenv("SYSTEMD_EXEC_PID") == strconv.Itoa(os.Getpid())
 }
 
 func supervisorRestartsOnExit(backend service.Backend) bool {

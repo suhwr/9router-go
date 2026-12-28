@@ -80,7 +80,7 @@ func (h *DashboardHandler) HandleImportDatabase(w http.ResponseWriter, r *http.R
 	defer func() { _ = r.Body.Close() }()
 
 	var payload map[string]any
-	confirmed := false
+	confirmed, ownBackup := false, false
 
 	// Authenticate ZIP archives BEFORE decompressing (prevents unauthenticated
 	// zip-bomb / CPU / memory exhaustion). Plain JSON still supports a legacy
@@ -112,27 +112,27 @@ func (h *DashboardHandler) HandleImportDatabase(w http.ResponseWriter, r *http.R
 			writePlainError(w, http.StatusBadRequest, "No json file found inside zip archive")
 			return
 		}
-		if err := json.Unmarshal(jsonBytes, &payload); err != nil || payload == nil {
-			writePlainError(w, http.StatusBadRequest, "Invalid database payload inside zip")
+		body = jsonBytes
+	}
+	if err := json.Unmarshal(body, &payload); err != nil || payload == nil {
+		writePlainError(w, http.StatusBadRequest, "Invalid database payload")
+		return
+	}
+	if payload["format"] == sealedBackupFormat {
+		if !confirmed && !h.requireStepUp(w, r) {
 			return
 		}
-	} else {
-		if err := json.Unmarshal(body, &payload); err != nil || payload == nil {
-			writePlainError(w, http.StatusBadRequest, "Invalid database payload")
+		confirmed = true
+		// OpenBackup hands an unencrypted file back unchanged, so only a
+		// successful decryption proves that this gateway wrote it.
+		data, _ := payload["data"].(string)
+		plain, err := h.Repo.Vault().OpenText(backupPurpose, data)
+		payload = nil
+		if !vault.IsSealedText(data) || err != nil || json.Unmarshal([]byte(plain), &payload) != nil || payload == nil {
+			writePlainError(w, http.StatusBadRequest, "This backup was encrypted with another master key")
 			return
 		}
-		if payload["format"] == sealedBackupFormat {
-			if !h.requireStepUp(w, r) {
-				return
-			}
-			confirmed = true
-			plain, err := OpenBackup(h.Repo.Vault(), body)
-			payload = nil
-			if err != nil || json.Unmarshal(plain, &payload) != nil || payload == nil {
-				writePlainError(w, http.StatusBadRequest, "This backup was encrypted with another master key")
-				return
-			}
-		}
+		ownBackup = true
 	}
 
 	password, _ := payload["password"].(string)
@@ -152,6 +152,11 @@ func (h *DashboardHandler) HandleImportDatabase(w http.ResponseWriter, r *http.R
 		return
 	}
 	dryRun := isDryRun(r)
+	// A readable file can say anything: the stored keys with other addresses, or
+	// settings that let somebody else in.
+	if !ownBackup && !dryRun && !h.requirePermission(w, r) {
+		return
+	}
 	report, err := h.importDatabase(r.Context(), payload, scope, dryRun, trustedRequest(r), auth.RequestIsLocal(r))
 	if errors.Is(err, errSafetySnapshot) {
 		writePlainError(w, http.StatusInternalServerError, "Failed to write safety snapshot")

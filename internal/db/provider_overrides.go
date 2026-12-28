@@ -111,6 +111,10 @@ var blockedOverrideHeaders = map[string]bool{
 	"transfer-encoding": true,
 	"authorization":     true,
 	"cookie":            true,
+	// A relay forwards the request, keys included, to whatever these name.
+	"x-relay-target": true,
+	"x-relay-path":   true,
+	"x-relay-secret": true,
 }
 
 // NormalizeProviderOverrides validates a payload and returns the stored form.

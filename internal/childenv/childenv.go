@@ -9,10 +9,14 @@ import (
 	"strings"
 )
 
-// Command is exec.CommandContext for helper programs.
+// Command is exec.CommandContext for helper programs. While the gateway serves
+// requests, starting a program its owner did not allow fails with ErrLocked.
 func Command(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = Environ()
+	if err := Check(name); err != nil {
+		cmd.Err = err
+	}
 	return cmd
 }
 

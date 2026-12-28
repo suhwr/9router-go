@@ -138,6 +138,8 @@ func buildApp(self string) *cli.App {
 			exportKeysCommand(),
 			disableTotpCommand(),
 			openBackupCommand(),
+			allowWebChangesCommand(),
+			rotateKeyCommand(),
 			{
 				Name:  "version",
 				Usage: "Display version details and check for updates",

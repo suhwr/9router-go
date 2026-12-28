@@ -64,6 +64,8 @@
     window.location.assign('/login')
   }
 
+  const TITLES = { password: 'Confirm your password', sso: 'Sign in again', server: 'Allow this on the server' }
+
   const fieldClass =
     'w-full min-h-11 rounded-[10px] border border-border bg-surface-2 px-3 text-sm text-text-main focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/30'
 </script>
@@ -73,9 +75,19 @@
   onClose={() => finish(false)}
   closeOnOverlay={false}
   size="sm"
-  title={what?.method === 'sso' ? 'Sign in again' : 'Confirm your password'}
+  title={what ? TITLES[what.method] : ''}
 >
-  {#if what?.method === 'sso'}
+  {#if what?.method === 'server'}
+    <p class="text-sm text-text-muted">
+      This change could hand over your keys or the gateway, so the password is not enough. Run this on the server:
+    </p>
+    <code class="mt-3 block overflow-x-auto rounded-[10px] bg-surface-2 px-3 py-2.5 text-sm text-text-main select-all">9router-go allow-web-changes</code>
+    <p class="mt-3 text-sm text-text-muted">It allows such changes for 15 minutes.</p>
+    <div class="mt-5 flex flex-wrap justify-end gap-3">
+      <Button variant="ghost" size="lg" onclick={() => finish(false)}>Cancel</Button>
+      <Button size="lg" onclick={() => finish(true)}>Try again</Button>
+    </div>
+  {:else if what?.method === 'sso'}
     <p class="text-sm text-text-muted">
       This change needs a recent sign-in. Sign in with your SSO provider, then repeat the change. Unsaved edits on this
       page are lost.
@@ -87,7 +99,7 @@
   {:else}
     <form onsubmit={submit} class="flex flex-col gap-4">
       <p class="text-sm text-text-muted">
-        This change affects access to your gateway or its keys. You will not be asked again for 10 minutes.
+        Changes need your password once every 10 minutes.
       </p>
       <div class="flex flex-col gap-2">
         <label for="step-up-password" class="text-sm font-medium text-text-main">Dashboard password</label>

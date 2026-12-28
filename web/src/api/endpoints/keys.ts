@@ -2,6 +2,8 @@ import type {
   APIKey,
   APIKeyPolicy,
   ApiKeyBudget,
+  AuditPage,
+  AuditReport,
   BlockedIPEntry,
   GuardrailLog,
   GuardrailPolicy,
@@ -111,11 +113,14 @@ const keysEndpoints = {
 
   // F-5 credential vault
   getVaultStatus: () => request<VaultStatus>('/api/vault/status'),
-  rotateVault: (masterKey: string) =>
-    request<{ status: string; rewrapped: number }>('/api/vault/rotate', {
-      method: 'POST',
-      body: JSON.stringify({ masterKey }),
-    }),
+
+  // Audit log
+  getAuditLog: (filter: { outcome?: string; q?: string; cursor?: string }) => {
+    const params = new URLSearchParams({ limit: '50' })
+    for (const [name, value] of Object.entries(filter)) if (value) params.set(name, value)
+    return request<AuditPage>(`/api/audit?${params}`)
+  },
+  verifyAuditLog: () => request<AuditReport>('/api/audit/verify'),
 
   // F-4 guardrails
   /** Every policy, switched-off ones included. */

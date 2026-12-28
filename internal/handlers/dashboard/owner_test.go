@@ -3,9 +3,11 @@ package dashboard
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"time"
 
 	"9router/proxy/internal/auth"
+	"9router/proxy/internal/webchanges"
 )
 
 // confirmed makes req come from the signed-in owner who just entered the
@@ -31,6 +33,9 @@ func asOwner(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Cookie") == "" && r.Header.Get(passwordHeader) == "" && r.Header.Get(auth.CLITokenHeader) == "" {
 			confirmed(r)
+			if _, err := webchanges.Allow(os.Getenv("DATA_DIR"), time.Now(), time.Minute); err != nil {
+				panic(err)
+			}
 		}
 		next.ServeHTTP(w, r)
 	})

@@ -322,6 +322,16 @@ func (h *DashboardHandler) HandleUpdateProviderNode(w http.ResponseWriter, r *ht
 	if (baseURL != prevBaseURL || !bytes.Equal(customJSON, updatedData.CustomJSON)) && !h.requireStepUp(w, r) {
 		return
 	}
+	if !sameOrigin(prevBaseURL, baseURL) {
+		holdsKeys, err := h.nodeHoldsKeys(id)
+		if err != nil {
+			handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if holdsKeys && !h.requireServer(w, r) {
+			return
+		}
+	}
 	if req.CustomIconURL != nil {
 		allowPrivate := nodeRequestIsLocal(r) || proxy.IsPrivateNetworkingAllowed()
 		validatedIcon, iErr := validateCustomProviderIconURL(r.Context(), *req.CustomIconURL, allowPrivate)
@@ -387,6 +397,26 @@ func (h *DashboardHandler) HandleUpdateProviderNode(w http.ResponseWriter, r *ht
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
 		"node": providerNodeResponseFrom(updated, nodeType, name, &updatedData, suffix, suffix == "", nil),
 	})
+}
+
+// nodeHoldsKeys reports whether accounts of this provider store a credential,
+// which follows the provider to whatever address it is given.
+func (h *DashboardHandler) nodeHoldsKeys(id string) (bool, error) {
+	conns, err := h.Repo.GetProviderConnections(id, false)
+	if err != nil {
+		return false, err
+	}
+	for _, conn := range conns {
+		data := map[string]any{}
+		// An account that cannot be read may hold a key too.
+		if json.Unmarshal([]byte(conn.Data), &data) != nil || db.ConnectionSecretsKept(data, data) {
+			return true, nil
+		}
+		if sealed, err := h.Repo.ConnectionIsSealed(context.Background(), conn.ID); err != nil || sealed {
+			return true, err
+		}
+	}
+	return false, nil
 }
 
 // checkNodeURL is the address gate shared by create and update.

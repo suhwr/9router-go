@@ -781,7 +781,7 @@ Reuse pola `EnsureAdditiveColumns` saat startup:
 
 #### 5.7 API & Ops
 
-- `POST /api/vault/rotate` (admin + password header) → re-wrap semua DEK ke KEK baru.
+- `9router-go rotate-key` (hanya di server, tanpa endpoint) → re-wrap semua DEK ke KEK baru.
 - `GET /api/vault/status` → `{enabled, sealedCount, plaintextCount}`.
 - Export DB **wajib** redaksi — jangan keluarkan ciphertext sebagai backup portabel.
 

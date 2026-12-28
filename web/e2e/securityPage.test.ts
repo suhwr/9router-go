@@ -129,13 +129,31 @@ describe('security page', () => {
     await page.getByRole('button', { name: 'Turn off' }).waitFor()
   }, SLOW)
 
-  test('encryption: the page states where the key is and rotates it', async () => {
+  test('audit log: earlier steps are listed, searchable and unaltered', async () => {
+    await tab('Audit log').click()
+    await item('Two-factor settings').first().waitFor()
+    expect(await item('127.0.0.1').count()).toBeGreaterThan(0)
+
+    await page.getByLabel('Search the audit log').fill('no-such-action')
+    await page.getByRole('button', { name: 'Search', exact: true }).click()
+    await page.getByText('Nothing matches.').waitFor()
+    await page.getByLabel('Search the audit log').fill('blocked-ips')
+    await page.getByRole('button', { name: 'Search', exact: true }).click()
+    await item('blocked-ips').first().waitFor()
+
+    await page.getByLabel('Result').selectOption('Failed')
+    await item('Failed').first().waitFor()
+    await page.getByRole('button', { name: 'Check for tampering' }).click()
+    await page.getByText(/entries are unchanged/).waitFor()
+  }, SLOW)
+
+  test('encryption: the page states where the key is and offers no way to change it', async () => {
     await tab('Encryption').click()
     await page.getByText('In the data folder', { exact: true }).waitFor()
-    await page.getByRole('button', { name: 'Generate' }).click()
-    await page.getByRole('button', { name: 'Change key' }).click()
-    await page.getByRole('dialog').getByRole('button', { name: 'Change key' }).click()
-    await page.getByRole('button', { name: 'I saved it' }).waitFor()
+    await page.getByText('9router-go rotate-key', { exact: true }).waitFor()
+    expect(await page.locator('main input').count()).toBe(0)
+    const res = await page.request.post(`${app.baseURL}/api/vault/rotate`, { data: { masterKey: 'x' } })
+    expect([404, 405]).toContain(res.status())
   }, SLOW)
 
   test('a section that fails to load says so and can be retried, the rest still works', async () => {

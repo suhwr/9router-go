@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"hash"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -87,7 +88,11 @@ const maxBreaks = 100
 // remaining row of a chain is trusted as its anchor, because the retention
 // sweep deletes the oldest rows; every later row must follow it without a
 // gap. Rows written before the chain existed (empty chain_id) are skipped.
-func Verify(ctx context.Context, repo chainReader, key []byte) (VerifyReport, error) {
+//
+// retired holds the keys used before the master key was changed. A row signed
+// with one of them is genuine only when no newer key was used before it.
+func Verify(ctx context.Context, repo chainReader, key []byte, retired ...[]byte) (VerifyReport, error) {
+	keys := append(slices.Clone(retired), key)
 	rep := VerifyReport{OK: true, Breaks: []Break{}}
 	ids, err := repo.ChainIDs(ctx)
 	if err != nil {
@@ -96,6 +101,7 @@ func Verify(ctx context.Context, repo chainReader, key []byte) (VerifyReport, er
 	rep.Chains = len(ids)
 	for _, id := range ids {
 		var prev *Entry
+		inUse := 0 // index in keys, oldest first; it only moves forward
 		after := int64(-1)
 		for {
 			rows, err := repo.Chain(ctx, id, after, 1000)
@@ -105,8 +111,12 @@ func Verify(ctx context.Context, repo chainReader, key []byte) (VerifyReport, er
 			for i := range rows {
 				e := rows[i]
 				rep.Entries++
+				signer := slices.IndexFunc(keys[inUse:], func(k []byte) bool {
+					return hmac.Equal([]byte(entryHash(k, e)), []byte(e.Hash))
+				})
+				inUse += max(signer, 0)
 				switch {
-				case !hmac.Equal([]byte(entryHash(key, e)), []byte(e.Hash)):
+				case signer < 0:
 					rep.addBreak(e, "hash mismatch: row was modified")
 				case prev != nil && e.ChainSeq != prev.ChainSeq+1:
 					rep.addBreak(e, "sequence gap: "+strconv.FormatInt(e.ChainSeq-prev.ChainSeq-1, 10)+" row(s) missing before this one")

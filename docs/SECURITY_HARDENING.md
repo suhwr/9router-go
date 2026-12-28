@@ -39,17 +39,38 @@ Code) reaches the form encrypted. Share links carry no keys.
 A downloaded backup is encrypted as a whole. It restores on this gateway, or on
 another one started with the same `ROUTER_MASTER_KEY`, and shows nothing else.
 
-Somebody who knows the dashboard password can still point a provider at their
-own server, which would then receive its key. Keep that password safe and turn
-on the authenticator code.
+## What a stolen session or password can change
 
-## Changes that ask for the password again
-
-A session cookie alone cannot export or replace the database, create gateway
-keys, add accounts, redirect a provider to another address, change sign-in
-settings, publish a tunnel, install programs, or update the gateway. Those ask
+**A session cookie alone** can read pages and run tests. Every other change asks
 for the password (and the authenticator code, if enabled) once every 10 minutes.
-Scripts send the `x-9r-password` and `x-9r-totp` headers.
+A route added later asks too, unless it is listed as harmless in
+`internal/handlers/dashboard/stepup.go`. Scripts send the `x-9r-password` and
+`x-9r-totp` headers.
+
+**The password** is not enough for a change that hands over the gateway or its
+keys: sending stored keys to another address or through a relay, changing who
+may sign in, publishing a tunnel, turning protection off, or restoring a backup
+this gateway did not make. Those also need `9router-go allow-web-changes` on the
+server, which permits them for 15 minutes. Requests from the machine itself are
+exempt only when they carry its CLI token or when no password is set.
+
+**Nobody** can change the master key from the web. Use `9router-go rotate-key`.
+
+**Programs:** no request can make the gateway start one. Features built on a
+program (tunnels, headroom, agy, opencode, video frames, reading a browser
+sign-in, updating from the dashboard) stay off until the service names what they
+run, for example:
+
+```ini
+[Service]
+Environment=ALLOW_PROGRAMS=cloudflared,ffmpeg,ffprobe
+```
+
+`Security > Audit log` lists sign-ins, backups, changes and refused attempts.
+
+Somebody who has both the password and the authenticator code can still use the
+gateway, add accounts and combos of their own, delete things, and change the
+password. `reset-password` ends their session.
 
 ## Single sign-on
 
@@ -65,6 +86,8 @@ Run these on the machine itself, as the user that runs the gateway.
 |---|---|
 | `9router-go reset-password` | prints a new password (or reads yours with `--stdin`) and ends every session |
 | `9router-go disable-totp` | lost authenticator, or damaged authenticator data |
+| `9router-go allow-web-changes` | permit the changes above for 15 minutes (`--minutes`, at most 60; `--stop` ends it) |
+| `9router-go rotate-key --env-file <file>` | replace the master key. Stop the gateway first and name the file that sets `ROUTER_MASTER_KEY`; without one the key in the data directory is replaced |
 | `9router-go open-backup <file> <output>` | decrypt a backup with the master key |
 | `9router-go export-keys <provider>` | print the stored credentials of one provider |
 

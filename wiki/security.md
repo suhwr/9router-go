@@ -50,9 +50,10 @@ forwarded client is counted on its own.
 
 Provider credentials are sealed with AES-256-GCM envelope encryption
 (`internal/vault/vault.go`). The master key is the root of trust — losing it
-loses every stored credential, so the dashboard exposes status and rotation
-through `/api/vault/status` and `/api/vault/rotate` rather than leaving it to a
-file edit.
+loses every stored credential. The dashboard only shows its status
+(`/api/vault/status`). Replacing it is done on the server with
+`9router-go rotate-key`, because whoever chooses the key can read every backup
+made with it.
 
 Credentials are decrypted in memory only when a dispatch needs them; the database
 never holds a plaintext copy after migration.

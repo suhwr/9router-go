@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fetchConfirmed } from '../api/stepUp'
   // Console Log page. Owns the authenticated SSE transport, the server log
   // level, and the buffer window; ConsoleLogStream owns how rows are read.
   import { Trash2 } from 'lucide-svelte'
@@ -64,7 +65,7 @@
 
   async function handleClear() {
     try {
-      const res = await fetch('/api/translator/console-logs', {
+      const res = await fetchConfirmed('/api/translator/console-logs', {
         method: 'DELETE',
         headers: getAuthHeaders(),
       })

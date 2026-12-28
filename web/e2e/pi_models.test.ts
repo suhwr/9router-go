@@ -5,6 +5,7 @@ let app: Dashboard
 
 beforeAll(async () => {
   app = await startDashboard(20539)
+  app.allowWebChanges() // the page writes the configuration of another program
 }, 20_000)
 
 afterAll(async () => {

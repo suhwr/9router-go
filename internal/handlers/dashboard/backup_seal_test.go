@@ -193,6 +193,7 @@ func TestRestoreWithoutSettingsKeepsThePassword(t *testing.T) {
 		`{"settings":{"rtkEnabled":true},"providerConnections":[]}`,
 	} {
 		f := newStepUpFixture(t)
+		allowWebChanges(t)
 		if err := f.repo.UpdateSettingsRaw(map[string]any{"tokenVersion": 4, "audit_chain_key": "chain"}); err != nil {
 			t.Fatal(err)
 		}

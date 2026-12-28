@@ -388,6 +388,9 @@ func (h *DashboardHandler) HandleUpdateConnection(w http.ResponseWriter, r *http
 		// whoever owns the key, so changing either needs more than a session.
 		before := map[string]any{}
 		_ = json.Unmarshal([]byte(existing.Data), &before)
+		if keepsSecretElsewhere(before, dataMap) && !h.requireServer(w, r) {
+			return
+		}
 		if (destinationChanged(before, dataMap) || db.ConnectionSecretsReplaced(before, dataMap)) && !h.requireStepUp(w, r) {
 			return
 		}

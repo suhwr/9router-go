@@ -308,3 +308,26 @@ func TestRetentionSweepDeletesOldRows(t *testing.T) {
 		t.Errorf("sweep left %d rows, want 0", got)
 	}
 }
+
+// A new master key changes the audit key, but not what was written before.
+func TestVerifyAcceptsRowsSignedBeforeTheKeyChanged(t *testing.T) {
+	oldKey, newKey := DeriveKey([]byte("old")), DeriveKey([]byte("new"))
+	store := &fakeStore{}
+	for _, key := range [][]byte{oldKey, newKey} {
+		r := New(store, nil, Config{Key: key, FlushSize: 1})
+		writeSome(t, r, store, 3)
+		r.Stop(time.Second)
+	}
+	if rep, err := Verify(context.Background(), store, newKey, oldKey); err != nil || !rep.OK {
+		t.Errorf("genuine rows reported as changed: %v %+v", err, rep.Breaks)
+	}
+	if rep, _ := Verify(context.Background(), store, newKey); rep.OK {
+		t.Error("rows signed with an unknown key verified")
+	}
+	rows := store.snapshot()
+	rows[1].Action = "keys.delete"
+	store.rows = rows
+	if rep, _ := Verify(context.Background(), store, newKey, oldKey); rep.OK {
+		t.Error("a changed old row verified")
+	}
+}

@@ -38,6 +38,8 @@ func NewTokenSaverConfig(rtk, caveman, ponytail bool) *TokenSaverConfig {
 func SetupConsoleLogRoutes(r chi.Router, repo *db.Repo) {
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.RequireConsoleLogAuth(repo))
+		r.Use(dashboard.AuditMiddleware(repo))
+		r.Use(dashboard.NewDashboardHandler(repo).ConfirmSensitive)
 		r.Get("/api/translator/console-logs", HandleConsoleLogsGet)
 		r.Delete("/api/translator/console-logs", HandleConsoleLogsDelete)
 		r.Get("/api/translator/console-logs/stream", HandleConsoleLogsStream)
@@ -306,6 +308,7 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 	// Standard client API keys are rejected, matching upstream ALWAYS_PROTECTED.
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.RequireAdminAuth())
+		r.Use(dashboard.AuditMiddleware(repo))
 		r.Use(dashH.ConfirmSensitive)
 
 		// Health reset endpoint — dashboard calls this via headroom proxy
@@ -397,7 +400,7 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 				next.ServeHTTP(w, r.WithContext(ctx))
 			})
 		})
-		r.Use(middleware.RequireEngineAuth(repo))
+		r.Use(middleware.RequireEngineAuth(repo, dashboard.AuditMiddleware(repo), dashH.ConfirmSensitive))
 		r.Use(middleware.RequireRateLimit(rateLimiter, defaults, repo))
 		r.Use(guardrails.Inbound(guardrailStore, guardrailAudit(repo), guardrailSwitch))
 		// Idempotency sits behind auth so the store key can carry the caller's
@@ -452,13 +455,14 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 	// before any traffic, so the cache on that instance never fills.
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.RequireDashboardAuth(repo))
-		r.Use(dashH.ConfirmSensitive)
 		// The audit trail records every mutating dashboard request (plus the
 		// sensitive reads it names) and serves the log itself. It reads the
 		// recorder from the repo per request — the recorder starts in the boot
 		// hook, after this router exists, so a nil recorder simply means
 		// "auditing off" for a router built by hand in a unit test.
+		// It wraps the confirmation, so a refused change leaves a trace too.
 		r.Use(dashboard.AuditMiddleware(repo))
+		r.Use(dashH.ConfirmSensitive)
 		SetupDashboardRoutes(r, repo, engineChatH)
 		// The log itself: list, export, verify the chain, and the recorder
 		// counters. Mounted in this group (not inside SetupDashboardRoutes) so
@@ -477,6 +481,7 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 	// local CLI token — same policy as the rest of the dashboard group.
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.RequireDashboardAuth(repo))
+		r.Use(dashboard.AuditMiddleware(repo))
 		r.Use(dashH.ConfirmSensitive)
 		r.Get("/api/cli-tools/all-statuses", media.NewCLIToolsHandler().HandleAllStatuses)
 		// Hermes configuration is per-profile and writes into ~/.hermes on the

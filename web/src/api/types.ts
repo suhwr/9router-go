@@ -453,8 +453,32 @@ export interface VaultStatus {
   enabled: boolean
   sealedCount: number
   plaintextCount: number
-  /** False when the key comes from ROUTER_MASTER_KEY, which a rotation cannot change. */
+  /** True when the key lies in the data folder, false when ROUTER_MASTER_KEY holds it. */
   keyInFile: boolean
+}
+
+export interface AuditEntry {
+  id: string
+  time: string
+  action: string
+  outcome: 'success' | 'failure' | 'denied'
+  actor_id: string
+  client_ip: string
+  user_agent: string
+  status_code: number
+  resource_id: string
+  details: Record<string, string>
+}
+
+export interface AuditPage {
+  entries: AuditEntry[]
+  next_cursor?: string
+}
+
+export interface AuditReport {
+  ok: boolean
+  entries: number
+  breaks: { reason: string }[]
 }
 
 export interface ProviderStrategyConfig {

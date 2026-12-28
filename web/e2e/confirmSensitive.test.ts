@@ -83,10 +83,15 @@ describe('single sign-on screens', () => {
     await app.page.getByLabel('Authentication Mode').selectOption('password')
 
     await forgetConfirmation()
-    const saved = app.page.waitForResponse((r) => r.request().method() !== 'GET' && r.url().endsWith('/api/settings') && r.ok())
-    await app.page.getByRole('button', { name: 'Save', exact: true }).last().click()
+    const save = app.page.getByRole('button', { name: 'Save', exact: true }).last()
+    await save.click()
     await password().fill(PASSWORD)
     await password().press('Enter')
+    // Who may sign in is not decided by the password alone.
+    await app.page.getByRole('dialog').getByText('9router-go allow-web-changes').waitFor()
+    app.allowWebChanges()
+    const saved = app.page.waitForResponse((r) => r.request().method() !== 'GET' && r.url().endsWith('/api/settings') && r.ok())
+    await app.page.getByRole('dialog').getByRole('button', { name: 'Try again' }).click()
     await saved
     await app.page.reload()
     await app.page.getByLabel('Authentication Mode').selectOption('oidc')

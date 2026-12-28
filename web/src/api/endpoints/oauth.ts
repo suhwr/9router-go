@@ -1,3 +1,4 @@
+import { fetchConfirmed } from '../stepUp'
 import type { FreebuffInitiateResponse, FreebuffPollResponse, FreebuffSessionStatusResponse, FreebuffSessionSwitchResponse, SystemVersionInfo } from '../types'
 import { ApiError, getAuthHeaders, getStoredAPIKey, handleUnauthorized, request, responseErrorMessage } from '../runtime'
 
@@ -359,7 +360,7 @@ const oauthEndpoints = {
     const body = new FormData()
     body.append('file', file)
     body.append('target', target)
-    const res = await fetch(`/api/settings/logo?target=${target}`, {
+    const res = await fetchConfirmed(`/api/settings/logo?target=${target}`, {
       method: 'POST',
       ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
       body,

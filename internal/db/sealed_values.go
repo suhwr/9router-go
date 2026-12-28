@@ -24,6 +24,7 @@ var SealedSettingKeys = []string{
 	"webhookSecret",
 	"webhookUrl",
 	"audit_chain_key",
+	retiredAuditKeysKey,
 	"mitmSudoEncrypted",
 	"tunnelToken",
 	"tunnelCfApiToken",

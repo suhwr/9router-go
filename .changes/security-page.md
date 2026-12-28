@@ -1,9 +1,8 @@
 ### Changed
 
-- **The Security page is split into four tabs:** Sign-in, Traffic & Blocking, Guardrails and Encryption. Each section loads and fails on its own, and errors appear next to the action that caused them.
+- **The Security page is split into five tabs:** Sign-in, Traffic & Blocking, Guardrails, Audit log and Encryption. Each section loads and fails on its own, and errors appear next to the action that caused them.
 - **Two-factor setup shows a QR code** and copies the key and backup codes.
 - **Guardrail policies can be switched off without deleting them,** and their target is chosen from the real keys, combos, providers and models.
-- **Changing the master key** generates one on request and says when `ROUTER_MASTER_KEY` has to be updated before the next restart.
 
 ### Fixed
 

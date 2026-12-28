@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -128,7 +129,9 @@ func (h *DashboardHandler) HandleCreateProxyPool(w http.ResponseWriter, r *http.
 		return
 	}
 
-	if !h.requireStepUp(w, r) {
+	// A relay sees every request in the clear, keys included; a proxy does not.
+	relay := db.ProxyPool{Type: poolData.Type, URLs: []string{poolData.ProxyURL}}
+	if relay.IsEdgeRelay() && !h.requireServer(w, r) || !h.requireStepUp(w, r) {
 		return
 	}
 	created, err := h.Repo.InsertProxyPool(poolData)
@@ -178,6 +181,9 @@ func (h *DashboardHandler) HandleUpdateProxyPool(w http.ResponseWriter, r *http.
 	}
 
 	before := map[string]any{"proxyUrl": lo.ToAnySlice(existing.URLs)}
+	if becomesRelay(existing, updates) && !h.requireServer(w, r) {
+		return
+	}
 	if destinationChanged(before, map[string]any{"proxyUrl": updates["proxyUrl"]}) && !h.requireStepUp(w, r) {
 		return
 	}
@@ -191,6 +197,23 @@ func (h *DashboardHandler) HandleUpdateProxyPool(w http.ResponseWriter, r *http.
 	}
 
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"success": true})
+}
+
+// becomesRelay reports whether updates make a pool a relay, or move one.
+func becomesRelay(existing *db.ProxyPool, updates map[string]any) bool {
+	next := db.ProxyPool{Type: existing.Type, URLs: existing.URLs}
+	newType, typeSent := updates["type"].(string)
+	if typeSent {
+		next.Type = newType
+	}
+	_, urlSent := updates["proxyUrl"]
+	if u, ok := updates["proxyUrl"].(string); ok {
+		next.URLs = []string{u}
+	}
+	if !next.IsEdgeRelay() {
+		return false
+	}
+	return !existing.IsEdgeRelay() || urlSent && !slices.Equal(next.URLs, existing.URLs)
 }
 
 // HandleDeleteProxyPool handles DELETE /api/proxy-pools/{id}.

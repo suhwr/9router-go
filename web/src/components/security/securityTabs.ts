@@ -1,9 +1,10 @@
-export type SecurityTab = 'sign-in' | 'traffic' | 'guardrails' | 'vault'
+export type SecurityTab = 'sign-in' | 'traffic' | 'guardrails' | 'audit' | 'vault'
 
 export const SECURITY_TABS: { id: SecurityTab; label: string; icon: string }[] = [
   { id: 'sign-in', label: 'Sign-in', icon: 'key' },
   { id: 'traffic', label: 'Traffic & Blocking', icon: 'lan' },
   { id: 'guardrails', label: 'Guardrails', icon: 'shield' },
+  { id: 'audit', label: 'Audit log', icon: 'history' },
   { id: 'vault', label: 'Encryption', icon: 'lock' },
 ]
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fetchConfirmed } from '../api/stepUp'
   // Port of upstream src/app/(dashboard)/dashboard/proxy-pools/page.js
   import { onMount } from 'svelte'
   import Badge from '../lib/ui/Badge.svelte'
@@ -306,7 +307,7 @@
       onConfirm: async () => {
         confirmState = null
         try {
-          const res = await fetch(`/api/proxy-pools/${encodeURIComponent(pool.id)}`, {
+          const res = await fetchConfirmed(`/api/proxy-pools/${encodeURIComponent(pool.id)}`, {
             method: 'DELETE',
             headers: getAuthHeaders(),
           })
@@ -423,7 +424,7 @@
     const outcome: BulkOutcome = { ok: 0, blocked: 0, failed: 0 }
     for (const id of ids) {
       try {
-        const res = await fetch(`/api/proxy-pools/${encodeURIComponent(id)}`, {
+        const res = await fetchConfirmed(`/api/proxy-pools/${encodeURIComponent(id)}`, {
           method: 'DELETE',
           headers: getAuthHeaders(),
         })
