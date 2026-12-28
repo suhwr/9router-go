@@ -15,6 +15,7 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 
+	"9router/proxy/internal/auth"
 	"9router/proxy/internal/customjson"
 	"9router/proxy/internal/handlers/chat"
 	"9router/proxy/internal/handlerutil"
@@ -289,10 +290,30 @@ func nodeRequestIsLocal(r *http.Request) bool {
 		remote = r.RemoteAddr
 	}
 	remote = strings.Trim(strings.ToLower(remote), "[]")
+	var peerIsLocal bool
 	if ip := net.ParseIP(remote); ip != nil {
-		return ip.IsLoopback()
+		peerIsLocal = ip.IsLoopback()
+	} else {
+		peerIsLocal = loopbackRequestHosts[remote]
 	}
-	return loopbackRequestHosts[remote]
+	if !peerIsLocal {
+		return false
+	}
+
+	resolved := auth.LoginClientIP(r)
+	if ip := net.ParseIP(strings.Trim(strings.ToLower(resolved), "[]")); ip != nil && !ip.IsLoopback() {
+		return false
+	}
+	if auth.HidesClientBehindProxy(r, resolved) {
+		return false
+	}
+	if cfIP := strings.Trim(strings.TrimSpace(r.Header.Get("CF-Connecting-IP")), "[]"); cfIP != "" {
+		ip := net.ParseIP(cfIP)
+		if ip == nil || !ip.IsLoopback() {
+			return false
+		}
+	}
+	return true
 }
 
 // validateNodeNetworkMessage maps an outbound probe error to a user-friendly

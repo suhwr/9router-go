@@ -217,6 +217,118 @@ func TestHandleAuthStatus_ReportsRequestIsLocal(t *testing.T) {
 	}
 }
 
+func TestNodeRequestIsLocal_BehindProxyAndCloudflare(t *testing.T) {
+	tests := []struct {
+		name            string
+		remoteAddr      string
+		trustedProxies  string
+		trustCloudflare string
+		headers         map[string]string
+		wantLocal       bool
+	}{
+		{
+			name:       "direct loopback without proxy headers",
+			remoteAddr: "127.0.0.1:51000",
+			wantLocal:  true,
+		},
+		{
+			name:            "loopback socket behind trusted proxy and cloudflare",
+			remoteAddr:      "127.0.0.1:51000",
+			trustedProxies:  "127.0.0.1/32,::1/128",
+			trustCloudflare: "true",
+			headers: map[string]string{
+				"X-Forwarded-For":  "172.70.80.126",
+				"CF-Connecting-IP": "203.0.113.10",
+			},
+			wantLocal: false,
+		},
+		{
+			name:       "loopback socket with X-Forwarded-For and no TRUST_PROXY",
+			remoteAddr: "127.0.0.1:51000",
+			headers: map[string]string{
+				"X-Forwarded-For": "203.0.113.10",
+			},
+			wantLocal: false,
+		},
+		{
+			name:       "loopback socket with non-loopback CF-Connecting-IP and no trust env",
+			remoteAddr: "127.0.0.1:51000",
+			headers: map[string]string{
+				"CF-Connecting-IP": "203.0.113.10",
+			},
+			wantLocal: false,
+		},
+		{
+			name:       "non-loopback socket with spoofed X-Forwarded-For loopback",
+			remoteAddr: "192.0.2.10:51000",
+			headers: map[string]string{
+				"X-Forwarded-For": "127.0.0.1",
+			},
+			wantLocal: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("TRUST_PROXY", "")
+			t.Setenv("TRUSTED_PROXIES", tt.trustedProxies)
+			t.Setenv("TRUST_CLOUDFLARE", tt.trustCloudflare)
+			req := httptest.NewRequest(http.MethodGet, "/api/auth/status", nil)
+			req.RemoteAddr = tt.remoteAddr
+			for k, v := range tt.headers {
+				req.Header.Set(k, v)
+			}
+			if got := nodeRequestIsLocal(req); got != tt.wantLocal {
+				t.Errorf("nodeRequestIsLocal() = %v, want %v", got, tt.wantLocal)
+			}
+		})
+	}
+}
+
+func TestHandleAuthLogin_ProxiedRemoteDefaultPasswordRefused(t *testing.T) {
+	authTestEnv(t)
+	auth.ResetLoginLimiter()
+	t.Setenv("INITIAL_PASSWORD", "")
+	t.Setenv("TRUST_PROXY", "")
+	t.Setenv("TRUSTED_PROXIES", "127.0.0.1/32,::1/128")
+	t.Setenv("TRUST_CLOUDFLARE", "true")
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+
+	h := NewDashboardHandler(repo)
+
+	statusReq := httptest.NewRequest(http.MethodGet, "/api/auth/status", nil)
+	statusReq.RemoteAddr = "127.0.0.1:51000"
+	statusReq.Header.Set("X-Forwarded-For", "172.70.80.126")
+	statusReq.Header.Set("CF-Connecting-IP", "203.0.113.10")
+	statusRec := httptest.NewRecorder()
+	h.HandleAuthStatus(statusRec, statusReq)
+	var status map[string]any
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &status); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if status["requestIsLocal"] != false {
+		t.Errorf("proxied remote: requestIsLocal = %v, want false", status["requestIsLocal"])
+	}
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"password":"`+defaultInitialPassword+`"}`))
+	loginReq.RemoteAddr = "127.0.0.1:51000"
+	loginReq.Header.Set("X-Forwarded-For", "172.70.80.126")
+	loginReq.Header.Set("CF-Connecting-IP", "203.0.113.10")
+	loginRec := httptest.NewRecorder()
+	h.HandleAuthLogin(loginRec, loginReq)
+	if loginRec.Code != http.StatusForbidden {
+		t.Fatalf("proxied remote default login status = %d, want 403: %s", loginRec.Code, loginRec.Body.String())
+	}
+	var loginResp map[string]any
+	if err := json.Unmarshal(loginRec.Body.Bytes(), &loginResp); err != nil {
+		t.Fatalf("decode login response: %v", err)
+	}
+	if loginResp["mustChangePassword"] != true {
+		t.Errorf("mustChangePassword = %v, want true", loginResp["mustChangePassword"])
+	}
+}
+
 // A cross-site form POST (CSRF) must be refused even from a loopback peer.
 func TestHandlePostSetup_RefusesCrossSiteOrigin(t *testing.T) {
 	authTestEnv(t)
