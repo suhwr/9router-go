@@ -3,10 +3,13 @@ package db
 import (
 	"context"
 	"database/sql"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
 
+	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/keikey"
 	"9router/proxy/internal/models"
 )
 
@@ -17,15 +20,11 @@ func (r *Repo) ValidateApiKey(key string) (bool, error) {
 }
 
 func (r *Repo) ValidateApiKeyContext(ctx context.Context, key string) (bool, error) {
-	var active int
-	err := r.db.QueryRowContext(ctx, "SELECT isActive FROM apiKeys WHERE key = ? LIMIT 1", key).Scan(&active)
-	if isNoRows(err) {
-		return false, nil
-	}
-	if err != nil {
+	row, err := r.GetApiKeyByKeyContext(ctx, key)
+	if err != nil || row == nil {
 		return false, err
 	}
-	return active == 1, nil
+	return row.IsActive == 1, nil
 }
 
 const apiKeyColumns = `SELECT id, key, name, machineId, isActive, createdAt,
@@ -271,7 +270,16 @@ func (r *Repo) GetApiKeyByKey(key string) (*models.APIKey, error) {
 }
 
 func (r *Repo) GetApiKeyByKeyContext(ctx context.Context, key string) (*models.APIKey, error) {
-	return r.queryApiKeyContext(ctx, "FROM apiKeys WHERE key = ? LIMIT 1", key)
+	// The stored form is not a credential: accepting it would let anyone holding
+	// a copy of the database sign in with the hash.
+	if key == "" || strings.HasPrefix(key, hashedKeyPrefix) {
+		return nil, nil
+	}
+	row, err := r.queryApiKeyContext(ctx, "FROM apiKeys WHERE key = ? LIMIT 1", key)
+	if err != nil || row != nil {
+		return row, err
+	}
+	return r.FindApiKeyByLookupContext(ctx, keikey.LookupHash(key))
 }
 
 func (r *Repo) FindApiKeyByLookup(lookupHash string) (*models.APIKey, error) {
@@ -304,18 +312,180 @@ func (r *Repo) queryApiKeyContext(ctx context.Context, whereClause string, arg s
 	return &apiKey, nil
 }
 
-const hashedKeyPrefix = "\x00argon2id:"
+const hashedKeyPrefix = handlerutil.HashedKeyPrefix
 
 func hashedKeySentinel(lookupHash string) string {
 	return hashedKeyPrefix + lookupHash
 }
 
-// IsHashedKeyRow reports whether a row is a pre-#199 hashed row: its `key`
-// column holds the sentinel rather than a secret, so the plaintext is
-// unrecoverable. Such a row still authenticates through its argon2id verifier
-// (see middleware.resolveApiKey) but cannot be revealed in the dashboard.
+// storedKey is what the `key` column holds instead of the secret: the SHA-256
+// used to find the row, then the masked form the usage ledger records. The mask
+// is there because every quota and budget read matches ledger rows by it, and
+// without it a hashed key would spend without limit.
+func storedKey(plaintext string) string {
+	return hashedKeySentinel(keikey.LookupHash(plaintext)) + ":" + handlerutil.MaskAPIKey(plaintext)
+}
+
+// StoredKeyParts normalises a key from a backup, which holds a secret on an old
+// export and the stored form on a new one.
+func StoredKeyParts(key string) (stored, lookupHash string) {
+	if rest, hashed := strings.CutPrefix(key, hashedKeyPrefix); hashed {
+		lookup, _, _ := strings.Cut(rest, ":")
+		return key, lookup
+	}
+	return storedKey(key), keikey.LookupHash(key)
+}
+
+// storedKeyOf returns the `key` column value for a secret or a stored form.
+func storedKeyOf(key string) string {
+	stored, _ := StoredKeyParts(key)
+	return stored
+}
+
+// IsHashedKeyRow reports whether the row's `key` column holds the stored form
+// rather than a secret, so the plaintext cannot be shown again.
 func IsHashedKeyRow(k *models.APIKey) bool {
 	return k != nil && strings.HasPrefix(k.Key, hashedKeyPrefix)
+}
+
+// HashedKeyHasNoMask reports a row hashed before the ledger mask was kept: its
+// usage cannot be found in the ledger.
+func HashedKeyHasNoMask(k *models.APIKey) bool {
+	return IsHashedKeyRow(k) && !strings.Contains(strings.TrimPrefix(k.Key, hashedKeyPrefix), ":")
+}
+
+// HashPlaintextApiKeys replaces every secret still stored in the clear with its
+// hash. The keys themselves are unchanged and keep authenticating.
+func (r *Repo) HashPlaintextApiKeys(ctx context.Context) (int, error) {
+	keys, err := r.GetApiKeys()
+	if err != nil {
+		return 0, fmt.Errorf("hash plaintext api keys: %w", err)
+	}
+	hashed := 0
+	for _, k := range keys {
+		if k == nil || k.Key == "" || IsHashedKeyRow(k) {
+			continue
+		}
+		display := keikey.Mask(k.Key)
+		if k.KeyDisplay != nil && *k.KeyDisplay != "" {
+			display = *k.KeyDisplay
+		}
+		stored, lookup := StoredKeyParts(k.Key)
+		if err := r.hashApiKeyRowTx(ctx, k.ID, k.Key, stored, lookup, display); err != nil {
+			return hashed, fmt.Errorf("hash api key row %s: %w", k.ID, err)
+		}
+		hashed++
+	}
+	return hashed, nil
+}
+
+// hashApiKeyRowTx swaps the secret for its hash, and for its mask in the ledger
+// rows that upstream wrote with the full key. Those rows would otherwise keep
+// the secret readable and stop counting toward the key's quota.
+func (r *Repo) hashApiKeyRowTx(ctx context.Context, id, secret, stored, lookup, display string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Guarded on the old value so a concurrent rotation is never undone.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE apiKeys SET key = ?, lookupHash = ?, keyHash = '', keyDisplay = ? WHERE id = ? AND key = ?`,
+		stored, lookup, display, id, secret,
+	); err != nil {
+		return err
+	}
+	mask := handlerutil.MaskAPIKey(secret)
+	for _, column := range []string{"apiKey", "clientKey"} {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE usageHistory SET `+column+` = ? WHERE `+column+` = ?`, mask, secret,
+		); err != nil {
+			return fmt.Errorf("mask ledger %s: %w", column, err)
+		}
+	}
+	if err := maskKeyInDailyUsage(ctx, tx, secret, mask); err != nil {
+		return fmt.Errorf("mask daily usage: %w", err)
+	}
+	return tx.Commit()
+}
+
+// maskKeyInDailyUsage does the same for the per-day rollups, where the key is
+// part of the object names inside a JSON document.
+func maskKeyInDailyUsage(ctx context.Context, tx *sql.Tx, secret, mask string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT dateKey, data FROM usageDaily WHERE data LIKE ?`, "%"+secret+"%")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	updated := map[string]string{}
+	for rows.Next() {
+		var day, data string
+		if err := rows.Scan(&day, &data); err != nil {
+			return err
+		}
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(data), &doc); err != nil {
+			return fmt.Errorf("day %s: %w", day, err)
+		}
+		encoded, err := json.Marshal(maskKeyInJSON(doc, secret, mask))
+		if err != nil {
+			return err
+		}
+		updated[day] = string(encoded)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for day, data := range updated {
+		if _, err := tx.ExecContext(ctx, `UPDATE usageDaily SET data = ? WHERE dateKey = ?`, data, day); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func maskKeyInJSON(value any, secret, mask string) any {
+	switch v := value.(type) {
+	case string:
+		return strings.ReplaceAll(v, secret, mask)
+	case []any:
+		for i := range v {
+			v[i] = maskKeyInJSON(v[i], secret, mask)
+		}
+		return v
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for name, item := range v {
+			name, item = strings.ReplaceAll(name, secret, mask), maskKeyInJSON(item, secret, mask)
+			if existing, ok := out[name]; ok {
+				item = sumUsage(existing, item)
+			}
+			out[name] = item
+		}
+		return out
+	}
+	return value
+}
+
+// sumUsage joins two buckets of one day that turn out to be the same key, one
+// recorded in full and one masked.
+func sumUsage(a, b any) any {
+	switch x := a.(type) {
+	case float64:
+		if y, ok := b.(float64); ok {
+			return x + y
+		}
+	case map[string]any:
+		if y, ok := b.(map[string]any); ok {
+			for name, item := range y {
+				if existing, found := x[name]; found {
+					item = sumUsage(existing, item)
+				}
+				x[name] = item
+			}
+		}
+	}
+	return a
 }
 
 func (r *Repo) HashApiKeyRow(id, keyHash, lookupHash, keyDisplay string) error {
@@ -337,9 +507,10 @@ func (r *Repo) GetApiKeyByID(id string) (*models.APIKey, error) {
 }
 
 func (r *Repo) RotateApiKeySecret(id, plaintext, keyDisplay string) error {
+	stored, lookup := StoredKeyParts(plaintext)
 	res, err := r.db.Exec(
-		`UPDATE apiKeys SET key = ?, keyDisplay = ?, keyHash = '', lookupHash = '' WHERE id = ?`,
-		plaintext, keyDisplay, id,
+		`UPDATE apiKeys SET key = ?, keyDisplay = ?, keyHash = '', lookupHash = ? WHERE id = ?`,
+		stored, keyDisplay, lookup, id,
 	)
 	if err != nil {
 		return fmt.Errorf("rotate api key secret %s: %w", id, err)

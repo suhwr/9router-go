@@ -820,10 +820,8 @@
           <div class="min-w-0">
             <p class="font-semibold text-text-main">Require a password</p>
             <p class="text-[11px] text-text-subtle">
-              Off means the dashboard opens without a login for anyone who can reach
-              this port — a deliberate choice for a box behind a firewall, never for an
-              exposed one. Unset password falls back to
-              <code class="font-mono text-brand-500">123456</code>.
+              Off means no login on the gateway machine itself. Everyone else still
+              signs in, and it can only be turned off from that machine.
             </p>
           </div>
           <Toggle

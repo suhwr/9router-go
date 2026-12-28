@@ -1,6 +1,7 @@
 package db
 
 import (
+	"9router/proxy/internal/keikey"
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/models"
 	"context"
@@ -62,6 +63,11 @@ func (r *Repo) CreateApiKeyWithLimits(ctx context.Context, p CreateApiKeyParams)
 		machineVal = p.MachineID
 	}
 
+	stored, lookup := StoredKeyParts(p.Key)
+	if p.KeyDisplay == "" {
+		p.KeyDisplay = keikey.Mask(p.Key)
+	}
+
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin create api key %s: %w", p.ID, err)
@@ -69,8 +75,8 @@ func (r *Repo) CreateApiKeyWithLimits(ctx context.Context, p CreateApiKeyParams)
 	defer func() { _ = tx.Rollback() }()
 
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO apiKeys (id, key, name, machineId, isActive, createdAt) VALUES (?, ?, ?, ?, ?, ?)`,
-		p.ID, p.Key, nameVal, machineVal, true, now,
+		`INSERT INTO apiKeys (id, key, lookupHash, name, machineId, isActive, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, stored, lookup, nameVal, machineVal, true, now,
 	)
 	if err != nil {
 		return fmt.Errorf("insert api key %s: %w", p.ID, err)

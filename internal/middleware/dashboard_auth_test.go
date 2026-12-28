@@ -14,6 +14,14 @@ func okHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
 }
 
+// localRequest is a browser on the gateway machine itself.
+func localRequest(method, path string) *http.Request {
+	req := httptest.NewRequest(method, path, nil)
+	req.RemoteAddr = "127.0.0.1:50000"
+	req.Host = "localhost:20128"
+	return req
+}
+
 func TestRequireDashboardAuth(t *testing.T) {
 	t.Setenv("JWT_SECRET", "middleware-test-secret")
 	t.Setenv("DATA_DIR", t.TempDir())
@@ -34,11 +42,14 @@ func TestRequireDashboardAuth(t *testing.T) {
 		t.Errorf("expected 401 without credentials, got %d", rec.Code)
 	}
 
-	// Seeded valid API key bypasses the gate (CLI / built-in dashboard key).
-	apiKeyReq := httptest.NewRequest(http.MethodGet, "/api/connections", nil)
-	apiKeyReq.Header.Set("Authorization", "Bearer valid-token")
-	if rec := serve(apiKeyReq); rec.Code != http.StatusOK {
-		t.Errorf("expected valid API key to pass, got %d", rec.Code)
+	// A valid engine key is not a dashboard credential. It still reads the model
+	// list, which exists under /api for engine clients.
+	for path, want := range map[string]int{"/api/connections": http.StatusUnauthorized, "/api/models": http.StatusOK} {
+		apiKeyReq := httptest.NewRequest(http.MethodGet, path, nil)
+		apiKeyReq.Header.Set("Authorization", "Bearer valid-token")
+		if rec := serve(apiKeyReq); rec.Code != want {
+			t.Errorf("engine key on %s = %d, want %d", path, rec.Code, want)
+		}
 	}
 
 	// The derived CLI token bypasses the gate; an arbitrary value must not.
@@ -71,15 +82,29 @@ func TestRequireDashboardAuth(t *testing.T) {
 		t.Errorf("expected signed cookie to pass, got %d", rec.Code)
 	}
 
-	// requireLogin disabled → open, no credentials needed.
+	// requireLogin disabled → open on this machine, and only there.
 	if err := repo.UpdateSettingsRaw(map[string]any{"requireLogin": false}); err != nil {
 		t.Fatalf("update settings: %v", err)
 	}
-	if rec := serve(httptest.NewRequest(http.MethodGet, "/api/connections", nil)); rec.Code != http.StatusOK {
+	remote := map[string]func(*http.Request){
+		"remote peer":        func(r *http.Request) { r.RemoteAddr = "203.0.113.9:1" },
+		"proxied by caddy":   func(r *http.Request) { r.Header.Set("X-Forwarded-For", "203.0.113.9") },
+		"proxied by tunnel":  func(r *http.Request) { r.Header.Set("CF-Connecting-IP", "203.0.113.9") },
+		"garbled forwarding": func(r *http.Request) { r.Header.Set("X-Forwarded-For", "unknown") },
+		"rebound hostname":   func(r *http.Request) { r.Host = "attacker.example" },
+	}
+	for name, edit := range remote {
+		req := localRequest(http.MethodGet, "/api/connections")
+		edit(req)
+		if rec := serve(req); rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s with requireLogin=false = %d, want 401", name, rec.Code)
+		}
+	}
+	if rec := serve(localRequest(http.MethodGet, "/api/connections")); rec.Code != http.StatusOK {
 		t.Errorf("expected open dashboard when requireLogin=false, got %d", rec.Code)
 	}
 	// Database stats is a read-only stats endpoint and must be accessible when requireLogin=false.
-	if rec := serve(httptest.NewRequest(http.MethodGet, "/api/settings/database/stats", nil)); rec.Code != http.StatusOK {
+	if rec := serve(localRequest(http.MethodGet, "/api/settings/database/stats")); rec.Code != http.StatusOK {
 		t.Errorf("expected 200 for database stats when requireLogin=false, got %d", rec.Code)
 	}
 	// Always-protected routes reject client API key even if key is valid.
@@ -144,7 +169,7 @@ func TestStorageMaintenanceAdmittedWhenLoginDisabled(t *testing.T) {
 		t.Fatalf("update settings: %v", err)
 	}
 	for _, path := range paths {
-		if code := serve(httptest.NewRequest(http.MethodPost, path, nil)); code != http.StatusOK {
+		if code := serve(localRequest(http.MethodPost, path)); code != http.StatusOK {
 			t.Errorf("%s with requireLogin=false = %d, want 200: the storage card's button must work", path, code)
 		}
 	}
@@ -430,7 +455,7 @@ func TestRequireDashboardPage_Redirects(t *testing.T) {
 		t.Fatalf("update settings: %v", err)
 	}
 	rec = httptest.NewRecorder()
-	page.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dashboard", nil))
+	page.ServeHTTP(rec, localRequest(http.MethodGet, "/dashboard"))
 	if rec.Code != http.StatusOK {
 		t.Errorf("expected 200 when requireLogin=false, got %d", rec.Code)
 	}
@@ -505,7 +530,7 @@ func TestRequireDashboardAuthRejectsExpiredApiKey(t *testing.T) {
 		t.Fatalf("seed expiring keys: %v", err)
 	}
 
-	expiredReq := httptest.NewRequest(http.MethodGet, "/api/connections", nil)
+	expiredReq := httptest.NewRequest(http.MethodGet, "/api/models", nil)
 	expiredReq.Header.Set("Authorization", "Bearer expired-dash-token")
 	expiredRec := httptest.NewRecorder()
 	gate.ServeHTTP(expiredRec, expiredReq)
@@ -513,11 +538,24 @@ func TestRequireDashboardAuthRejectsExpiredApiKey(t *testing.T) {
 		t.Errorf("expired API key got %d, want 401", expiredRec.Code)
 	}
 
-	futureReq := httptest.NewRequest(http.MethodGet, "/api/connections", nil)
+	futureReq := httptest.NewRequest(http.MethodGet, "/api/models", nil)
 	futureReq.Header.Set("Authorization", "Bearer future-dash-token")
 	futureRec := httptest.NewRecorder()
 	gate.ServeHTTP(futureRec, futureReq)
 	if futureRec.Code != http.StatusOK {
 		t.Errorf("non-expired API key got %d, want 200", futureRec.Code)
+	}
+}
+
+func TestIsEnginePath(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/chat/completions": true, "/v1/chat/completions": true, "/v1/v1/models": true,
+		"/v1beta/models/gemini:generateContent": true, "/models/openai/gpt": true,
+		"/headroom/start": false, "/v1/headroom/extras": false, "/v1/api/settings": false,
+		"/cli-tools/all-statuses": false, "/modelsx": false, "/": false, "/v1/": false,
+	} {
+		if got := isEnginePath(path); got != want {
+			t.Errorf("isEnginePath(%q) = %v, want %v", path, got, want)
+		}
 	}
 }

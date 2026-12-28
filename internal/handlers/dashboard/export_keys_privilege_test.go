@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"9router/proxy/internal/auth"
 	"9router/proxy/internal/db"
-	"9router/proxy/internal/middleware"
 )
 
 func providerCredential() string {
@@ -56,99 +56,41 @@ func exportKeysRequest() *http.Request {
 	return httptest.NewRequest(http.MethodGet, "/api/providers/deepseek/export-keys", nil)
 }
 
-// TestExportProviderKeysDeniesEngineClientKeys is the #2037 reproducer: the
-// dashboard gate admits a valid engine client API key, so the handler's own
-// privilege check is the only thing standing between that caller and every
-// provider connection's raw credential.
-func TestExportProviderKeysDeniesEngineClientKeys(t *testing.T) {
+// Raw provider keys leave only for a caller on this machine. An engine key, a
+// signed-in browser and an install without a login are all refused.
+func TestExportProviderKeysNeedsTheLocalToken(t *testing.T) {
+	authTestEnv(t)
 	repo, cleanup := setupTestDB(t)
 	defer cleanup()
-	if err := repo.UpdateSettingsRaw(map[string]any{"requireLogin": true}); err != nil {
-		t.Fatalf("set requireLogin: %v", err)
-	}
-	router := setupTestRouter(repo)
-
+	h := NewDashboardHandler(repo)
+	router := setupTestRouterWith(repo, h)
 	_, engineKey := createTestKey(t, router, "Engine Key")
 	secret := seedProviderCredential(t, repo)
+	storePassword(t, repo, "dashboard-pass")
+	session := authCookieValue(t, postLogin(t, h, "dashboard-pass"))
 
-	// Step 1: the production gate really does admit the engine key, so a fix
-	// at the middleware would not cover this caller.
-	gate := middleware.RequireDashboardAuth(repo)(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
-	gateRec := httptest.NewRecorder()
-	gateReq := exportKeysRequest()
-	gateReq.Header.Set("Authorization", "Bearer "+engineKey)
-	gate.ServeHTTP(gateRec, gateReq)
-	if gateRec.Code != http.StatusOK {
-		t.Fatalf("engine key did not pass RequireDashboardAuth: %d %s",
-			gateRec.Code, gateRec.Body.String())
+	refused := map[string]func(*http.Request){
+		"engine key": func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+engineKey) },
+		"session":    func(r *http.Request) { r.AddCookie(&http.Cookie{Name: auth.CookieName, Value: session}) },
+		"no login": func(r *http.Request) {
+			r.RemoteAddr, r.Host = "127.0.0.1:1", "localhost"
+			if err := repo.UpdateSettingsRaw(map[string]any{"requireLogin": false}); err != nil {
+				t.Fatal(err)
+			}
+		},
 	}
-
-	// Step 2: the endpoint must refuse that same caller rather than hand over
-	// the credential.
-	req := exportKeysRequest()
-	req.Header.Set("Authorization", "Bearer "+engineKey)
-	rec := exportKeys(t, router, req)
-	if rec.Code != http.StatusForbidden {
-		t.Errorf("engine client key: status = %d, want 403: %s", rec.Code, rec.Body.String())
-	}
-	if strings.Contains(rec.Body.String(), secret) {
-		t.Errorf("engine client key received the raw provider credential: %s", rec.Body.String())
-	}
-}
-
-// TestExportProviderKeysStillServesDashboardCredentials pins the half of the
-// contract the fix must not change: a dashboard session and the default
-// login-disabled local install still receive the raw credentials, because
-// CallerIsDashboardPrivileged documents both as operator callers and both are
-// what the Export Keys modal and the provider-share flow run under.
-func TestExportProviderKeysStillServesDashboardCredentials(t *testing.T) {
-	t.Run("dashboard session cookie with requireLogin on", func(t *testing.T) {
-		authTestEnv(t)
-		repo, cleanup := setupTestDB(t)
-		defer cleanup()
-		if err := repo.UpdateSettingsRaw(map[string]any{"requireLogin": true}); err != nil {
-			t.Fatalf("set requireLogin: %v", err)
-		}
-		h := NewDashboardHandler(repo)
-		router := setupTestRouterWith(repo, h)
-
-		storePassword(t, repo, "dashboard-pass")
-		login := postLogin(t, h, "dashboard-pass")
-		if login.Code != http.StatusOK {
-			t.Fatalf("login status = %d: %s", login.Code, login.Body.String())
-		}
-		secret := seedProviderCredential(t, repo)
-
+	for name, edit := range refused {
 		req := exportKeysRequest()
-		for _, c := range login.Result().Cookies() {
-			req.AddCookie(c)
-		}
+		edit(req)
 		rec := exportKeys(t, router, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("session caller: status = %d: %s", rec.Code, rec.Body.String())
+		if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), secret) {
+			t.Errorf("%s: status %d, want 403 without the credential", name, rec.Code)
 		}
-		if !strings.Contains(rec.Body.String(), secret) {
-			t.Errorf("session caller lost the raw credential: %s", rec.Body.String())
-		}
-	})
+	}
 
-	t.Run("login disabled local install with no credentials", func(t *testing.T) {
-		repo, cleanup := setupTestDB(t)
-		defer cleanup()
-		if err := repo.UpdateSettingsRaw(map[string]any{"requireLogin": false}); err != nil {
-			t.Fatalf("disable requireLogin: %v", err)
-		}
-		router := setupTestRouter(repo)
-
-		secret := seedProviderCredential(t, repo)
-
-		rec := exportKeys(t, router, exportKeysRequest())
-		if rec.Code != http.StatusOK {
-			t.Fatalf("anonymous caller on a login-disabled install: status = %d: %s", rec.Code, rec.Body.String())
-		}
-		if !strings.Contains(rec.Body.String(), secret) {
-			t.Errorf("login-disabled install lost the raw credential: %s", rec.Body.String())
-		}
-	})
+	req := exportKeysRequest()
+	req.Header.Set(cliTokenHeader, auth.CLIToken())
+	if rec := exportKeys(t, router, req); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), secret) {
+		t.Errorf("CLI token: status %d, want the credential", rec.Code)
+	}
 }

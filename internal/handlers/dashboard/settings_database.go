@@ -14,7 +14,9 @@ import (
 	"strings"
 	"time"
 
+	"9router/proxy/internal/db"
 	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/log"
 	"9router/proxy/internal/outboundproxy"
 )
 
@@ -26,6 +28,11 @@ import (
 // browser link — or any instance reached through a reverse proxy that strips
 // it — was refused with 401 and the export looked permanently blocked (issue #47).
 // The password header stays as the step-up path for a script that already has it.
+//
+// Provider credentials are left out unless the caller holds the CLI token, which
+// only someone on this machine can derive. A stolen session or password would
+// otherwise turn one request into every upstream account. Restoring such a
+// backup keeps the credentials already on the target.
 //
 // The payload is shipped as pretty-printed JSON with a download filename, the
 // way upstream answers the profile page's export button, so a saved backup is
@@ -42,7 +49,7 @@ func (h *DashboardHandler) HandleExportDatabase(w http.ResponseWriter, r *http.R
 		writePlainError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	payload, err := h.exportDatabase(r.Context())
+	payload, err := h.exportDatabase(r.Context(), trustedRequest(r))
 	if err != nil {
 		writePlainError(w, http.StatusInternalServerError, "Failed to export database")
 		return
@@ -101,8 +108,10 @@ func (h *DashboardHandler) HandleImportDatabase(w http.ResponseWriter, r *http.R
 	password, _ := payload["password"].(string)
 	delete(payload, "password")
 
-	if !trustedRequest(r) && !h.verifyDashboardPassword(password) &&
-		!h.verifyDashboardPassword(r.Header.Get(passwordHeader)) {
+	if password == "" {
+		password = r.Header.Get(passwordHeader)
+	}
+	if !trustedRequest(r) && !h.verifyStepUpPassword(r, password) {
 		writePlainError(w, http.StatusUnauthorized, "Invalid password")
 		return
 	}
@@ -169,12 +178,22 @@ type databaseExport struct {
 	Scope *backupScope `json:"scope,omitempty"`
 }
 
+// Backup-only fields on a connection row: the encrypted credential columns, and
+// a mark that credentials were left out of the download.
+const (
+	sealedBackupKey  = "sealedCredentials"
+	omittedBackupKey = "credentialsOmitted"
+)
+
 type queryer interface {
 	Query(query string, args ...any) (*sql.Rows, error)
 	QueryRow(query string, args ...any) *sql.Row
 }
 
-func (h *DashboardHandler) exportDatabase(ctx context.Context) (*databaseExport, error) {
+// exportDatabase reads every backed-up table. Encrypted credentials travel as
+// ciphertext; includeSecrets decides whether credentials still stored in the
+// clear are included or dropped.
+func (h *DashboardHandler) exportDatabase(ctx context.Context, includeSecrets bool) (*databaseExport, error) {
 	rawDB := h.Repo.RawDB()
 	tx, err := rawDB.BeginTx(ctx, nil)
 	if err != nil {
@@ -204,12 +223,25 @@ func (h *DashboardHandler) exportDatabase(ctx context.Context) (*databaseExport,
 	}
 
 	if out.ProviderConnections, err = selectRows(tx,
-		`SELECT id, provider, authType, name, email, priority, isActive, data, createdAt, updatedAt FROM providerConnections`); err != nil {
+		`SELECT id, provider, authType, name, email, priority, isActive, data, createdAt, updatedAt, `+
+			strings.Join(db.SealedConnectionColumns, ", ")+` FROM providerConnections`); err != nil {
 		return nil, err
 	}
 	for _, row := range out.ProviderConnections {
+		sealed := map[string]any{}
+		for _, col := range db.SealedConnectionColumns {
+			if s, ok := row[col].(string); ok && s != "" {
+				sealed[col] = s
+			}
+		}
 		mergeDataColumn(row, "id", "provider", "authType", "name", "email", "priority", "isActive", "createdAt", "updatedAt")
 		normalizeBool(row, "isActive")
+		if len(sealed) > 0 {
+			row[sealedBackupKey] = sealed
+		}
+		if !includeSecrets && db.RedactConnectionSecrets(row) {
+			row[omittedBackupKey] = true
+		}
 	}
 
 	if out.ProviderNodes, err = selectRows(tx,
@@ -239,6 +271,9 @@ func (h *DashboardHandler) exportDatabase(ctx context.Context) (*databaseExport,
 	for _, row := range out.ProxyPools {
 		mergeDataColumn(row, "id", "isActive", "testStatus", "createdAt", "updatedAt")
 		normalizeBool(row, "isActive")
+		if !includeSecrets {
+			hidePoolPassword(row)
+		}
 	}
 
 	// The note rides with the row: it is editable metadata the operator keeps
@@ -269,6 +304,11 @@ func (h *DashboardHandler) exportDatabase(ctx context.Context) (*databaseExport,
 	}
 	for _, row := range out.APIKeys {
 		normalizeBool(row, "isActive")
+		// A backup never carries a usable gateway key, even for a row the boot
+		// pass has not hashed yet.
+		if key, _ := row["key"].(string); key != "" {
+			row["key"], _ = db.StoredKeyParts(key)
+		}
 		models := []string{}
 		if id, _ := row["id"].(string); id != "" && len(allowlists[id]) > 0 {
 			models = allowlists[id]
@@ -327,6 +367,33 @@ func getSettingsRawTx(ctx context.Context, tx *sql.Tx) (map[string]any, error) {
 	return raw, nil
 }
 
+type liveConnection struct {
+	provider any
+	data     map[string]any
+	sealed   map[string]any
+}
+
+// readLiveConnections keeps what a backup without credentials has to be
+// completed from, read before the restore deletes it.
+func readLiveConnections(tx *sql.Tx) (map[string]liveConnection, error) {
+	rows, err := selectRows(tx, `SELECT id, provider, data, `+
+		strings.Join(db.SealedConnectionColumns, ", ")+` FROM providerConnections`)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]liveConnection, len(rows))
+	for _, row := range rows {
+		id, _ := row["id"].(string)
+		data, _ := parseJSONValue(row["data"], nil).(map[string]any)
+		sealed := map[string]any{}
+		for _, col := range db.SealedConnectionColumns {
+			sealed[col] = row[col]
+		}
+		out[id] = liveConnection{provider: row["provider"], data: data, sealed: sealed}
+	}
+	return out, nil
+}
+
 var errSafetySnapshot = errors.New("write safety snapshot")
 
 func (h *DashboardHandler) importDatabase(ctx context.Context, payload map[string]any, scope backupScope, dryRun bool) (map[string]any, error) {
@@ -356,6 +423,19 @@ func (h *DashboardHandler) importDatabase(ctx context.Context, payload map[strin
 	liveSecrets, err := readSettingsSecrets(tx)
 	if err != nil {
 		return nil, err
+	}
+
+	liveConnections, err := readLiveConnections(tx)
+	if err != nil {
+		return nil, err
+	}
+	livePools := map[any]map[string]any{}
+	poolRows, err := selectRows(tx, `SELECT id, data FROM proxyPools`)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range poolRows {
+		livePools[row["id"]], _ = parseJSONValue(row["data"], nil).(map[string]any)
 	}
 
 	// A scoped apiKeys backup that predates groups carries no `modelGroups`
@@ -402,13 +482,17 @@ func (h *DashboardHandler) importDatabase(ctx context.Context, payload map[strin
 
 	// After the scoped delete, a conflicting ID may belong to a different
 	// provider. A plain insert rejects it and rolls the entire restore back.
-	insertConnection := `INSERT INTO providerConnections(id, provider, authType, name, email, priority, isActive, data, createdAt, updatedAt)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	insertConnection := `INSERT INTO providerConnections(id, provider, authType, name, email, priority, isActive, data, createdAt, updatedAt, ` +
+		strings.Join(db.SealedConnectionColumns, ", ") + `)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	if len(scope.Providers) == 0 {
 		insertConnection += ` ON CONFLICT(id) DO UPDATE SET
 			 provider=excluded.provider, authType=excluded.authType, name=excluded.name, email=excluded.email,
 			 priority=excluded.priority, isActive=excluded.isActive, data=excluded.data,
 			 createdAt=excluded.createdAt, updatedAt=excluded.updatedAt`
+		for _, col := range db.SealedConnectionColumns {
+			insertConnection += ", " + col + "=excluded." + col
+		}
 	}
 	connections, _ := payload["providerConnections"].([]any)
 	for _, item := range connections {
@@ -416,12 +500,28 @@ func (h *DashboardHandler) importDatabase(ctx context.Context, payload map[strin
 		if !ok {
 			continue
 		}
-		data := restData(c, "id", "provider", "authType", "name", "email", "priority", "isActive", "createdAt", "updatedAt")
-		if _, err := tx.ExecContext(ctx, insertConnection,
+		sealed, _ := c[sealedBackupKey].(map[string]any)
+		if omitted, _ := c[omittedBackupKey].(bool); omitted {
+			id, _ := c["id"].(string)
+			if live, found := liveConnections[id]; found && live.provider == c["provider"] {
+				db.CopyConnectionSecrets(c, live.data)
+				if len(sealed) == 0 {
+					sealed = live.sealed
+				}
+			}
+		}
+		data := restData(c, "id", "provider", "authType", "name", "email", "priority", "isActive", "createdAt", "updatedAt",
+			sealedBackupKey, omittedBackupKey)
+		args := []any{
 			c["id"], c["provider"], stringDefault(c["authType"], "oauth"), stringDefault(c["name"], nil),
 			stringDefault(c["email"], nil), c["priority"], boolValue(c["isActive"]), data,
 			stringDefault(c["createdAt"], nowISO()), stringDefault(c["updatedAt"], nowISO()),
-		); err != nil {
+		}
+		for _, col := range db.SealedConnectionColumns {
+			value, _ := sealed[col].(string)
+			args = append(args, value)
+		}
+		if _, err := tx.ExecContext(ctx, insertConnection, args...); err != nil {
 			return nil, err
 		}
 	}
@@ -474,6 +574,9 @@ func (h *DashboardHandler) importDatabase(ctx context.Context, payload map[strin
 		if !ok {
 			continue
 		}
+		if id, ok := p["id"].(string); ok {
+			restorePoolPassword(p, livePools[id])
+		}
 		data := restData(p, "id", "isActive", "testStatus", "createdAt", "updatedAt")
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO proxyPools(id, isActive, testStatus, data, createdAt, updatedAt) VALUES(?, ?, ?, ?, ?, ?)
@@ -496,19 +599,24 @@ func (h *DashboardHandler) importDatabase(ctx context.Context, payload map[strin
 		if keyID == "" {
 			continue
 		}
+		secret, _ := k["key"].(string)
+		if secret == "" {
+			return nil, fmt.Errorf("api key %s has no key value", keyID)
+		}
+		storedKey, lookupHash := db.StoredKeyParts(secret)
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO apiKeys(id, key, name, note, machineId, isActive, createdAt,
+			`INSERT INTO apiKeys(id, key, lookupHash, name, note, machineId, isActive, createdAt,
 			        rateLimitRPM, rateLimitTPM, rateLimitConcurrency, tokenQuota, queueTimeoutMs,
 			        limitMicros, limitTokens, budgetPeriod, alertPct, hardCutoff)
-			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(id) DO UPDATE SET
-			 key=excluded.key, name=excluded.name, note=excluded.note, machineId=excluded.machineId, isActive=excluded.isActive,
+			 key=excluded.key, lookupHash=excluded.lookupHash, name=excluded.name, note=excluded.note, machineId=excluded.machineId, isActive=excluded.isActive,
 			 createdAt=excluded.createdAt, rateLimitRPM=excluded.rateLimitRPM, rateLimitTPM=excluded.rateLimitTPM,
 			 rateLimitConcurrency=excluded.rateLimitConcurrency, tokenQuota=excluded.tokenQuota,
 			 queueTimeoutMs=excluded.queueTimeoutMs, limitMicros=excluded.limitMicros,
 			 limitTokens=excluded.limitTokens, budgetPeriod=excluded.budgetPeriod,
 			 alertPct=excluded.alertPct, hardCutoff=excluded.hardCutoff`,
-			k["id"], k["key"], stringDefault(k["name"], nil), stringDefault(k["note"], nil), stringDefault(k["machineId"], nil),
+			k["id"], storedKey, lookupHash, stringDefault(k["name"], nil), stringDefault(k["note"], nil), stringDefault(k["machineId"], nil),
 			boolValue(k["isActive"]), stringDefault(k["createdAt"], nowISO()),
 			// A restored key must come back with the limits it had: a backup
 			// that silently lifted every rate limit and token quota would turn
@@ -611,5 +719,10 @@ func (h *DashboardHandler) importDatabase(ctx context.Context, payload map[strin
 		return nil, err
 	}
 	h.Repo.InvalidateCustomModelExtraBody()
+	// An older backup carries credentials in the clear. Encrypt them now rather
+	// than at the next restart. No extra backup file: the import took a snapshot.
+	if _, err := h.Repo.MigratePlaintextCredentials(ctx, ""); err != nil {
+		log.Warn("vault", "imported credentials not encrypted", "error", err)
+	}
 	return report, nil
 }

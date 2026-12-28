@@ -134,6 +134,8 @@ func buildApp(self string) *cli.App {
 		Commands: []*cli.Command{
 			dbCommand(),
 			connectCommand(),
+			resetPasswordCommand(),
+			exportKeysCommand(),
 			{
 				Name:  "version",
 				Usage: "Display version details and check for updates",

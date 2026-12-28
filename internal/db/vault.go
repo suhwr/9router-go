@@ -49,7 +49,7 @@ var providerSpecificSecretFields = []string{
 
 var slotFields = map[string][]string{
 	SlotSecret:  {"apiKey", "clientSecret"},
-	SlotToken:   {"accessToken", "authToken"},
+	SlotToken:   {"accessToken", "authToken", "idToken"},
 	SlotRefresh: {"refreshToken"},
 }
 
@@ -240,4 +240,13 @@ func (r *Repo) RewrapConnectionDEKs(ctx context.Context, v *vault.Vault, newMast
 		rewrapped++
 	}
 	return rewrapped, failures, nil
+}
+
+// ConnectionIsSealed reports whether any credential of the row is encrypted.
+func (r *Repo) ConnectionIsSealed(ctx context.Context, id string) (bool, error) {
+	_, sealed, err := r.rawConnectionSnapshot(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	return sealed != [6]string{}, nil
 }

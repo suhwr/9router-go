@@ -46,12 +46,12 @@ func (h *DashboardHandler) writeSnapshot(ctx context.Context, prefix string, kee
 }
 
 func (h *DashboardHandler) writeSnapshotLocked(ctx context.Context, prefix string, keep int) (string, error) {
-	payload, err := h.exportDatabase(ctx)
+	payload, err := h.exportDatabase(ctx, true)
 	if err != nil {
 		return "", fmt.Errorf("export snapshot: %w", err)
 	}
 	dir := snapshotDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create snapshot directory: %w", err)
 	}
 	body, err := json.Marshal(payload)

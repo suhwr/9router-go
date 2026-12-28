@@ -12,10 +12,11 @@ import (
 	"9router/proxy/internal/auth"
 	"9router/proxy/internal/config"
 	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/log"
 )
 
-// resetHint mirrors upstream RESET_HINT in src/app/api/auth/login/route.js.
-const resetHint = "Forgot password? Reset to default via 9router-go CLI → Settings → Reset Password to Default."
+// resetHint points at the only recovery path: a command on the machine itself.
+const resetHint = "Forgot password? Run `9router-go reset-password` on the machine the gateway runs on."
 
 // HandleAuthLogin handles POST /api/auth/login: verify the dashboard password
 // and issue the session cookie. Mirrors upstream
@@ -74,6 +75,9 @@ func (h *DashboardHandler) HandleAuthLogin(w http.ResponseWriter, r *http.Reques
 			})
 			return
 		}
+		// `9router-go reset-password` writes the store from another process.
+		// Re-reading the epoch here drops every session from before the reset.
+		h.refreshSessionEpoch()
 		if payload.NewPassword != "" {
 			if err := h.changeDashboardPassword(payload.Password, payload.NewPassword); err != nil {
 				noStore(w)
@@ -99,6 +103,7 @@ func (h *DashboardHandler) HandleAuthLogin(w http.ResponseWriter, r *http.Reques
 			})
 			return
 		}
+		h.upgradePasswordHash(payload.Password, raw)
 		ttl := auth.SessionTTL(h.Repo)
 		token, err := auth.Sign(auth.Secret(), time.Now(), ttl)
 		if err != nil {
@@ -129,6 +134,24 @@ func (h *DashboardHandler) HandleAuthLogin(w http.ResponseWriter, r *http.Reques
 		"error":               "Invalid password. " + strconv.Itoa(remaining) + " attempt(s) left before lockout.",
 		"remainingBeforeLock": remaining,
 	})
+}
+
+// upgradePasswordHash replaces a bcrypt verifier with Argon2id while the
+// plaintext is at hand. A failed write keeps the old verifier, which still works.
+func (h *DashboardHandler) upgradePasswordHash(password string, raw map[string]any) {
+	stored, _ := raw["password"].(string)
+	if !auth.PasswordNeedsRehash(stored) {
+		return
+	}
+	hashed, err := auth.HashPassword(password)
+	if err != nil {
+		return
+	}
+	if err := h.Repo.UpdateSettingsRaw(map[string]any{"password": hashed}); err != nil {
+		log.Warn("auth", "password verifier not upgraded", "error", err)
+		return
+	}
+	h.refreshSessionEpoch()
 }
 
 func (h *DashboardHandler) HandleAuthLogout(w http.ResponseWriter, r *http.Request) {
@@ -163,15 +186,15 @@ func (h *DashboardHandler) HandleAuthStatus(w http.ResponseWriter, r *http.Reque
 	}
 	noStore(w)
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
-		"requireLogin":   auth.RequireLogin(h.Repo),
+		"requireLogin":   auth.LoginRequiredFor(h.Repo, r),
 		"authMode":       stringOr(raw, "authMode", "password"),
 		"ssoType":        stringOr(raw, "ssoType", "oidc"),
 		"oidcConfigured": oidcConfigured(raw),
 		"oidcLoginLabel": loginLabel(raw, "oidcLoginLabel", "Sign in with OIDC"),
 		"samlConfigured": samlConfigured(raw),
 		"samlLoginLabel": loginLabel(raw, "samlLoginLabel", "Sign in with SAML SSO"),
-		"hasPassword":                  hasStoredPassword(raw),
-		"requestIsLocal":               nodeRequestIsLocal(r),
+		"hasPassword":    hasStoredPassword(raw),
+		"requestIsLocal": nodeRequestIsLocal(r),
 		// INITIAL_PASSWORD is a configured password path: when it is set, the
 		// operator already chose how the first login authenticates, so the
 		// first-run setup wizard must not replace the login form.
@@ -214,7 +237,7 @@ func (h *DashboardHandler) HandleRequireLogin(w http.ResponseWriter, r *http.Req
 	}
 	noStore(w)
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
-		"requireLogin":                 auth.RequireLogin(h.Repo),
+		"requireLogin":                 auth.LoginRequiredFor(h.Repo, r),
 		"tunnelDashboardAccess":        tunnelAccess,
 		"tunnelUrl":                    stringOr(raw, "tunnelUrl", ""),
 		"tailscaleUrl":                 stringOr(raw, "tailscaleUrl", ""),

@@ -51,8 +51,8 @@ func TestEnforceBlockedIP(t *testing.T) {
 		t.Errorf("dashboard route got %d, want 200", rec3.Code)
 	}
 
-	// Login and reset-password routes exempt
-	for _, exemptPath := range []string{"/api/auth/login", "/api/auth/reset-password"} {
+	// Login stays reachable
+	for _, exemptPath := range []string{"/api/auth/login"} {
 		reqExempt := httptest.NewRequest(http.MethodPost, exemptPath, nil)
 		reqExempt.RemoteAddr = "198.51.100.55:12345"
 		recExempt := httptest.NewRecorder()

@@ -41,9 +41,6 @@ func ForwardOpenCodeACP(w http.ResponseWriter, req *Request) error {
 		ProxyURL:  req.ProxyURL,
 		APIKey:    req.APIKey,
 	}
-	if v, ok := req.ConnData["opencodePath"].(string); ok && v != "" {
-		opts.Binary = v
-	}
 
 	release, err := opencode.DefaultManager.Acquire(ctx, "opencode-acp")
 	if err != nil {

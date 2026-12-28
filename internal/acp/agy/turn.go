@@ -47,7 +47,8 @@ type TurnOptions struct {
 	// Credentials are written into the isolated dir before spawn and cleared
 	// after the turn. May be empty to adopt the host's existing agy login.
 	Credentials Credentials
-	// PermissionMode: "auto" (deny) or "accept-edits"/"auto" (allow).
+	// PermissionMode: "accept-edits", "auto" or "bypass" approve every tool the
+	// agent asks for. Anything else leaves its permission checks on.
 	PermissionMode string
 	// ExtraEnv adds per-connection environment variables.
 	ExtraEnv []string

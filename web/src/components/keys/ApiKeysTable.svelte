@@ -238,7 +238,7 @@
     const secret = secretOf(k)
     if (!secret) {
       notifications.error(
-        'The full key for this entry is not stored, so it cannot be copied. Regenerate it to get a usable secret.',
+        'Only a hash of this key is stored, so it cannot be copied. If you lost it, regenerate it to get a new one.',
       )
       return
     }

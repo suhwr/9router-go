@@ -88,6 +88,10 @@ func (h *DashboardHandler) HandleGetProxyPools(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	for _, p := range pools {
+		hidePoolPassword(p)
+	}
+
 	if includeUsage {
 		boundCounts := h.countProxyPoolBindings()
 
@@ -129,6 +133,7 @@ func (h *DashboardHandler) HandleCreateProxyPool(w http.ResponseWriter, r *http.
 		return
 	}
 
+	hidePoolPassword(created)
 	handlerutil.WriteJSON(w, http.StatusOK, created)
 }
 

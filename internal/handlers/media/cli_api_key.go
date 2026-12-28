@@ -34,7 +34,7 @@ func resolveCLIKey(repo *db.Repo, caller, stored any) string {
 		return ""
 	}
 	for _, k := range keys {
-		if k.IsActive == 1 {
+		if k.IsActive == 1 && !db.IsHashedKeyRow(k) {
 			if key := strings.TrimSpace(k.Key); key != "" {
 				return key
 			}

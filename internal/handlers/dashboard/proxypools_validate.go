@@ -416,6 +416,9 @@ func buildUpdateProxyPoolMap(req updateProxyPoolRequest, existing *db.ProxyPool)
 		if verr != nil {
 			return nil, verr
 		}
+		if existing != nil {
+			resolvedURL = restoreURLPassword(resolvedURL, existing.NextURL())
+		}
 		urlField := "urls[0]"
 		if req.ProxyURL != nil {
 			urlField = "proxyUrl"

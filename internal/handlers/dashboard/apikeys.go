@@ -153,6 +153,9 @@ func apiKeyDisplay(k *models.APIKey) string {
 	if k.KeyDisplay != nil && *k.KeyDisplay != "" {
 		return *k.KeyDisplay
 	}
+	if db.IsHashedKeyRow(k) {
+		return handlerutil.MaskAPIKey(k.Key)
+	}
 	return maskClientKey(k.Key)
 }
 

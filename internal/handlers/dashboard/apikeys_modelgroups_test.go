@@ -136,7 +136,7 @@ func TestModelGroupsBackupRoundTrip(t *testing.T) {
 		t.Fatalf("SetAllowedModels: %v", err)
 	}
 
-	exported, err := h.exportDatabase(context.Background())
+	exported, err := h.exportDatabase(context.Background(), true)
 	if err != nil {
 		t.Fatalf("exportDatabase: %v", err)
 	}

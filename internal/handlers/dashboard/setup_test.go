@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/crypto/bcrypt"
-
 	"9router/proxy/internal/auth"
 )
 
@@ -48,7 +46,7 @@ func TestHandlePostSetup_SetsPasswordAndIssuesSession(t *testing.T) {
 	if hash == "" {
 		t.Fatalf("no password hash stored after setup")
 	}
-	if bcrypt.CompareHashAndPassword([]byte(hash), []byte("first-run-password")) != nil {
+	if !auth.VerifyPassword("first-run-password", hash) {
 		t.Fatalf("stored hash does not verify against the setup password")
 	}
 

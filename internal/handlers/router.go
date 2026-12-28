@@ -283,11 +283,6 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 	// before the gateway is configured.
 	r.Get("/api/setup", dashH.HandleGetSetup)
 	r.Post("/api/setup", dashH.HandlePostSetup)
-	// Deliberately outside the admin group: this is the recovery path for an
-	// operator who cannot log in, so it cannot require the session it is meant
-	// to restore. The handler refuses anything but a loopback peer on the TCP
-	// connection, and rejects cross-site POSTs.
-	r.Post("/api/auth/reset-password", dashH.HandleResetPassword)
 	// SSO browser login flows and SP metadata. Anonymous by necessity: they
 	// exist precisely for the case where no session exists yet, so mounting
 	// them behind RequireDashboardAuth 401'd the browser at the one moment they
@@ -396,7 +391,7 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 				next.ServeHTTP(w, r.WithContext(ctx))
 			})
 		})
-		r.Use(middleware.RequireApiKey(repo))
+		r.Use(middleware.RequireEngineAuth(repo))
 		r.Use(middleware.RequireRateLimit(rateLimiter, defaults, repo))
 		r.Use(guardrails.Inbound(guardrailStore, guardrailAudit(repo), guardrailSwitch))
 		// Idempotency sits behind auth so the store key can carry the caller's
@@ -445,8 +440,8 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 	// the field by hand, so only a booted router can tell the difference.
 	engineChatH.SetRateLimiter(rateLimiter)
 
-	// Dashboard management API: login-gated when requireLogin is on, but still
-	// reachable with a valid API key or the local CLI token (upstream parity).
+	// Dashboard management API: a login session or the local CLI token. Engine
+	// API keys are refused, unlike upstream (see RequireDashboardAuth).
 	// It reads the cache through the engine's chat handler: versionH was built
 	// before any traffic, so the cache on that instance never fills.
 	r.Group(func(r chi.Router) {

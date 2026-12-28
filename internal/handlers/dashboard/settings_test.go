@@ -215,8 +215,8 @@ func TestHandleUpdateSettings_PasswordChange(t *testing.T) {
 	if hash == "s3cret-pass" {
 		t.Fatal("password must be stored hashed, not plaintext")
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte("s3cret-pass")); err != nil {
-		t.Errorf("stored hash does not match the new password: %v", err)
+	if !strings.HasPrefix(hash, "$argon2id$") || !auth.VerifyPassword("s3cret-pass", hash) {
+		t.Error("the stored verifier is not Argon2id for the new password")
 	}
 
 	// Response must expose hasPassword and never the hash.
@@ -407,9 +407,11 @@ func TestHandleExportImportDatabase_RoundTrip(t *testing.T) {
 		t.Errorf("restored pricing wrong: %s", pricingValue)
 	}
 
-	var apiKey string
-	if err := repo.RawDB().QueryRow(`SELECT key FROM apiKeys`).Scan(&apiKey); err != nil || apiKey != "sk-cli-1" {
-		t.Errorf("restored api key wrong: %q err=%v", apiKey, err)
+	if bytes.Contains(exported, []byte("sk-cli-1")) {
+		t.Error("the backup carries a usable gateway key")
+	}
+	if ok, err := repo.ValidateApiKey("sk-cli-1"); !ok || err != nil {
+		t.Errorf("the restored gateway key does not authenticate: %v %v", ok, err)
 	}
 }
 

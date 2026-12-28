@@ -80,7 +80,7 @@ func (r *Repo) quotaResetIDForKey(ctx context.Context, rawKey string) (int, erro
 	}
 	var mark sql.NullInt64
 	err := r.db.QueryRowContext(ctx,
-		`SELECT `+quotaResetColumn+` FROM apiKeys WHERE key = ? LIMIT 1`, rawKey,
+		`SELECT `+quotaResetColumn+` FROM apiKeys WHERE key IN (?, ?) LIMIT 1`, rawKey, storedKeyOf(rawKey),
 	).Scan(&mark)
 	if isNoRows(err) {
 		return 0, nil
@@ -264,8 +264,8 @@ func (r *Repo) tokenUsageSince(ctx context.Context, rawKey string, mark int) (in
 	}
 	query := `SELECT (SELECT ` + history + `)
 	   + COALESCE((SELECT tokens FROM usageLedgerCarryover
-	                WHERE keyId = (SELECT id FROM apiKeys WHERE key = ? LIMIT 1)), 0)`
-	args = append(args, rawKey)
+	                WHERE keyId = (SELECT id FROM apiKeys WHERE key IN (?, ?) LIMIT 1)), 0)`
+	args = append(args, rawKey, storedKeyOf(rawKey))
 
 	var used int64
 	if err := r.db.QueryRowContext(ctx, query, args...).Scan(&used); err != nil {

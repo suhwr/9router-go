@@ -28,7 +28,8 @@ func TestGetApiKeyTokenUsageForKeysMatchesPerKeyRead(t *testing.T) {
 		}
 	}
 
-	// The three spellings a key's spend can be recorded under, plus a row
+	// Spend is recorded under the masked key (full keys are masked when the key
+	// is hashed, see TestHashPlaintextApiKeys), plus a row
 	// belonging to a key outside the page.
 	insert := func(rawKey string, prompt, completion int) {
 		t.Helper()
@@ -38,12 +39,12 @@ func TestGetApiKeyTokenUsageForKeysMatchesPerKeyRead(t *testing.T) {
 		}
 	}
 	insert(handlerutil.MaskAPIKey(rawSum), 100, 50)
-	insert(rawSum, 200, 25)
+	insert(handlerutil.MaskAPIKey(rawSum), 200, 25)
 	insert(handlerutil.MaskAPIKey(rawSum), 10, 5)
-	insert(rawUnseen, 999, 999)
+	insert(handlerutil.MaskAPIKey(rawUnseen), 999, 999)
 
 	// A reset part-way through, with spend on both sides of the mark.
-	insert(rawReset, 400, 100)
+	insert(handlerutil.MaskAPIKey(rawReset), 400, 100)
 	mark, err := r.ResetApiKeyQuota(t.Context(), "kr")
 	if err != nil {
 		t.Fatalf("ResetApiKeyQuota: %v", err)
@@ -51,7 +52,7 @@ func TestGetApiKeyTokenUsageForKeysMatchesPerKeyRead(t *testing.T) {
 	if mark <= 0 {
 		t.Fatalf("reset mark = %d, want a positive usageHistory row id", mark)
 	}
-	insert(rawReset, 7, 3)
+	insert(handlerutil.MaskAPIKey(rawReset), 7, 3)
 
 	// Carryover stands for rows a ledger prune already deleted.
 	if _, err := r.db.Exec(`INSERT INTO usageLedgerCarryover (keyId, tokens, updatedAt) VALUES ('kc', 1234, '2026-10-01T00:00:00Z')`); err != nil {

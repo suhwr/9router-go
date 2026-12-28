@@ -4,17 +4,10 @@ import (
 	"9router/proxy/internal/auth"
 	"9router/proxy/internal/db"
 	"9router/proxy/internal/handlerutil"
-	"9router/proxy/internal/keikey"
 	"net/http"
-	"time"
+	"strings"
 )
 
-// RequireDashboardAuth gates the dashboard REST API behind the login session
-// when requireLogin is on. It mirrors upstream dashboardGuard: a request is let
-// through when requireLogin is disabled, when it carries a valid auth_token
-// cookie, when it presents the local CLI token header, or when it authenticates
-// with a valid API key (so CLI tools and the built-in dashboard key keep
-// working). Anything else gets a flat { error: "Unauthorized" } 401.
 // IsAlwaysProtectedPath reports whether the path requires full admin session or CLI token,
 // mirroring upstream ALWAYS_PROTECTED in src/dashboardGuard.js.
 // Standard client API keys and requireLogin=false are forbidden here.
@@ -89,13 +82,67 @@ var storageMaintenancePaths = map[string]bool{
 func RequireConsoleLogAuth(repo *db.Repo) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !auth.RequireLogin(repo) ||
+			if !auth.LoginRequiredFor(repo, r) ||
 				auth.SessionValid(r) ||
 				auth.ValidCLIToken(r.Header.Get(auth.CLITokenHeader)) {
 				next.ServeHTTP(w, r)
 				return
 			}
 			handlerutil.WriteJSONError(w, http.StatusUnauthorized, "Unauthorized: dashboard session required")
+		})
+	}
+}
+
+// isEngineAPIPath lists the /api paths that exist for engine clients: the model
+// list and the Ollama-compatible chat. Every other /api path is management.
+func isEngineAPIPath(method, path string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead:
+		return path == "/api/models" || path == "/api/tags" ||
+			path == "/api/v1/models" || strings.HasPrefix(path, "/api/v1/models/")
+	case http.MethodPost:
+		return path == "/api/chat"
+	}
+	return false
+}
+
+// enginePaths are the routes an engine API key opens, together with everything
+// below them. The same routes also answer under /v1 and /v1beta.
+var enginePaths = []string{
+	"/audio", "/batches", "/changelog", "/chat/completions", "/embeddings", "/files",
+	"/images", "/mcp", "/me", "/messages", "/models", "/multimodal-embeddings", "/rerank",
+	"/responses", "/scrape", "/search", "/systemone", "/tags", "/videos", "/web/fetch",
+}
+
+func isEnginePath(path string) bool {
+	if rest, ok := strings.CutPrefix(path, "/v1beta"); ok {
+		path = rest
+	}
+	for strings.HasPrefix(path, "/v1/") {
+		path = path[len("/v1"):]
+	}
+	for _, p := range enginePaths {
+		if path == p || strings.HasPrefix(path, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// RequireEngineAuth gates the engine router. Model traffic needs an API key.
+// The router also carries management routes (/headroom starts processes and
+// installs packages), so any path not listed in enginePaths goes through the
+// dashboard gate and is closed to engine keys.
+func RequireEngineAuth(repo *db.Repo) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		engine := RequireApiKey(repo)(next)
+		management := RequireDashboardAuth(repo)(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if isEnginePath(r.URL.Path) {
+				engine.ServeHTTP(w, r)
+				return
+			}
+			management.ServeHTTP(w, r)
 		})
 	}
 }
@@ -112,7 +159,7 @@ func RequireConsoleLogAuth(repo *db.Repo) func(http.Handler) http.Handler {
 // An engine client key is the single excluded caller: it is handed to a client
 // app, and F-6 existed so it could not dump the rest of the key set.
 func CallerIsDashboardPrivileged(repo *db.Repo, r *http.Request) bool {
-	if !auth.RequireLogin(repo) {
+	if !auth.LoginRequiredFor(repo, r) {
 		return true
 	}
 	return auth.SessionValid(r) ||
@@ -146,8 +193,16 @@ func RequireAdminAuth() func(http.Handler) http.Handler {
 	}
 }
 
+// RequireDashboardAuth gates the management API. It admits a login session, the
+// local CLI token, or a request from this machine when login is off.
+//
+// An engine API key is not a management credential. It is handed to client
+// applications, and when it was accepted here one leaked key was enough to turn
+// login off and read every provider credential. The only exceptions are the
+// client-facing paths in isEngineAPIPath.
 func RequireDashboardAuth(repo *db.Repo) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
+		engine := RequireApiKey(repo)(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Always-protected routes strictly require valid session cookie or CLI token (upstream parity).
 			// API keys and requireLogin=false are forbidden here. The dashboard
@@ -169,7 +224,7 @@ func RequireDashboardAuth(repo *db.Repo) func(http.Handler) http.Handler {
 				// present, and refusing them there leaves the profile page
 				// with buttons that can only ever answer 401. An install that
 				// requires a login keeps the full gate above.
-				if storageMaintenancePaths[r.URL.Path] && !auth.RequireLogin(repo) {
+				if storageMaintenancePaths[r.URL.Path] && !auth.LoginRequiredFor(repo, r) {
 					next.ServeHTTP(w, r)
 					return
 				}
@@ -177,25 +232,13 @@ func RequireDashboardAuth(repo *db.Repo) func(http.Handler) http.Handler {
 				return
 			}
 
-			if !auth.RequireLogin(repo) || auth.SessionValid(r) {
+			if CallerIsDashboardPrivileged(repo, r) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if auth.ValidCLIToken(r.Header.Get(auth.CLITokenHeader)) {
-				next.ServeHTTP(w, r)
+			if isEngineAPIPath(r.Method, r.URL.Path) {
+				engine.ServeHTTP(w, r)
 				return
-			}
-			if key := ExtractApiKey(r); key != "" {
-				obj, err := repo.GetApiKeyByKey(key)
-				if err == nil && obj == nil {
-					if hashed, hashErr := repo.FindApiKeyByLookup(keikey.LookupHash(key)); hashErr == nil && hashed != nil && verifyApiKey(key, hashed) {
-						obj = hashed
-					}
-				}
-				if err == nil && obj != nil && obj.IsActive == 1 && !isApiKeyExpired(obj, time.Now()) {
-					next.ServeHTTP(w, r)
-					return
-				}
 			}
 			handlerutil.WriteJSONError(w, http.StatusUnauthorized, "Unauthorized: dashboard session required")
 		})
@@ -209,11 +252,12 @@ func RequireDashboardAuth(repo *db.Repo) func(http.Handler) http.Handler {
 func RequireDashboardPage(repo *db.Repo) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if auth.RequireLogin(repo) && tunnelPageBlocked(repo, r) {
+			loginRequired := auth.LoginRequiredFor(repo, r)
+			if loginRequired && tunnelPageBlocked(repo, r) {
 				http.Redirect(w, r, "/login", http.StatusFound)
 				return
 			}
-			if !auth.RequireLogin(repo) || auth.SessionValid(r) {
+			if !loginRequired || auth.SessionValid(r) {
 				next.ServeHTTP(w, r)
 				return
 			}

@@ -203,56 +203,63 @@ func TestPasswordChangeKeepsSSOClaims(t *testing.T) {
 	}
 }
 
-// A session captured before a password RESET keeps working until the process
-// restarts if only the stored hash changes: `ph` is checked against an
-// in-memory fingerprint, and the reset handler is the one password write that
-// does not go through changeDashboardPassword. The reset must reinstall the
-// epoch in-process.
-func TestPasswordResetRevokesOlderSessionsInProcess(t *testing.T) {
+// `9router-go reset-password` rewrites the stored hash from another process. The
+// next login has to pick that up and end every session from before the reset.
+func TestLoginAfterExternalResetRevokesOlderSessions(t *testing.T) {
 	authTestEnv(t)
 	repo, cleanup := setupTestDB(t)
 	defer cleanup()
 	auth.SetSessionEpoch(0, "")
 	t.Cleanup(func() { auth.SetSessionEpoch(0, "") })
-	ResetResetPasswordLimiter()
 
 	h := NewDashboardHandler(repo)
 	storePassword(t, repo, "before-reset")
-	// Boot installs the epoch from the stored hash; without this the login
-	// mints a token at (0, "") and a reset back to "" would still match.
 	auth.LoadSessionEpoch(repo)
 
 	login := postLogin(t, h, "before-reset")
-	if login.Code != http.StatusOK {
-		t.Fatalf("login status = %d: %s", login.Code, login.Body.String())
-	}
 	oldToken := authCookieValue(t, login)
-	if oldToken == "" {
-		t.Fatal("login set no session cookie")
-	}
-	if !auth.Verify(oldToken, auth.Secret()) {
-		t.Fatal("the login cookie must verify before the reset")
+	if oldToken == "" || !auth.Verify(oldToken, auth.Secret()) {
+		t.Fatalf("no valid session before the reset: %d", login.Code)
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/api/auth/reset-password", strings.NewReader(`{"confirm":true}`))
-	req.RemoteAddr = "127.0.0.1:41234"
-	req.Host = "localhost:20128"
-	rec := httptest.NewRecorder()
-	h.HandleResetPassword(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("reset status = %d: %s", rec.Code, rec.Body.String())
+	hashed, err := auth.HashPassword("after-the-reset")
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// No restart: the same process, the token minted before the reset.
+	if err := repo.UpdateSettingsRaw(map[string]any{"password": hashed, "tokenVersion": 7}); err != nil {
+		t.Fatal(err)
+	}
+	if code := postLogin(t, h, "before-reset").Code; code != http.StatusUnauthorized {
+		t.Errorf("old password after the reset = %d, want 401", code)
+	}
+	fresh := postLogin(t, h, "after-the-reset")
+	if token := authCookieValue(t, fresh); !auth.Verify(token, auth.Secret()) {
+		t.Errorf("the session issued after the reset does not verify (%d)", fresh.Code)
+	}
 	if auth.Verify(oldToken, auth.Secret()) {
-		t.Error("the pre-reset token still verifies after the reset, in-process")
+		t.Error("a session from before the reset still verifies")
 	}
+}
 
-	// And the gateway is not bricked: the fallback password is accepted again.
-	// Checked through the verifier rather than the login route, which
-	// deliberately refuses the default password to a remote caller.
-	if !h.verifyDashboardPassword(defaultInitialPassword) {
-		t.Error("the default password must verify after a reset")
+// Logging in with the right password moves an old bcrypt verifier to Argon2id.
+func TestLoginUpgradesBcryptVerifier(t *testing.T) {
+	authTestEnv(t)
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+	t.Cleanup(func() { auth.SetSessionEpoch(0, "") })
+	h := NewDashboardHandler(repo)
+	storePassword(t, repo, "legacy-password")
+
+	token := authCookieValue(t, postLogin(t, h, "legacy-password"))
+	if !auth.Verify(token, auth.Secret()) {
+		t.Fatal("the upgrade invalidated the session it was made in")
+	}
+	raw, _ := repo.GetSettingsRaw()
+	if stored, _ := raw["password"].(string); !strings.HasPrefix(stored, "$argon2id$") {
+		t.Fatalf("verifier was not upgraded")
+	}
+	if code := postLogin(t, h, "legacy-password").Code; code != http.StatusOK {
+		t.Errorf("login after the upgrade = %d", code)
 	}
 }
 

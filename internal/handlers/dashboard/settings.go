@@ -11,8 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
-
 	"9router/proxy/internal/auth"
 	"9router/proxy/internal/config"
 	"9router/proxy/internal/db"
@@ -34,13 +32,15 @@ const (
 	defaultInitialPassword = "123456"
 )
 
-var protectedSettingKeys = []string{"password", "tokenVersion", "mitmSudoEncrypted", "ssoLastTestOk"}
+var protectedSettingKeys = []string{"password", "tokenVersion", "mitmSudoEncrypted", "ssoLastTestOk", "audit_chain_key"}
 
 func writePlainError(w http.ResponseWriter, status int, message string) {
 	handlerutil.WriteJSON(w, status, map[string]any{"error": message})
 }
 
-var secretSettingKeys = []string{"password", "oidcClientSecret", "webhookSecret"}
+// secretSettingKeys never leave the server. audit_chain_key signs the audit log,
+// so whoever reads it can rewrite the log and still pass verification.
+var secretSettingKeys = []string{"password", "oidcClientSecret", "webhookSecret", "audit_chain_key", "mitmSudoEncrypted"}
 
 func (h *DashboardHandler) HandleGetSettings(w http.ResponseWriter, r *http.Request) {
 	raw, err := h.Repo.GetSettingsRaw()
@@ -75,6 +75,22 @@ func (h *DashboardHandler) HandleUpdateSettings(w http.ResponseWriter, r *http.R
 	for _, key := range protectedSettingKeys {
 		if _, ok := updates[key]; ok {
 			handlerutil.WriteJSONError(w, http.StatusBadRequest, "setting "+key+" is read-only")
+			return
+		}
+	}
+
+	// Turning login off is a decision for someone at the machine. A stolen
+	// session must not be able to make it, and the settings page sends the
+	// current value with every save, so only an actual change is refused.
+	if v, ok := updates["requireLogin"]; ok {
+		want, isBool := v.(bool)
+		if !isBool {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "requireLogin must be a boolean")
+			return
+		}
+		if !want && auth.RequireLogin(h.Repo) && !trustedRequest(r) && !auth.RequestIsLocal(r) {
+			handlerutil.WriteJSONError(w, http.StatusForbidden,
+				"Login can only be turned off from the machine the gateway runs on")
 			return
 		}
 	}
@@ -263,7 +279,7 @@ func (h *DashboardHandler) changeDashboardPassword(currentPassword, newPassword 
 	}
 	hash, _ := raw["password"].(string)
 	if hash != "" {
-		if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(currentPassword)); err != nil {
+		if !auth.VerifyPassword(currentPassword, hash) {
 			return errors.New("Invalid current password")
 		}
 	} else {
@@ -276,7 +292,7 @@ func (h *DashboardHandler) changeDashboardPassword(currentPassword, newPassword 
 		}
 	}
 
-	hashed, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	hashed, err := auth.HashPassword(newPassword)
 	if err != nil {
 		return err
 	}
@@ -285,17 +301,17 @@ func (h *DashboardHandler) changeDashboardPassword(currentPassword, newPassword 
 	// that must never be observable.
 	next := auth.SessionTokenVersion(raw) + 1
 	if err := h.Repo.UpdateSettingsRaw(map[string]any{
-		"password":     string(hashed),
+		"password":     hashed,
 		"tokenVersion": next,
 	}); err != nil {
 		return err
 	}
-	auth.SetSessionEpoch(next, auth.PasswordFingerprint(string(hashed)))
+	auth.SetSessionEpoch(next, auth.PasswordFingerprint(hashed))
 	return nil
 }
 
 // verifyDashboardPassword mirrors Next's verifyDashboardPassword: a stored
-// bcrypt hash wins, otherwise INITIAL_PASSWORD wins, otherwise the well-known
+// hash wins, otherwise INITIAL_PASSWORD wins, otherwise the well-known
 // "123456" default (upstream DEFAULT_PASSWORD) is accepted.
 func (h *DashboardHandler) verifyDashboardPassword(password string) bool {
 	if password == "" {
@@ -303,7 +319,7 @@ func (h *DashboardHandler) verifyDashboardPassword(password string) bool {
 	}
 	if raw, err := h.Repo.GetSettingsRaw(); err == nil {
 		if hash, _ := raw["password"].(string); hash != "" {
-			return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
+			return auth.VerifyPassword(password, hash)
 		}
 	}
 	initial := config.LoadConfig().InitialPassword
@@ -317,14 +333,29 @@ func trustedRequest(r *http.Request) bool {
 	return auth.ValidCLIToken(r.Header.Get(cliTokenHeader))
 }
 
+// verifyStepUpPassword checks a password sent alongside a request, as opposed to
+// the login form. It shares the login lockout, because otherwise it would be an
+// unlimited way to guess the same password, and it refuses the well-known
+// default from anywhere but this machine.
+func (h *DashboardHandler) verifyStepUpPassword(r *http.Request, password string) bool {
+	if password == "" {
+		return false
+	}
+	ip := auth.LoginClientIP(r)
+	if locked, _ := auth.LoginLocked(ip); locked {
+		return false
+	}
+	if mustChangeDefaultPassword(r, settingsOrEmpty(h)) || !h.verifyDashboardPassword(password) {
+		auth.RecordLoginFail(ip)
+		return false
+	}
+	return true
+}
+
 func (h *DashboardHandler) exportAuthorized(r *http.Request) bool {
-	if trustedRequest(r) {
-		return true
-	}
-	if h.verifyDashboardPassword(r.Header.Get(passwordHeader)) {
-		return true
-	}
-	return auth.SessionValid(r) || !auth.RequireLogin(h.Repo)
+	return trustedRequest(r) || auth.SessionValid(r) ||
+		h.verifyStepUpPassword(r, r.Header.Get(passwordHeader)) ||
+		!auth.LoginRequiredFor(h.Repo, r)
 }
 
 func validateProviderThinking(v any) error {

@@ -274,7 +274,7 @@ func loadJWTSecret(v *viper.Viper, dataDir string) string {
 	}
 
 	secretFile := filepath.Join(dataDir, "jwt-secret")
-	data, err := os.ReadFile(secretFile)
+	data, err := atomicfile.ReadPrivate(secretFile)
 	if err == nil {
 		return string(data)
 	}

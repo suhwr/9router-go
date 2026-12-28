@@ -39,7 +39,7 @@ func TestSpendForKeySinceQueryPlan(t *testing.T) {
 				// The no-floor read binds the ledger sum twice (once per
 				// column) plus the key-secret lookup per column.
 				args = []any{handlerutil.MaskAPIKey(rawKey), rawKey, handlerutil.MaskAPIKey(rawKey),
-					rawKey, handlerutil.MaskAPIKey(rawKey), rawKey, handlerutil.MaskAPIKey(rawKey), rawKey}
+					rawKey, storedKeyOf(rawKey), handlerutil.MaskAPIKey(rawKey), rawKey, handlerutil.MaskAPIKey(rawKey), rawKey, storedKeyOf(rawKey)}
 			}
 			rows, err := r.db.Query(`EXPLAIN QUERY PLAN `+windowedSpendQuery(floor.since != ""), args...)
 			if err != nil {

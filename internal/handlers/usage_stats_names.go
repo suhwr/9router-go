@@ -41,6 +41,12 @@ func loadUsageStatsNames(repo *db.Repo) (connMap, nodeNameMap, keyNames map[stri
 			if k.Name == nil || *k.Name == "" {
 				continue
 			}
+			if db.IsHashedKeyRow(k) {
+				if m := maskAPIKeyForStats(k.Key); m != "" && m != "***" {
+					keyNames[m] = *k.Name
+				}
+				continue
+			}
 			trimmed := strings.TrimSpace(k.Key)
 			if trimmed != "" {
 				keyNames[trimmed] = *k.Name

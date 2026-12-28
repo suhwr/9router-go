@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"9router/proxy/internal/acp"
@@ -52,9 +53,12 @@ func ForwardAGYACP(w http.ResponseWriter, req *Request) error {
 	}
 
 	accountRoot := acpAccountRoot(req)
-	permMode := "accept-edits"
-	if v, ok := req.ConnData["permissionMode"].(string); ok && v != "" {
-		permMode = v
+	// Auto-approving the agent's own tools lets whoever writes the prompt run
+	// commands on this machine, and the prompt comes from an API client. Only
+	// the operator's environment can allow that.
+	permMode := "deny"
+	if strings.EqualFold(os.Getenv("AGY_ACP_ALLOW_TOOLS"), "true") {
+		permMode = "accept-edits"
 	}
 	opts := agy.TurnOptions{
 		AccountRoot:    accountRoot,
@@ -67,9 +71,6 @@ func ForwardAGYACP(w http.ResponseWriter, req *Request) error {
 	// environment, the same resolution the HTTP lanes dial through.
 	if req.ProxyURL != "" {
 		opts.ExtraEnv = append(opts.ExtraEnv, acp.ProxyEnv(req.ProxyURL)...)
-	}
-	if v, ok := req.ConnData["agyPath"].(string); ok && v != "" {
-		opts.Binary = v
 	}
 
 	release, err := agy.DefaultManager().Acquire(ctx)
@@ -292,24 +293,19 @@ func ForwardAGYACP(w http.ResponseWriter, req *Request) error {
 }
 
 func acpAccountRoot(req *Request) string {
-	base := ""
-	if v, ok := req.ConnData["accountRoot"].(string); ok && v != "" {
-		base = v
-	}
-	if base == "" {
-		dataRoot := os.Getenv("AGY_ACP_DATA_DIR")
-		if dataRoot == "" {
-			if xdg, ok := os.LookupEnv("XDG_DATA_HOME"); xdg != "" && ok {
-				dataRoot = filepath.Join(xdg, "9router", "agy-acp")
-			} else if home, err := os.UserHomeDir(); err == nil {
-				dataRoot = filepath.Join(home, ".local", "share", "9router", "agy-acp")
-			} else {
-				dataRoot = filepath.Join(os.TempDir(), "9router-agy-acp")
-			}
+	// Connection data comes from the web, so it never picks the binary or the
+	// directory. Both come from the environment (AGY_PATH, AGY_ACP_DATA_DIR).
+	dataRoot := os.Getenv("AGY_ACP_DATA_DIR")
+	if dataRoot == "" {
+		if xdg, ok := os.LookupEnv("XDG_DATA_HOME"); xdg != "" && ok {
+			dataRoot = filepath.Join(xdg, "9router", "agy-acp")
+		} else if home, err := os.UserHomeDir(); err == nil {
+			dataRoot = filepath.Join(home, ".local", "share", "9router", "agy-acp")
+		} else {
+			dataRoot = filepath.Join(os.TempDir(), "9router-agy-acp")
 		}
-		base = filepath.Join(dataRoot, sanitizeID(req.ConnectionID))
 	}
-	return base
+	return filepath.Join(dataRoot, sanitizeID(req.ConnectionID))
 }
 
 func sanitizeID(id string) string {

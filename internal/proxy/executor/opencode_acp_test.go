@@ -76,7 +76,8 @@ func main(){
 }
 
 func TestForwardOpenCodeACPNonStream(t *testing.T) {
-	fake := buildFakeOpenCode(t)
+	t.Setenv("OPENCODE_PATH", buildFakeOpenCode(t))
+	t.Setenv("OPENCODE_ACP_DATA_DIR", t.TempDir())
 	body, _ := json.Marshal(map[string]any{
 		"model":    "big-pickle",
 		"messages": []map[string]any{{"role": "user", "content": "ping"}},
@@ -87,7 +88,6 @@ func TestForwardOpenCodeACPNonStream(t *testing.T) {
 		Config:   &providers.ProviderConfig{BaseURL: "opencode-acp://acp/stdio"},
 		Provider: "opencode-acp",
 		Body:     body,
-		ConnData: map[string]any{"opencodePath": fake, "opencodeHome": t.TempDir()},
 	}
 	rec := httptest.NewRecorder()
 	if err := ForwardOpenCodeACP(rec, req); err != nil {
@@ -112,7 +112,8 @@ func TestForwardOpenCodeACPNonStream(t *testing.T) {
 }
 
 func TestForwardOpenCodeACPStream(t *testing.T) {
-	fake := buildFakeOpenCode(t)
+	t.Setenv("OPENCODE_PATH", buildFakeOpenCode(t))
+	t.Setenv("OPENCODE_ACP_DATA_DIR", t.TempDir())
 	body, _ := json.Marshal(map[string]any{
 		"model":    "big-pickle",
 		"messages": []map[string]any{{"role": "user", "content": "ping"}},
@@ -124,7 +125,6 @@ func TestForwardOpenCodeACPStream(t *testing.T) {
 		Provider: "opencode-acp",
 		Body:     body,
 		IsStream: true,
-		ConnData: map[string]any{"opencodePath": fake, "opencodeHome": t.TempDir()},
 	}
 	rec := httptest.NewRecorder()
 	if err := ForwardOpenCodeACP(rec, req); err != nil {
@@ -145,7 +145,8 @@ func TestForwardOpenCodeACPStream(t *testing.T) {
 // The check is the CLI's own catalogue, published in session/new, so a model
 // the signed-in account cannot run fails the same way.
 func TestForwardOpenCodeACPUnknownModelFails(t *testing.T) {
-	fake := buildFakeOpenCode(t)
+	t.Setenv("OPENCODE_PATH", buildFakeOpenCode(t))
+	t.Setenv("OPENCODE_ACP_DATA_DIR", t.TempDir())
 	body, _ := json.Marshal(map[string]any{
 		"model":    "not-a-model",
 		"messages": []map[string]any{{"role": "user", "content": "ping"}},
@@ -155,7 +156,6 @@ func TestForwardOpenCodeACPUnknownModelFails(t *testing.T) {
 		Config:   &providers.ProviderConfig{BaseURL: "opencode-acp://acp/stdio"},
 		Provider: "opencode-acp",
 		Body:     body,
-		ConnData: map[string]any{"opencodePath": fake, "opencodeHome": t.TempDir()},
 	}
 	rec := httptest.NewRecorder()
 	err := ForwardOpenCodeACP(rec, req)
@@ -197,5 +197,35 @@ func TestOpenCodeACPErrorFreeLimitMarker(t *testing.T) {
 	}
 	if !strings.Contains(string(ue.Body), "FreeUsageLimitError") {
 		t.Errorf("body = %s, want the FreeUsageLimitError token", ue.Body)
+	}
+}
+
+// A connection is written over the web, so nothing in it may choose the program
+// the gateway starts, the directory it uses, or whether its tools are approved.
+func TestConnectionDataCannotSteerACPProcess(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("OPENCODE_ACP_DATA_DIR", base)
+	t.Setenv("AGY_ACP_DATA_DIR", base)
+	t.Setenv("OPENCODE_PATH", filepath.Join(base, "missing-binary"))
+	req := &Request{
+		Ctx: context.Background(), Provider: "opencode-acp", ConnectionID: "../../escape",
+		Config: &providers.ProviderConfig{BaseURL: "opencode-acp://acp/stdio"},
+		Body:   []byte(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`),
+		ConnData: map[string]any{
+			"opencodePath": buildFakeOpenCode(t), "opencodeHome": "/elsewhere",
+			"opencodeWorkDir": "/elsewhere", "accountRoot": "/elsewhere",
+		},
+	}
+	if got := opencodeHome(req); got != base {
+		t.Errorf("opencode home = %q, want %q", got, base)
+	}
+	if got := opencodeWorkDir(req); got != base {
+		t.Errorf("opencode work dir = %q, want %q", got, base)
+	}
+	if got := acpAccountRoot(req); filepath.Dir(got) != base {
+		t.Errorf("agy account root = %q, want a direct child of %q", got, base)
+	}
+	if err := ForwardOpenCodeACP(httptest.NewRecorder(), req); err == nil {
+		t.Error("the binary named by the connection was started")
 	}
 }

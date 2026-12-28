@@ -37,8 +37,8 @@ func (r *Repo) sealConnectionData(ctx context.Context, id, data string) (string,
 					}
 				}
 			}
-			r.mergeExistingSecretSlot(id, payload)
 		}
+		r.mergeExistingSlot(id, slot, payload)
 
 		encoded, err := json.Marshal(payload)
 		if err != nil {
@@ -72,7 +72,7 @@ func (r *Repo) sealConnectionData(ctx context.Context, id, data string) (string,
 			}
 		}
 		if len(nestedPayload) > 0 {
-			r.mergeExistingSecretSlot(id, nestedPayload)
+			r.mergeExistingSlot(id, SlotSecret, nestedPayload)
 			encoded, err := json.Marshal(nestedPayload)
 			if err != nil {
 				return data, fmt.Errorf("seal connection %s/nested: marshal: %w", id, err)
@@ -98,8 +98,11 @@ func (r *Repo) sealConnectionData(ctx context.Context, id, data string) (string,
 	return string(redacted), nil
 }
 
-func (r *Repo) mergeExistingSecretSlot(id string, dst map[string]any) {
-	secretWrapped, secretCt, _, _ := r.GetConnectionSealed(id, SlotSecret)
+// mergeExistingSlot keeps the credentials a partial write did not mention. A slot
+// is sealed as one object, so writing only the new accessToken would otherwise
+// drop the idToken beside it.
+func (r *Repo) mergeExistingSlot(id, slot string, dst map[string]any) {
+	secretWrapped, secretCt, _, _ := r.GetConnectionSealed(id, slot)
 	if secretWrapped == "" || secretCt == "" {
 		return
 	}
@@ -280,8 +283,8 @@ func (r *Repo) prepareSeal(id, data string) (preparedSeal, error) {
 					}
 				}
 			}
-			r.mergeExistingSecretSlot(id, payload)
 		}
+		r.mergeExistingSlot(id, slot, payload)
 		encoded, err := json.Marshal(payload)
 		if err != nil {
 			return out, fmt.Errorf("prepare seal connection %s/%s: marshal: %w", id, slot, err)
@@ -308,7 +311,7 @@ func (r *Repo) prepareSeal(id, data string) (preparedSeal, error) {
 			}
 		}
 		if len(nestedPayload) > 0 {
-			r.mergeExistingSecretSlot(id, nestedPayload)
+			r.mergeExistingSlot(id, SlotSecret, nestedPayload)
 			encoded, err := json.Marshal(nestedPayload)
 			if err != nil {
 				return out, fmt.Errorf("prepare seal connection %s/nested: marshal: %w", id, err)
@@ -345,4 +348,73 @@ func (r *Repo) setSealedPairSlot(pair *[6]string, slot, wrapped, ciphertext stri
 			pair[i] = ciphertext
 		}
 	}
+}
+
+// RedactConnectionSecrets deletes every credential field from a decoded
+// connection payload and reports whether there was one.
+func RedactConnectionSecrets(fields map[string]any) bool {
+	removed := false
+	drop := func(m map[string]any, name string) {
+		if s, ok := m[name].(string); ok && s != "" {
+			delete(m, name)
+			removed = true
+		}
+	}
+	for _, slot := range SealedSlots {
+		for _, name := range slotFields[slot] {
+			drop(fields, name)
+		}
+	}
+	for _, name := range providerSpecificSecretFields {
+		drop(fields, name)
+	}
+	if psd, ok := fields["providerSpecificData"].(map[string]any); ok {
+		for _, name := range providerSpecificSecretFields {
+			drop(psd, name)
+		}
+		drop(psd, "clientSecret")
+	}
+	return removed
+}
+
+// CopyConnectionSecrets fills credentials missing from dst with those in src.
+func CopyConnectionSecrets(dst, src map[string]any) {
+	fill := func(to, from map[string]any, name string) {
+		if cur, _ := to[name].(string); cur != "" {
+			return
+		}
+		if s, ok := from[name].(string); ok && s != "" {
+			to[name] = s
+		}
+	}
+	for _, slot := range SealedSlots {
+		for _, name := range slotFields[slot] {
+			fill(dst, src, name)
+		}
+	}
+	for _, name := range providerSpecificSecretFields {
+		fill(dst, src, name)
+	}
+	srcPSD, ok := src["providerSpecificData"].(map[string]any)
+	if !ok {
+		return
+	}
+	dstPSD, ok := dst["providerSpecificData"].(map[string]any)
+	if !ok {
+		dstPSD = map[string]any{}
+	}
+	for _, name := range providerSpecificSecretFields {
+		fill(dstPSD, srcPSD, name)
+	}
+	fill(dstPSD, srcPSD, "clientSecret")
+	if len(dstPSD) > 0 {
+		dst["providerSpecificData"] = dstPSD
+	}
+}
+
+// SealedConnectionColumns are the encrypted credential columns, in the order a
+// backup carries them.
+var SealedConnectionColumns = []string{
+	"secretWrappedDEK", "secretCiphertext", "tokenWrappedDEK",
+	"tokenCiphertext", "refreshWrappedDEK", "refreshCiphertext",
 }

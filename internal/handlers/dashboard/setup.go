@@ -11,8 +11,6 @@ import (
 	"9router/proxy/internal/config"
 	"9router/proxy/internal/db"
 	"9router/proxy/internal/handlerutil"
-
-	"golang.org/x/crypto/bcrypt"
 )
 
 func setupCompleted(raw map[string]any) bool {
@@ -61,7 +59,6 @@ func (h *DashboardHandler) HandlePostSetup(w http.ResponseWriter, r *http.Reques
 	}
 	// Cross-site form POSTs (CSRF): the loopback peer is not necessarily the
 	// operator — a same-host browser can be driven by any page it has open.
-	// The sibling POST /api/auth/reset-password applies this same gate.
 	if !isSameOriginOrLocal(r) {
 		noStore(w)
 		handlerutil.WriteJSON(w, http.StatusForbidden, map[string]any{
@@ -134,7 +131,7 @@ func (h *DashboardHandler) HandlePostSetup(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	hashed, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hashed, err := auth.HashPassword(password)
 	if err != nil {
 		noStore(w)
 		handlerutil.WriteJSON(w, http.StatusInternalServerError, map[string]any{
@@ -147,7 +144,7 @@ func (h *DashboardHandler) HandlePostSetup(w http.ResponseWriter, r *http.Reques
 	// keys someone else spends? Personal fills the sidebar hide list so the
 	// first screen after login already matches the mode; Advanced writes no
 	// hide list, so the deployment keeps every entry it always had.
-	updates := map[string]any{"password": string(hashed)}
+	updates := map[string]any{"password": hashed}
 	if !advanced {
 		if nav := normalizeNavVisibility(map[string]any{"hidden": personalModeHiddenNav}); nav != nil {
 			updates[navVisibilitySettingKey] = nav

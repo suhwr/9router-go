@@ -394,9 +394,8 @@ func (r *Repo) SetConnectionMediaEnabled(id string, mediaEnabled bool) error {
 	if err != nil {
 		return fmt.Errorf("marshal connection data: %w", err)
 	}
-	now := nowUTC()
-	_, err = r.db.ExecContext(context.Background(), `UPDATE providerConnections SET data = ?, updatedAt = ? WHERE id = ?`, string(encoded), now, id)
-	return err
+	// The payload was read hydrated, so it has to be sealed again on the way in.
+	return r.UpdateConnectionData(context.Background(), id, string(encoded))
 }
 
 func (r *Repo) SetConnectionDisabledKinds(id string, disabledKinds []string) error {
@@ -421,9 +420,8 @@ func (r *Repo) SetConnectionDisabledKinds(id string, disabledKinds []string) err
 	if err != nil {
 		return fmt.Errorf("marshal connection data: %w", err)
 	}
-	now := nowUTC()
-	_, err = r.db.ExecContext(context.Background(), `UPDATE providerConnections SET data = ?, updatedAt = ? WHERE id = ?`, string(encoded), now, id)
-	return err
+	// The payload was read hydrated, so it has to be sealed again on the way in.
+	return r.UpdateConnectionData(context.Background(), id, string(encoded))
 }
 
 func (r *Repo) GetMediaConnections(provider string, activeOnly bool, serviceKind ...string) ([]*models.ProviderConnection, error) {

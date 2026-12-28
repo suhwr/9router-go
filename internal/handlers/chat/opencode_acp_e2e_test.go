@@ -22,13 +22,11 @@ func TestHandleChatCompletionsOpenCodeACP(t *testing.T) {
 	database, cleanup := setupChatTestDB(t)
 	defer cleanup()
 
-	connData, _ := json.Marshal(map[string]any{
-		"opencodePath": bin,
-		"opencodeHome": t.TempDir(),
-	})
+	t.Setenv("OPENCODE_PATH", bin)
+	t.Setenv("OPENCODE_ACP_DATA_DIR", t.TempDir())
 	if _, err := database.Exec(`INSERT INTO providerConnections (id, provider, authType, name, priority, isActive, data, createdAt, updatedAt) VALUES
 		('conn-ocacp', 'opencode-acp', 'none', 'OpenCode CLI', 0, 1, ?, '2026-07-18T00:00:00Z', '2026-07-18T00:00:00Z')`,
-		string(connData)); err != nil {
+		"{}"); err != nil {
 		t.Fatalf("insert connection: %v", err)
 	}
 

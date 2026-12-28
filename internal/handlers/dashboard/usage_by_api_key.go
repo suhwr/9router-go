@@ -196,6 +196,10 @@ func (h *DashboardHandler) resolveUsageClientKeys() usageClientKeyIndex {
 			display: apiKeyDisplayOf(k),
 			active:  k.IsActive == 1,
 		}
+		mask := handlerutil.MaskAPIKey(k.Key)
+		if mask != "" && mask != "***" {
+			index.byMask[mask] = info
+		}
 		if db.IsHashedKeyRow(k) {
 			// The secret is a verifier now; only the display form is left.
 			display := ""
@@ -204,9 +208,6 @@ func (h *DashboardHandler) resolveUsageClientKeys() usageClientKeyIndex {
 			}
 			addSuffix(keyTail(display), info)
 			continue
-		}
-		if mask := handlerutil.MaskAPIKey(k.Key); mask != "" && mask != "***" {
-			index.byMask[mask] = info
 		}
 		addSuffix(keyTail(k.Key), info)
 	}
@@ -245,8 +246,11 @@ func apiKeyDisplayOf(k *models.APIKey) string {
 	if k.KeyDisplay != nil && *k.KeyDisplay != "" {
 		return *k.KeyDisplay
 	}
-	if db.IsHashedKeyRow(k) {
+	if db.HashedKeyHasNoMask(k) {
 		return ""
+	}
+	if db.IsHashedKeyRow(k) {
+		return handlerutil.MaskAPIKey(k.Key)
 	}
 	return keikey.Mask(k.Key)
 }

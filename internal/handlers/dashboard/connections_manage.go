@@ -8,7 +8,6 @@ import (
 
 	"9router/proxy/internal/connlimit"
 	"9router/proxy/internal/handlerutil"
-	"9router/proxy/internal/middleware"
 )
 
 func (h *DashboardHandler) HandleReorderConnection(w http.ResponseWriter, r *http.Request) {
@@ -121,16 +120,13 @@ func mergeMapField(target map[string]any, key string, source map[string]any) {
 // Returns all stored connections for a given provider with unmasked raw credentials.
 // Matches upstream decolua/9router#4889 exportProviderKeys contract.
 //
-// The whole payload is raw provider credentials, so the caller has to be a
-// dashboard credential (#2037): middleware.RequireDashboardAuth admits an
-// engine client key — the credential handed to a client app — and that caller
-// has no business reading the gateway's provider accounts. This is the same
-// check GET /api/keys applies for its secret column, and it runs before the
-// row read so an unprivileged caller never reaches the credentials.
+// The whole payload is raw provider credentials, so it takes the CLI token,
+// which can only be derived from files on this machine. A browser session is not
+// enough: one stolen cookie would hand over every upstream account.
 func (h *DashboardHandler) HandleExportProviderKeys(w http.ResponseWriter, r *http.Request) {
-	if !middleware.CallerIsDashboardPrivileged(h.Repo, r) {
+	if !trustedRequest(r) {
 		handlerutil.WriteJSONError(w, http.StatusForbidden,
-			"Forbidden: dashboard credentials required to export raw provider keys")
+			"Raw provider keys can only be exported on the gateway machine: 9router-go export-keys <provider>")
 		return
 	}
 

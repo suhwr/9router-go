@@ -74,7 +74,10 @@
   let effectiveEndpoint = $derived(normalizeHermesEndpoint(endpoint, localOrigin))
   let activeProfileData = $derived(profiles.find((p) => p.name === activeProfile) ?? null)
   let runCommand = $derived(activeProfileData?.command || (activeProfile === 'default' ? 'hermes' : `hermes -p ${activeProfile}`))
-  let keyToUse = $derived(selectedApiKey.trim() || apiKeys[0]?.key || '')
+  // The server keeps only a hash of each key, so most listed keys have no
+  // readable secret and the user pastes the one they saved.
+  const usableKeys = $derived(apiKeys.filter((k) => k.key))
+  let keyToUse = $derived(selectedApiKey.trim() || usableKeys[0]?.key || '')
   let currentBaseUrl = $derived(settings?.settings?.model?.base_url ?? '')
 
   function selections() {
@@ -138,7 +141,7 @@
     if (typeof window === 'undefined') return
     untrack(() => {
       void (async () => {
-        if (apiKeys.length > 0 && !selectedApiKey) selectedApiKey = apiKeys[0].key
+        if (usableKeys.length > 0 && !selectedApiKey) selectedApiKey = usableKeys[0].key
         await loadProfiles()
         await loadSettings('default')
         const tunnel = await api.getTunnelStatus().catch(() => null)
@@ -341,18 +344,27 @@
         {/if}
 
         <div class="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2">
-          <span class="text-xs font-semibold text-text-main sm:w-32 sm:text-right sm:text-sm">API Key</span>
-          <select
-            bind:value={selectedApiKey}
-            class="flex-1 min-w-0 px-2 py-1.5 rounded bg-surface border border-border text-xs text-text-main focus:outline-none focus:ring-1 focus:ring-brand-500/50"
-          >
-            {#if apiKeys.length === 0}
-              <option value="">No key created</option>
-            {/if}
-            {#each apiKeys as key (key.id)}
-              <option value={key.key}>{key.name || key.keyDisplay || key.key}</option>
-            {/each}
-          </select>
+          <label for="hermes-api-key" class="text-xs font-semibold text-text-main sm:w-32 sm:text-right sm:text-sm">API Key</label>
+          {#if usableKeys.length > 0}
+            <select
+              id="hermes-api-key"
+              bind:value={selectedApiKey}
+              class="flex-1 min-w-0 px-2 py-1.5 rounded bg-surface border border-border text-xs text-text-main focus:outline-none focus:ring-1 focus:ring-brand-500/50"
+            >
+              {#each usableKeys as key (key.id)}
+                <option value={key.key}>{key.name || key.keyDisplay}</option>
+              {/each}
+            </select>
+          {:else}
+            <input
+              id="hermes-api-key"
+              type="password"
+              autocomplete="off"
+              bind:value={selectedApiKey}
+              placeholder="Paste the key you saved when it was created"
+              class="flex-1 min-w-0 px-2 py-1.5 rounded bg-surface border border-border text-xs text-text-main focus:outline-none focus:ring-1 focus:ring-brand-500/50"
+            />
+          {/if}
         </div>
 
         <div class="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2">

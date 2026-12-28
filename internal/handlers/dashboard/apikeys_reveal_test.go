@@ -49,36 +49,32 @@ func listKeys(t *testing.T, router http.Handler) map[string]any {
 	return listed[0]
 }
 
-// TestApiKeySecretIsReadableAgain is the contract issue #199 asks for: the
-// dashboard can reveal and copy a key after it was created. Reversing the F-6
-// one-time disclosure is what makes the show/hide and copy buttons in the
-// endpoint table do anything.
-func TestApiKeySecretIsReadableAgain(t *testing.T) {
+// A key is shown once, when it is created. After that not even the operator can
+// read it back, so neither a stolen session nor a copied database yields one.
+func TestApiKeySecretIsShownOnce(t *testing.T) {
 	repo, cleanup := setupTestDB(t)
 	defer cleanup()
 	router := setupTestRouter(repo)
 
-	// requireLogin is on by default, so with no session cookie this caller is
-	// anonymous. Disabling it models the default local install — loopback, no
-	// login — which is the one setup that must still manage its own keys.
-	if err := repo.UpdateSettingsRaw(map[string]any{"requireLogin": false}); err != nil {
-		t.Fatalf("disable requireLogin: %v", err)
-	}
-
-	_, full := createTestKey(t, router, "Readable Key")
+	id, full := createTestKey(t, router, "Shown Once")
 
 	row := listKeys(t, router)
-	if got, _ := row["key"].(string); got != full {
-		t.Errorf("key = %q, want the full secret %q", got, full)
+	if got, _ := row["key"].(string); got != "" {
+		t.Errorf("the list returned key = %q, want empty", got)
 	}
-	// keyDisplay stays masked: it is the compact identifier the table falls
-	// back to for a caller that must not see the secret.
 	masked, _ := row["keyDisplay"].(string)
-	if masked == "" || masked == full {
-		t.Errorf("keyDisplay = %q, want a masked value distinct from the secret", masked)
+	if masked == "" || strings.Contains(masked, full) || strings.Contains(masked, "argon2id") {
+		t.Errorf("keyDisplay = %q, want a mask", masked)
 	}
-	if strings.Contains(masked, full) {
-		t.Errorf("keyDisplay %q contains the full secret", masked)
+	var stored string
+	if err := repo.RawDB().QueryRow(`SELECT key FROM apiKeys WHERE id = ?`, id).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stored, full) {
+		t.Error("the database holds the key in the clear")
+	}
+	if ok, err := repo.ValidateApiKey(full); !ok || err != nil {
+		t.Errorf("the created key does not authenticate: %v %v", ok, err)
 	}
 }
 

@@ -276,45 +276,7 @@ func isValidHTTPURL(v string) bool {
 	return parsed.Scheme == "http" || parsed.Scheme == "https"
 }
 
-// loopbackRequestHosts are hosts considered local callers (upstream LOOPBACK_HOSTS).
-//
-// The set is only consulted when r.RemoteAddr did not parse as an IP: net/http
-// always writes "host:port" there, so this is the malformed-address fallback.
-// It is not a second, header-based locality test — the Host header is
-// client-controlled and must never decide whether a caller is local.
-var loopbackRequestHosts = map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true}
-
-func nodeRequestIsLocal(r *http.Request) bool {
-	remote, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		remote = r.RemoteAddr
-	}
-	remote = strings.Trim(strings.ToLower(remote), "[]")
-	var peerIsLocal bool
-	if ip := net.ParseIP(remote); ip != nil {
-		peerIsLocal = ip.IsLoopback()
-	} else {
-		peerIsLocal = loopbackRequestHosts[remote]
-	}
-	if !peerIsLocal {
-		return false
-	}
-
-	resolved := auth.LoginClientIP(r)
-	if ip := net.ParseIP(strings.Trim(strings.ToLower(resolved), "[]")); ip != nil && !ip.IsLoopback() {
-		return false
-	}
-	if auth.HidesClientBehindProxy(r, resolved) {
-		return false
-	}
-	if cfIP := strings.Trim(strings.TrimSpace(r.Header.Get("CF-Connecting-IP")), "[]"); cfIP != "" {
-		ip := net.ParseIP(cfIP)
-		if ip == nil || !ip.IsLoopback() {
-			return false
-		}
-	}
-	return true
-}
+func nodeRequestIsLocal(r *http.Request) bool { return auth.RequestIsLocal(r) }
 
 // validateNodeNetworkMessage maps an outbound probe error to a user-friendly
 // message, mirroring upstream route.js getErrorMessage.

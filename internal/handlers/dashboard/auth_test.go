@@ -139,10 +139,12 @@ func TestHandleRequireLogin_ReflectsSetting(t *testing.T) {
 	defer cleanup()
 	h := NewDashboardHandler(repo)
 
-	read := func() map[string]any {
+	read := func(peer string) map[string]any {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		h.HandleRequireLogin(rec, httptest.NewRequest(http.MethodGet, "/api/settings/require-login", nil))
+		req := httptest.NewRequest(http.MethodGet, "/api/settings/require-login", nil)
+		req.RemoteAddr, req.Host = peer, "localhost:20128"
+		h.HandleRequireLogin(rec, req)
 		var out map[string]any
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatalf("decode: %v", err)
@@ -150,14 +152,17 @@ func TestHandleRequireLogin_ReflectsSetting(t *testing.T) {
 		return out
 	}
 
-	if got := read()["requireLogin"]; got != true {
+	if got := read("127.0.0.1:1")["requireLogin"]; got != true {
 		t.Errorf("unset requireLogin should be true, got %v", got)
 	}
 	if err := repo.UpdateSettingsRaw(map[string]any{"requireLogin": false}); err != nil {
 		t.Fatalf("update settings: %v", err)
 	}
-	if got := read()["requireLogin"]; got != false {
-		t.Errorf("requireLogin false should be honored, got %v", got)
+	if got := read("127.0.0.1:1")["requireLogin"]; got != false {
+		t.Errorf("requireLogin false should be honored on this machine, got %v", got)
+	}
+	if got := read("203.0.113.9:1")["requireLogin"]; got != true {
+		t.Errorf("a remote caller was told no login is needed: %v", got)
 	}
 }
 

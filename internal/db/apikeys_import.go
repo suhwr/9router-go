@@ -184,7 +184,7 @@ func (r *Repo) importInsertRow(ctx context.Context, tx *sql.Tx, id string, p Imp
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO apiKeys (id, key, name, note, machineId, isActive, createdAt, keyHash, lookupHash, keyDisplay)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, hashedKeySentinel(lookup), nameVal, noteVal, machineVal, true, now, verifier, lookup, keikey.Mask(p.Key),
+		id, storedKey(p.Key), nameVal, noteVal, machineVal, true, now, verifier, lookup, keikey.Mask(p.Key),
 	); err != nil {
 		return nil, fmt.Errorf("import api key %s: insert: %w", id, err)
 	}

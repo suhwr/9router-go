@@ -84,3 +84,14 @@ func preMigrationBackupPath(dbPath string) string {
 	}
 	return fmt.Sprintf("%s/pre-vault-%s.sqlite", filepath.Dir(dbPath), time.Now().UTC().Format("20060102-150405"))
 }
+
+// ScrubDeletedSecrets rewrites the database file. SQLite leaves replaced rows in
+// free pages, so a credential that was just encrypted or hashed can otherwise
+// still be read out of the file.
+func (r *Repo) ScrubDeletedSecrets(ctx context.Context) error {
+	if _, err := r.db.ExecContext(ctx, "VACUUM"); err != nil {
+		return err
+	}
+	_, err := r.db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+	return err
+}

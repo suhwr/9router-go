@@ -139,7 +139,9 @@ func TestProvideRouter_SharesOneChatHandler(t *testing.T) {
 	// The dashboard reads the cache through the handler the router was given.
 	// It must report the entry the engine just wrote.
 	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cache/entries", nil))
+	cacheEntries := httptest.NewRequest(http.MethodGet, "/api/cache/entries", nil)
+	cacheEntries.RemoteAddr, cacheEntries.Host = "127.0.0.1:50000", "localhost:20128"
+	router.ServeHTTP(rec, cacheEntries)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/cache/entries = %d, want 200 (body %q)", rec.Code, rec.Body.String())
 	}

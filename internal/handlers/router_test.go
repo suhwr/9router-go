@@ -344,12 +344,14 @@ func TestConsoleLogsRoutesUseDashboardSessionGate(t *testing.T) {
 		t.Fatalf("engine key console request status = %d", rec.Code)
 	}
 
-	// requireLogin=false matches upstream's permissive dashboard guard.
+	// requireLogin=false opens the logs to this machine only.
 	if err := repo.UpdateSettingsRaw(map[string]any{"requireLogin": false}); err != nil {
 		t.Fatalf("update settings: %v", err)
 	}
 	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/translator/console-logs", nil))
+	local := httptest.NewRequest(http.MethodGet, "/api/translator/console-logs", nil)
+	local.RemoteAddr, local.Host = "127.0.0.1:50000", "localhost:20128"
+	r.ServeHTTP(rec, local)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("open dashboard console request status = %d", rec.Code)
 	}

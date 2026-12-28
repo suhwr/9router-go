@@ -23,7 +23,7 @@ func EnforceBlockedIP(repo *db.Repo) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			path := r.URL.Path
 			// Dashboard routes and auth login are exempt to prevent operator lockout.
-			if strings.HasPrefix(path, "/dashboard") || strings.HasPrefix(path, "/api/auth/login") || strings.HasPrefix(path, "/api/auth/reset-password") {
+			if strings.HasPrefix(path, "/dashboard") || strings.HasPrefix(path, "/api/auth/login") {
 				next.ServeHTTP(w, r)
 				return
 			}

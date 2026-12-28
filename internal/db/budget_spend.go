@@ -37,11 +37,11 @@ const budgetSpendCarryoverQuery = `SELECT
   (SELECT COALESCE(SUM(CAST(ROUND(COALESCE(cost, 0.0) * 1000000) AS INTEGER)), 0)
      FROM usageHistory WHERE (clientKey = ? OR apiKey = ? OR apiKey = ?))
   + COALESCE((SELECT costMicros FROM usageLedgerCarryover
-               WHERE keyId = (SELECT id FROM apiKeys WHERE key = ? LIMIT 1)), 0),
+               WHERE keyId = (SELECT id FROM apiKeys WHERE key IN (?, ?) LIMIT 1)), 0),
   (SELECT COALESCE(SUM(COALESCE(promptTokens,0) + COALESCE(completionTokens,0)), 0)
      FROM usageHistory WHERE (clientKey = ? OR apiKey = ? OR apiKey = ?))
   + COALESCE((SELECT tokens FROM usageLedgerCarryover
-               WHERE keyId = (SELECT id FROM apiKeys WHERE key = ? LIMIT 1)), 0)`
+               WHERE keyId = (SELECT id FROM apiKeys WHERE key IN (?, ?) LIMIT 1)), 0)`
 
 const budgetTagSpendQuery = `SELECT
   COALESCE(SUM(CAST(ROUND(COALESCE(cost, 0.0) * 1000000) AS INTEGER)), 0),
@@ -82,7 +82,8 @@ func (r *Repo) SpendForKeySince(ctx context.Context, rawKey, since string) (budg
 		args = append(args, since)
 	} else {
 		query = budgetSpendCarryoverQuery
-		args = []any{masked, rawKey, masked, rawKey, masked, rawKey, masked, rawKey}
+		row := storedKeyOf(rawKey)
+		args = []any{masked, rawKey, masked, rawKey, row, masked, rawKey, masked, rawKey, row}
 	}
 	var s budget.Spend
 	if err := r.db.QueryRowContext(ctx, query, args...).Scan(&s.Micros, &s.Tokens); err != nil {

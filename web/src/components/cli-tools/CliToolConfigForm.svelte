@@ -162,8 +162,12 @@
     routeVerdicts = { ...routeVerdicts, [value]: verdict }
   }
 
+  // The server keeps only a hash of each key, so a listed key can be offered
+  // only when its secret is still readable. Otherwise the user pastes it.
+  const usableKeys = $derived(apiKeys.filter((k) => k.key))
+
   let manualApiKey = $derived(
-    effectiveApiKey || (hasStoredApiKey ? 'stored-token' : apiKeys[0]?.key || 'your-9router-api-key')
+    effectiveApiKey || (hasStoredApiKey ? 'stored-token' : usableKeys[0]?.key || 'your-9router-api-key')
   )
 
   async function loadData() {
@@ -207,15 +211,15 @@
           customApiKey = ''
         } else if (cfg.apiKey) {
           // If the key matches an existing api key, select it, otherwise set custom
-          const match = apiKeys.find((k) => k.key === cfg.apiKey)
+          const match = usableKeys.find((k) => k.key === cfg.apiKey)
           if (match) {
             selectedApiKey = match.key
           } else {
             selectedApiKey = '__custom__'
             customApiKey = cfg.apiKey
           }
-        } else if (apiKeys[0]?.key) {
-          selectedApiKey = apiKeys[0].key
+        } else if (usableKeys[0]?.key) {
+          selectedApiKey = usableKeys[0].key
         }
 
         model = cfg.model || ''
@@ -244,8 +248,8 @@
         compactModel = cfg.compactModel || ''
       } else {
         baseUrl = localOrigin
-        if (apiKeys[0]?.key) {
-          selectedApiKey = apiKeys[0].key
+        if (usableKeys[0]?.key) {
+          selectedApiKey = usableKeys[0].key
         }
       }
     } catch (err: any) {
@@ -338,7 +342,7 @@
           text: `${toolName} configuration has been reset.`,
         }
         hasStoredApiKey = false
-        selectedApiKey = apiKeys[0]?.key || ''
+        selectedApiKey = usableKeys[0]?.key || ''
         customApiKey = ''
         model = ''
         tierSonnet = ''
@@ -492,7 +496,7 @@
           <div class="text-xs font-bold text-text-main flex items-center justify-between">
             <span>9Router API Key</span>
           </div>
-          {#if apiKeys.length > 0}
+          {#if usableKeys.length > 0}
             <div class="flex gap-1.5">
               <select
                 bind:value={selectedApiKey}
@@ -501,7 +505,7 @@
                 {#if hasStoredApiKey}
                   <option value="">(Keep saved token)</option>
                 {/if}
-                {#each apiKeys as k}
+                {#each usableKeys as k}
                   <option value={k.key}>
                     {k.name || 'Key'} ({k.key.slice(0, 10)}...)
                   </option>

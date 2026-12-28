@@ -38,6 +38,9 @@ func apiKeyDisplayName(storedKey string, keyNames map[string]string) string {
 		return "Local (No Key)"
 	default:
 		if masked := maskAPIKeyForStats(trimmed); masked != "" {
+			if name := keyNames[masked]; name != "" {
+				return name
+			}
 			return masked
 		}
 		return "Local (No Key)"

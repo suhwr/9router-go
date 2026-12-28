@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -49,7 +48,7 @@ func ValidCLIToken(provided string) bool {
 // (0600) n random bytes on first use, mirroring upstream's loadRawMachineId
 // / loadCliSecret persistence.
 func readOrCreateHexFile(path string, n int) string {
-	if data, err := os.ReadFile(path); err == nil {
+	if data, err := atomicfile.ReadPrivate(path); err == nil {
 		if v := strings.TrimSpace(string(data)); v != "" {
 			return v
 		}

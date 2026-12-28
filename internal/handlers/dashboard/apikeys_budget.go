@@ -38,14 +38,13 @@ func (h *DashboardHandler) HandleGetApiKeyBudget(w http.ResponseWriter, r *http.
 		AlertPct:    pol.AlertPct,
 		HardCutoff:  pol.HardCutoff,
 	}
-	// A row whose secret was hashed away (#199) cannot be attributed in the
+	// A row hashed before the ledger mask was kept cannot be attributed in the
 	// ledger: the spend read matches on the raw key and its masked form, and
 	// a hashed row's key column is the sentinel, not a secret the client ever
 	// sends. Reporting a zero spend would read as "fresh key" for a key that
 	// has spent its budget, so the endpoint says what it cannot measure
-	// instead of inventing a number. IsHashedKeyRow is the same predicate the
-	// rest of the dashboard uses for this shape.
-	if db.IsHashedKeyRow(key) {
+	// instead of inventing a number.
+	if db.HashedKeyHasNoMask(key) {
 		handlerutil.WriteJSON(w, http.StatusOK, budgetReadPayload(id, limits, budget.Assessment{Limits: limits},
 			"the key's secret is hashed and cannot be attributed in the usage ledger; period spend is not measured for this key"))
 		return

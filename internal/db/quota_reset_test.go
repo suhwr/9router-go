@@ -35,15 +35,13 @@ func TestQuotaResetMarksTheEndOfHistory(t *testing.T) {
 		t.Fatalf("fresh reset mark = (%d, %v), want (0, nil)", mark, err)
 	}
 
-	// One row in each spelling, exactly as TestGetApiKeyTokenUsageSumsMatchedForms
-	// arranges them.
 	if err := r.InsertUsageHistory("openai", "gpt-4o", "c1", handlerutil.MaskAPIKey(rawKey),
 		"/v1/chat/completions", 100, 50, 0, "success", 150, "{}", "{}"); err != nil {
 		t.Fatalf("InsertUsageHistory masked: %v", err)
 	}
-	if err := r.InsertUsageHistory("openai", "gpt-4o", "c1", rawKey,
+	if err := r.InsertUsageHistory("openai", "gpt-4o", "c1", handlerutil.MaskAPIKey(rawKey),
 		"/v1/chat/completions", 200, 25, 0, "success", 225, "{}", "{}"); err != nil {
-		t.Fatalf("InsertUsageHistory raw: %v", err)
+		t.Fatalf("InsertUsageHistory second: %v", err)
 	}
 	if used, err := r.GetApiKeyTokenUsageByID(t.Context(), "kr"); err != nil || used != 375 {
 		t.Fatalf("usage before reset = (%d, %v), want (375, nil)", used, err)
@@ -80,7 +78,7 @@ func TestQuotaResetMarksTheEndOfHistory(t *testing.T) {
 	}
 
 	// Spend after the mark counts again.
-	if err := r.InsertUsageHistory("openai", "gpt-4o", "c1", rawKey,
+	if err := r.InsertUsageHistory("openai", "gpt-4o", "c1", handlerutil.MaskAPIKey(rawKey),
 		"/v1/chat/completions", 10, 5, 0, "success", 15, "{}", "{}"); err != nil {
 		t.Fatalf("InsertUsageHistory after reset: %v", err)
 	}

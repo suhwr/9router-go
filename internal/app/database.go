@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"go.uber.org/fx"
 
@@ -128,13 +129,22 @@ func ProvideRepo(lc fx.Lifecycle, conn *sql.DB) *db.Repo {
 // gateway that refuses to start.
 func MigrateVault(repo *db.Repo, cfg *config.Config) error {
 	ctx := context.Background()
+	hashed, err := repo.HashPlaintextApiKeys(ctx)
+	if err != nil {
+		log.Warn("apikeys", "gateway keys still stored in plaintext", "error", err)
+	} else if hashed > 0 {
+		log.Info("apikeys", "gateway keys hashed in place; clients keep using the same keys", "count", hashed)
+	}
 	result, err := repo.MigratePlaintextCredentials(ctx, cfg.DatabasePath)
 	if err != nil {
 		log.Warn("vault", "plaintext credential migration skipped", "error", err)
-		return nil
-	}
-	if result.Sealed > 0 || len(result.Skipped) > 0 {
+	} else if result.Sealed > 0 || len(result.Skipped) > 0 {
 		log.Info("vault", "credential migration complete", "sealed", result.Sealed, "skipped", len(result.Skipped))
+	}
+	if (hashed > 0 || result.Sealed > 0) && !strings.Contains(cfg.DatabasePath, "://") {
+		if err := repo.ScrubDeletedSecrets(ctx); err != nil {
+			log.Warn("vault", "old plaintext may remain in free pages of the database file", "error", err)
+		}
 	}
 	return nil
 }

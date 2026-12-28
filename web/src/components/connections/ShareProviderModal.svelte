@@ -132,7 +132,7 @@
         exportKeys = res?.connections || []
       })
       .catch(() => {
-        exportError = 'Could not read the stored keys. Copy them from Export Keys instead.'
+        exportError = 'Stored keys are not sent to the browser, so this link cannot include them. The receiver can add a key after importing.'
       })
   })
 
@@ -472,7 +472,9 @@
             <p class="text-xs text-text-muted">
               Each key becomes a connection on the receiver, named as above. The number is its rotation order.
             </p>
-            {#if bulkMissingKeys}
+            {#if exportError}
+              <p class="text-xs text-error">{exportError}</p>
+            {:else if bulkMissingKeys}
               <p class="text-xs text-warning">Reading the stored keys…</p>
             {/if}
           {/if}
