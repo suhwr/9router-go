@@ -12,6 +12,7 @@ import (
 	"9router/proxy/internal/constants"
 	"9router/proxy/internal/proxy"
 	"9router/proxy/internal/resilience"
+	"9router/proxy/internal/thinking"
 	"9router/proxy/internal/translator"
 )
 
@@ -335,8 +336,10 @@ func repairOpenAIUpstreamError(req *Request, body []byte, err *proxy.UpstreamErr
 	}
 	// Signed-thinking recovery (upstream #2141) only fires on its own 400
 	// wording, so it is safe on either wire shape.
-	if rewritten, ok := claudeThinkingRecovery(body, err.StatusCode, err.Body); ok {
-		return rewritten, true
+	if thinking.ResolveReplayPolicy(req.Provider).RecoveryActive() {
+		if rewritten, ok := claudeThinkingRecovery(body, err.StatusCode, err.Body); ok {
+			return rewritten, true
+		}
 	}
 	if req.UpstreamClaude || proxy.IsAnthropicEndpoint(req.Config) {
 		return nil, false

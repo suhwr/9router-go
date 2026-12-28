@@ -384,41 +384,7 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 					continue
 				}
 			}
-			// Brave's search lane is a GET whose parameters live in the query
-			// string; forwarding the JSON body earns a 422 for the missing q.
-			if endpoint == "/v1/search" && providerCfg.SearchMethod == "GET" && subInfo.Provider == "brave-search" {
-				braveURL, err := braveSearchParams(targetURL, body)
-				if err != nil {
-					lastErr = err.Error()
-					lastStatus = http.StatusBadRequest
-					continue
-				}
-				targetURL = braveURL
-				finalBody = nil
-			}
-			if endpoint == "/v1/search" && providerCfg.SearchMethod == "GET" && subInfo.Provider == "specstream" {
-				specstreamURL, serr := specstreamSearchParams(targetURL, body)
-				if serr != nil {
-					lastErr = serr.Error()
-					lastStatus = http.StatusBadRequest
-					continue
-				}
-				targetURL = specstreamURL
-				finalBody = nil
-			}
-			// Desearch is also a GET-on-query-string vendor: ?query=...&start=...
-			// (offset 0-100), no body accepted.
-			if endpoint == "/v1/search" && providerCfg.SearchMethod == "GET" && subInfo.Provider == "desearch" {
-				desearchURL, derr := desearchSearchParams(targetURL, body)
-				if derr != nil {
-					lastErr = derr.Error()
-					lastStatus = http.StatusBadRequest
-					continue
-				}
-				targetURL = desearchURL
-				finalBody = nil
-			}
-			req, err := http.NewRequestWithContext(r.Context(), method, targetURL, bytes.NewReader(finalBody))
+			req, err := handlerutil.NewOutboundRequest(r.Context(), method, targetURL, bytes.NewReader(finalBody))
 			if err != nil {
 				lastErr = err.Error()
 				continue

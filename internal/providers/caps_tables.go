@@ -632,6 +632,16 @@ var providerCapabilities = map[string]map[string]Capabilities{
 		"qwen3.7-plus":         {Vision: true, Reasoning: true, ThinkingFormat: "qwen", ContextWindow: 1000000, MaxOutput: 131072},
 		"deepseek-v4-pro-0813": {Reasoning: true, ThinkingFormat: "deepseek", ThinkingEffortSupported: true, ContextWindow: 1000000, MaxOutput: 393216},
 	},
+	// Kado (https://kado.so): one managed model, `kado`. The window is the
+	// vendor's published 128K (kado.so docs), probed live 2026-12-27: vision
+	// (image_url in, image_tokens accounted), reasoning_effort (reasoning_content
+	// streamed back), tool calling and SSE streaming all answer on the plain
+	// OpenAI lane. The feed at /v1/models carries no context_length, so this
+	// row is the static fallback the gateway publishes; the 16384 default stays
+	// an output budget, not a window claim.
+	"kado": {
+		"kado": {Vision: true, Reasoning: true, ThinkingFormat: "openai", Tools: true, ContextWindow: 128000, MaxOutput: 16384},
+	},
 	"autoclaw": {
 		// Verified against the installed AutoClaw 2.6.1 model catalog
 		// snapshot: every model has contextWindow 1,048,576; maxTokens
@@ -1058,6 +1068,22 @@ var (
 			"kimi-k2.5":           {164000, 32000},
 			"deepseek-v4-pro":     {1000000, 393216},
 			"deepseek-v4.1-flash": {1000000, 393216},
+		},
+		// TrustedRouter's GET /v1/models: context_length and
+		// top_provider.max_completion_tokens for each seeded id. Fallback only;
+		// the live feed carries the same fields for the whole list.
+		"trustedrouter": {
+			"deepseek/deepseek-v4-flash":   {1048576, 393216},
+			"deepseek/deepseek-v4.1-flash": {1048576, 943718},
+			"anthropic/claude-opus-5.6":    {1000000, 128000},
+			"anthropic/claude-sonnet-5.6":  {1000000, 128000},
+			"openai/gpt-5.6-sol":           {1050000, 128000},
+			"openai/gpt-5.4-mini":          {400000, 128000},
+			"google/gemini-3.8-flash":      {1048576, 65536},
+			"z-ai/glm-5.4":                 {1048576, 131072},
+			"moonshotai/kimi-k3.1-pro":     {1048576, 943718},
+			"qwen/qwen3.8-max":             {1000000, 131072},
+			"minimax/minimax-m4":           {1048576, 262144},
 		},
 	}
 )

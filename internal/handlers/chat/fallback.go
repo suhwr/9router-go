@@ -440,6 +440,10 @@ func (h *ChatHandler) handleAccountFallback(
 			excludeIDs = append(excludeIDs, connObj.ID)
 			continue
 		}
+		if errors.As(lastErr, &ue) && h.parkUnentitledCodexAccount(ctx, provider, model, connObj.ID, ue) {
+			excludeIDs = append(excludeIDs, connObj.ID)
+			continue
+		}
 		// The model shed this one request: another key usually answers, so try a
 		// few more and lock nothing.
 		if errors.As(lastErr, &ue) && providers.IsModelOverloadedError(ue.StatusCode, ue.Body) {

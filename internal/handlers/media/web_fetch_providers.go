@@ -376,6 +376,16 @@ func prepareWebMediaForwardRequest(
 			}
 			targetURL = desearchURL
 			finalBody = nil
+		} else if method == http.MethodGet && provider == "jina-reader" {
+			// Jina's search lane is a GET with the query in the path
+			// (s.jina.ai/<query>); the POST body is unreadable upstream.
+			jinaURL, err := jinaSearchParams(targetURL, origBody)
+			if err != nil {
+				return targetURL, method, finalBody, extraHeaders, err
+			}
+			targetURL = jinaURL
+			finalBody = nil
+			extraHeaders["X-Respond-With"] = "no-content"
 		} else if method == http.MethodGet && qText != "" {
 			if u, err := url.Parse(targetURL); err == nil {
 				q := u.Query()

@@ -275,6 +275,9 @@ var KnownProviders = map[string]ProviderConfig{
 		BaseURL:    "https://api.perplexity.ai/chat/completions",
 		AuthHeader: "Authorization",
 		AuthScheme: "bearer",
+		StaticHeaders: map[string]string{
+			"X-Pplx-Integration": "9router-go",
+		},
 	},
 	"xai": {
 		BaseURL:    "https://api.x.ai/v1/chat/completions",
@@ -632,6 +635,9 @@ var KnownProviders = map[string]ProviderConfig{
 		AuthHeader: "Authorization",
 		AuthScheme: "bearer",
 		Format:     "openai-responses",
+		StaticHeaders: map[string]string{
+			"X-Pplx-Integration": "9router-go",
+		},
 	},
 	"commandcode-go": {
 		// The CLI's own generate lane, reached with the API key the OAuth
@@ -866,12 +872,14 @@ var KnownProviders = map[string]ProviderConfig{
 		AuthScheme: "raw",
 	},
 	"jina-reader": {
-		BaseURL:     "https://r.jina.ai",
-		AuthHeader:  "Authorization",
-		AuthScheme:  "bearer",
-		NoAuth:      true,
-		FetchURL:    "https://r.jina.ai",
-		FetchMethod: "POST",
+		BaseURL:      "https://r.jina.ai",
+		AuthHeader:   "Authorization",
+		AuthScheme:   "bearer",
+		NoAuth:       true,
+		FetchURL:     "https://r.jina.ai",
+		FetchMethod:  "POST",
+		SearchURL:    "https://s.jina.ai",
+		SearchMethod: "GET",
 	},
 	"direct": {
 		BaseURL:     "direct://fetch",
@@ -1327,6 +1335,17 @@ var KnownProviders = map[string]ProviderConfig{
 		AuthHeader: "Authorization",
 		AuthScheme: "bearer",
 	},
+	// Kado - free OpenAI-compatible inference funded by contextual sponsored
+	// offers (https://kado.so). Commercial keys require a stable per-user
+	// safety_identifier in the body; the chat handler stamps it per request
+	// (see EnsureKadoSafetyIdentifier) because a client body never carries
+	// one and Kado answers 400 without it.
+	"kado": {
+		BaseURL:        "https://api.kado.so/v1/chat/completions",
+		AuthHeader:     "Authorization",
+		AuthScheme:     "bearer",
+		ThinkingFormat: "openai",
+	},
 	// Hopscotch - OpenAI-compatible LLM router (https://hopscotchlabs.ai).
 	"hopscotch": {
 		BaseURL:    "https://api.hopscotchlabs.ai/v1/chat/completions",
@@ -1343,6 +1362,16 @@ var KnownProviders = map[string]ProviderConfig{
 	// every model, so thinking never switches to a vendor's native field.
 	"martllm": {
 		BaseURL:        "https://api.martllm.com/v1/chat/completions",
+		AuthHeader:     "Authorization",
+		AuthScheme:     "bearer",
+		ThinkingFormat: "openai",
+	},
+	// TrustedRouter - OpenAI-compatible gateway in front of many model makers
+	// (https://trustedrouter.com/docs). Like openrouter it takes OpenAI-style
+	// reasoning_effort across vendors, so thinking never switches to a vendor's
+	// native field.
+	"trustedrouter": {
+		BaseURL:        "https://api.trustedrouter.com/v1/chat/completions",
 		AuthHeader:     "Authorization",
 		AuthScheme:     "bearer",
 		ThinkingFormat: "openai",

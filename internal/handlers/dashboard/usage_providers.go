@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"9router/proxy/internal/outboundproxy"
 	"9router/proxy/internal/proxy"
 )
 
@@ -68,8 +69,20 @@ func fetchProviderUsage(ctx context.Context, provider string, data map[string]an
 		return fetchCloudflareAiUsage(ctx, apiKey, psd), true
 	case "deepseek":
 		return fetchDeepseekUsage(ctx, apiKey), true
+	case "kado":
+		// Kado publishes no usage/quota API for third-party clients: limits
+		// are enforced per safety_identifier with 429 + Retry-After, and the
+		// remaining allowance is only visible on kado.so/dashboard/usage.
+		return usageResult{
+			message: "Kado publishes no quota API. Limits are per user (60 req/min, 1000 req/day); check usage at https://kado.so/dashboard/usage.",
+			bare:    true,
+		}, true
 	case "deeprelay":
 		return fetchDeepRelayUsage(ctx, apiKey), true
+	case "openrouter":
+		// The key/credits endpoints are fixed; baseUrl only exists so tests
+		// (and air-gapped relays) can point at a stub.
+		return fetchOpenRouterUsage(ctx, apiKey, connectionBaseURL(data)), true
 	case "groq":
 		return fetchGroqUsage(ctx, apiKey), true
 	case "commandcode", "commandcode-go", "commandcode-goat", "cmc-go", "cmc-goat":
@@ -195,7 +208,7 @@ func usagePost(ctx context.Context, rawURL string, payload map[string]any, heade
 	return status, usageJSON(out), nil
 }
 
-var usageHTTPClient = &http.Client{Transport: proxy.NewFallbackTransport(http.DefaultTransport)}
+var usageHTTPClient = &http.Client{Transport: outboundproxy.Wrap(proxy.NewFallbackTransport(http.DefaultTransport))}
 
 const usageUserAgent = "9router-go"
 
