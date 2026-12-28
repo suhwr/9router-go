@@ -19,6 +19,7 @@ import (
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/outboundproxy"
+	"9router/proxy/internal/vault"
 )
 
 // HandleExportDatabase handles GET /api/settings/database (backup download).
@@ -28,15 +29,9 @@ import (
 // through a plain link and behind proxies that strip unknown headers, which the
 // old password header did not (issue #47). A script may still send the header.
 //
-// Provider credentials are left out unless the caller holds the CLI token, which
-// only someone on this machine can derive. A stolen session or password would
-// otherwise turn one request into every upstream account. Restoring such a
-// backup keeps the credentials already on the target.
-//
-// The payload is shipped as pretty-printed JSON with a download filename, the
-// way upstream answers the profile page's export button, so a saved backup is
-// readable without unzipping it (issue #160). Import still accepts both the JSON
-// download and the older .zip archives.
+// The download is encrypted as a whole with the master key, which never leaves
+// the machine, so the file is good for restoring here and shows nothing to
+// anyone else. "9router-go open-backup" reads it on the gateway machine.
 func (h *DashboardHandler) HandleExportDatabase(w http.ResponseWriter, r *http.Request) {
 	if !h.requireStepUp(w, r) {
 		return
@@ -47,20 +42,37 @@ func (h *DashboardHandler) HandleExportDatabase(w http.ResponseWriter, r *http.R
 		writePlainError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	payload, err := h.exportDatabase(r.Context(), trustedRequest(r))
+	payload, err := h.exportDatabase(r.Context(), true)
 	if err != nil {
 		writePlainError(w, http.StatusInternalServerError, "Failed to export database")
 		return
 	}
 	applyExportScope(payload, scope)
 
+	body, err := json.Marshal(payload)
+	if err != nil {
+		writePlainError(w, http.StatusInternalServerError, "Failed to export database")
+		return
+	}
+	if !h.Repo.Vault().Enabled() {
+		writePlainError(w, http.StatusServiceUnavailable, "Backups are encrypted and need the master key. Set "+vault.MasterKeyEnv)
+		return
+	}
+	sealed, err := sealBackup(h.Repo.Vault(), body)
+	if err != nil {
+		writePlainError(w, http.StatusInternalServerError, "Failed to encrypt the backup")
+		return
+	}
+
 	nowStr := time.Now().Format("2006-01-02")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="9router-backup-%s.json"`, nowStr))
-	handlerutil.WriteJSONIndented(w, http.StatusOK, payload)
+	w.Header().Set("Content-Type", "application/json")
+	noStore(w)
+	_, _ = w.Write(sealed)
 }
 
 func (h *DashboardHandler) HandleImportDatabase(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<20))
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "failed to read body")
 		return

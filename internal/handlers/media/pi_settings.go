@@ -117,6 +117,23 @@ func piHas9RouterConfig(config map[string]any) bool {
 	return false
 }
 
+// piConfigAddresses is the part of models.json the dashboard may see: which
+// providers exist and where they point. The file also holds their API keys, in
+// fields of any name, so nothing else is passed on.
+func piConfigAddresses(config map[string]any) map[string]any {
+	if config == nil {
+		return nil
+	}
+	addresses := map[string]any{}
+	providers, _ := config["providers"].(map[string]any)
+	for name, v := range providers {
+		p, _ := v.(map[string]any)
+		baseURL, _ := p["baseUrl"].(string)
+		addresses[name] = map[string]any{"baseUrl": baseURL}
+	}
+	return map[string]any{"providers": addresses}
+}
+
 func (h *PiHandler) HandleGet(w http.ResponseWriter, r *http.Request) {
 	if !piInstalled() {
 		handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
@@ -129,7 +146,7 @@ func (h *PiHandler) HandleGet(w http.ResponseWriter, r *http.Request) {
 	config := readPiConfig()
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
 		"installed":  true,
-		"config":     config,
+		"config":     piConfigAddresses(config),
 		"has9Router": piHas9RouterConfig(config),
 		"configPath": resolvePiModelsPath(),
 	})

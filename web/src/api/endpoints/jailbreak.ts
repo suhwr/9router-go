@@ -188,10 +188,6 @@ const jailbreakEndpoints = {
       method: 'POST',
       body: JSON.stringify({ id: newId || '' }),
     }),
-  exportProviderKeys: (providerId: string) =>
-    request<{ connections: Array<{ id: string; name: string; authType: string; key: string }> }>(
-      `/api/providers/${encodeURIComponent(providerId)}/export-keys`,
-    ),
   testComboModels: (id: string, opts?: { models?: string[]; kind?: string }) =>
     request<{
       comboId: string

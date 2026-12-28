@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
@@ -18,6 +19,36 @@ import (
 // Can be overridden at build time via -ldflags "-X 9router/proxy/internal/updater.CurrentVersion=1.8.8"
 // Default fallback is read from version.json at init if not overridden.
 var CurrentVersion = "1.9.21"
+
+// Commit overrides the source revision for a build without a git checkout
+// (Docker): -ldflags "-X 9router/proxy/internal/updater.Commit=<hash>". Other
+// builds carry the revision already.
+var Commit string
+
+const shortCommitLen = 8
+
+func commitFromBuild(info *debug.BuildInfo) string {
+	if info == nil {
+		return ""
+	}
+	for _, s := range info.Settings {
+		if s.Key == "vcs.revision" {
+			return s.Value
+		}
+	}
+	return ""
+}
+
+// ShortCommit is the start of this build's source revision, or empty when the
+// build does not know it.
+func ShortCommit() string {
+	commit := Commit
+	if commit == "" {
+		info, _ := debug.ReadBuildInfo()
+		commit = commitFromBuild(info)
+	}
+	return commit[:min(len(commit), shortCommitLen)]
+}
 
 // DefaultUpdateURL is the primary remote version manifest URL.
 var DefaultUpdateURL = "https://raw.githubusercontent.com/suhwr/9router-go/main/version.json"
@@ -41,6 +72,7 @@ var (
 // UpdateInfo holds detailed version and asset information.
 type UpdateInfo struct {
 	CurrentVersion string `json:"currentVersion"`
+	Commit         string `json:"commit,omitempty"`
 	LatestVersion  string `json:"latestVersion"`
 	HasUpdate      bool   `json:"hasUpdate"`
 	DownloadURL    string `json:"downloadUrl"`
@@ -90,6 +122,7 @@ func GetCachedInfo() *UpdateInfo {
 
 	return &UpdateInfo{
 		CurrentVersion: CurrentVersion,
+		Commit:         ShortCommit(),
 		LatestVersion:  CurrentVersion,
 		HasUpdate:      false,
 		GoVersion:      runtime.Version(),

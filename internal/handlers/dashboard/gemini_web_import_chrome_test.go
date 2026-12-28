@@ -46,12 +46,13 @@ func TestGeminiWebImportChromeAnswersTheSession(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/providers/gemini-web/import-chrome", strings.NewReader("{}"))
-	(&DashboardHandler{}).HandleGeminiWebImportChrome(rec, request)
+	h := sealingHandler(t)
+	h.HandleGeminiWebImportChrome(rec, request)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "__Secure-1PSIDTS=ts") {
+	if !strings.Contains(openedAnswer(t, h, rec, "cookie"), "__Secure-1PSIDTS=ts") {
 		t.Errorf("the answer carries no session: %s", rec.Body.String())
 	}
 }
@@ -85,7 +86,7 @@ func TestGeminiWebImportChromeWarnsAboutARunningBrowser(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/providers/gemini-web/import-chrome", strings.NewReader("{}"))
-	(&DashboardHandler{}).HandleGeminiWebImportChrome(rec, request)
+	sealingHandler(t).HandleGeminiWebImportChrome(rec, request)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
@@ -105,7 +106,7 @@ func TestGeminiWebImportChromeReportsAMissingBrowser(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/providers/gemini-web/import-chrome", strings.NewReader("{}"))
-	(&DashboardHandler{}).HandleGeminiWebImportChrome(rec, request)
+	sealingHandler(t).HandleGeminiWebImportChrome(rec, request)
 
 	// No database at all is a 404: there is nothing to read.
 	if rec.Code != http.StatusNotFound {
@@ -124,7 +125,7 @@ func TestGeminiWebImportChromeReportsASealedDatabase(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/providers/gemini-web/import-chrome", strings.NewReader("{}"))
-	(&DashboardHandler{}).HandleGeminiWebImportChrome(rec, request)
+	sealingHandler(t).HandleGeminiWebImportChrome(rec, request)
 
 	if rec.Code != http.StatusNotImplemented {
 		t.Errorf("status = %d, want 501 for a database whose key cannot be read", rec.Code)
@@ -144,7 +145,7 @@ func TestGeminiWebImportChromeReportsAnEmptyProfile(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/providers/gemini-web/import-chrome", strings.NewReader("{}"))
-	(&DashboardHandler{}).HandleGeminiWebImportChrome(rec, request)
+	sealingHandler(t).HandleGeminiWebImportChrome(rec, request)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404 for a profile with no session", rec.Code)
@@ -171,7 +172,7 @@ func TestGeminiWebImportChromeTakesAProfile(t *testing.T) {
 	rec := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/providers/gemini-web/import-chrome",
 		strings.NewReader(`{"profile":"chrome:Profile 4"}`))
-	(&DashboardHandler{}).HandleGeminiWebImportChrome(rec, request)
+	sealingHandler(t).HandleGeminiWebImportChrome(rec, request)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
@@ -192,7 +193,7 @@ func TestGeminiWebImportChromeRefusesABrokenBody(t *testing.T) {
 	rec := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/providers/gemini-web/import-chrome",
 		strings.NewReader("not json"))
-	(&DashboardHandler{}).HandleGeminiWebImportChrome(rec, request)
+	sealingHandler(t).HandleGeminiWebImportChrome(rec, request)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400 for a body that is not JSON", rec.Code)

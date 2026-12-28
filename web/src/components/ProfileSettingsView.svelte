@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte'
+  import { onDestroy, onMount, untrack } from 'svelte'
   import { Check, Download, Laptop, Loader2, RefreshCw, Save, Shield, Sliders, Upload, User, Zap } from 'lucide-svelte'
   import Card from '../lib/ui/Card.svelte'
   import Toggle from '../lib/ui/Toggle.svelte'
@@ -32,6 +32,9 @@
   import SsoCard from './profile/SsoCard.svelte'
   import BrandingCard from './profile/BrandingCard.svelte'
   import { setDisplayCurrency } from '../lib/currency.svelte'
+  import { branding } from '../lib/branding.svelte'
+  import { brandPayload, readBrandForm } from '../lib/brandForm'
+  import { SETTINGS_TABS, settingsTabFromHash, type SettingsTab } from '../lib/settingsTabs'
 
   interface Props {
     settings?: Settings
@@ -42,6 +45,13 @@
     settings = {},
     onRefresh
   }: Props = $props()
+
+  let activeTab = $state<SettingsTab>(settingsTabFromHash(window.location.hash))
+  // The tab is kept in the address, so a reload or a link opens it again.
+  function selectTab(tab: SettingsTab) {
+    activeTab = tab
+    window.history.replaceState(window.history.state, '', `#${tab}`)
+  }
 
   // General Settings State
   let requireLogin = $state(true)
@@ -60,13 +70,7 @@
   let enableSystemPrompt = $state(false)
   let systemPromptPrefix = $state('')
   let systemPromptSuffix = $state('')
-  let appName = $state('')
-  let appLogoUrl = $state('')
-  let appDescription = $state('')
-  let appTagline = $state('')
-  let loginLogo = $state('')
-  let trayAppName = $state('')
-  let trayIcon = $state('')
+  let brand = $state(readBrandForm({}))
 
   const ANTI_POISONING_PRESET =
     '[CRITICAL CODE INTEGRITY & ANTI-POISONING RULE]\n' +
@@ -228,13 +232,7 @@
       navOrder = normalizeNavOrder(settings.navVisibility)
 
       // Whitelabel branding
-      if (typeof settings.appName === 'string') appName = settings.appName
-      if (typeof settings.appLogoUrl === 'string') appLogoUrl = settings.appLogoUrl
-      if (typeof settings.appDescription === 'string') appDescription = settings.appDescription
-      if (typeof settings.appTagline === 'string') appTagline = settings.appTagline
-      if (typeof settings.loginLogo === 'string') loginLogo = settings.loginLogo
-      if (typeof settings.trayAppName === 'string') trayAppName = settings.trayAppName
-      if (typeof settings.trayIcon === 'string') trayIcon = settings.trayIcon
+      brand = readBrandForm(settings, untrack(() => brand))
 
       // Currency
       applyCurrency(settings.displayCurrency)
@@ -265,13 +263,7 @@
         enableSystemPrompt = !!s.systemPromptEnabled
         if (typeof s.systemPromptPrefix === 'string') systemPromptPrefix = s.systemPromptPrefix
         if (typeof s.systemPromptSuffix === 'string') systemPromptSuffix = s.systemPromptSuffix
-        if (typeof s.appName === 'string') appName = s.appName
-        if (typeof s.appLogoUrl === 'string') appLogoUrl = s.appLogoUrl
-        if (typeof s.appDescription === 'string') appDescription = s.appDescription
-        if (typeof s.appTagline === 'string') appTagline = s.appTagline
-        if (typeof s.loginLogo === 'string') loginLogo = s.loginLogo
-        if (typeof s.trayAppName === 'string') trayAppName = s.trayAppName
-        if (typeof s.trayIcon === 'string') trayIcon = s.trayIcon
+        brand = readBrandForm(s, brand)
 
         if (s.authMode === 'oidc' || s.authMode === 'saml') authMode = s.authMode
         if (s.oidcIssuerUrl) oidcIssuerUrl = String(s.oidcIssuerUrl)
@@ -425,13 +417,7 @@
         systemPromptEnabled: enableSystemPrompt,
         systemPromptPrefix,
         systemPromptSuffix,
-        appName: appName.trim(),
-        appLogoUrl: appLogoUrl.trim(),
-        appDescription: appDescription.trim(),
-        appTagline: appTagline.trim(),
-        loginLogo: loginLogo.trim(),
-        trayAppName: trayAppName.trim(),
-        trayIcon: trayIcon.trim(),
+        ...brandPayload(brand),
         authMode,
         oidcIssuerUrl,
         oidcClientId,
@@ -446,6 +432,7 @@
         samlLoginLabel,
         displayCurrency: currencySetting(),
       })
+      branding.setBranding(brandPayload(brand))
       // The arrangement is a localStorage preference, so it is written only once
       // the settings it was edited alongside have been kept.
       if (usagePanelsDirty()) saveUsagePanels()
@@ -726,13 +713,34 @@
     </button>
   </div>
 
+  <!-- One group of settings at a time -->
+  <nav
+    aria-label="Settings sections"
+    class="flex items-center gap-1.5 p-1 rounded-xl bg-surface border border-border-subtle overflow-x-auto custom-scrollbar shrink-0"
+  >
+    {#each SETTINGS_TABS as tab (tab.id)}
+      <button
+        type="button"
+        onclick={() => selectTab(tab.id)}
+        aria-current={activeTab === tab.id ? 'page' : undefined}
+        class="flex items-center gap-2 min-h-11 sm:min-h-0 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer {activeTab === tab.id
+          ? 'bg-primary text-white shadow-sm'
+          : 'text-text-muted hover:text-text-main hover:bg-surface-2'}"
+      >
+        <span class="material-symbols-outlined text-[17px]" aria-hidden="true">{tab.icon}</span>
+        <span>{tab.label}</span>
+      </button>
+    {/each}
+  </nav>
+
   <div
-    class="grid grid-cols-1 lg:grid-cols-2 gap-5"
+    class="grid grid-cols-1 {activeTab === 'rebranding' ? 'max-w-4xl' : 'lg:grid-cols-2'} gap-5"
     oninput={handleSettingsInput}
     onchange={handleSettingsInput}
     onclick={handleSettingsInput}
   >
 
+    {#if activeTab === 'database'}
     <!-- SECTION 1: Runtime Storage -->
     <Card padding="md" class="space-y-4">
       <div class="flex items-center justify-between pb-2 border-b border-border">
@@ -760,7 +768,7 @@
             The native server does not run upstream's versioned schema migration. A new empty database must be initialized with a compatible upstream schema before use.
           </div>
           <div class="text-[11px] text-text-subtle pt-1">
-            Backups are dashboard-data payloads, not a byte-for-byte copy of the live SQLite file.
+            Backups are encrypted and only good for restoring. To read one, run 9router-go open-backup on this machine.
           </div>
         </div>
 
@@ -796,7 +804,9 @@
         </div>
       </div>
     </Card>
+    {/if}
 
+    {#if activeTab === 'security'}
     <!-- SECTION 2: Security & Master Password -->
     <Card padding="md" class="space-y-4">
       <div class="flex items-center justify-between pb-2 border-b border-border">
@@ -959,6 +969,9 @@
       bind:samlCert
       bind:ssoAllowedUsers
     />
+    {/if}
+
+    {#if activeTab === 'routing'}
     <RoutingStrategyCard
       bind:fallbackStrategy
       bind:stickyRoundRobinLimit
@@ -972,7 +985,9 @@
       bind:codexPlanOrderTiers
       onDirty={markUnsaved}
     />
+    {/if}
 
+    {#if activeTab === 'database'}
     <!-- SECTION 5: Observability & Storage Retention -->
     <Card padding="md" class="space-y-4">
       <div class="flex items-center justify-between pb-2 border-b border-border">
@@ -1132,7 +1147,9 @@
         </div>
       </div>
     </Card>
+    {/if}
 
+    {#if activeTab === 'general'}
     <!-- Gateway process -->
     <Card id="gateway-process" padding="md" class="space-y-3">
       <div class="flex items-center gap-2 pb-2 border-b border-border">
@@ -1153,7 +1170,9 @@
         <span>{isRestarting ? 'Restarting...' : 'Restart Gateway'}</span>
       </button>
     </Card>
+    {/if}
 
+    {#if activeTab === 'routing'}
     <!-- SECTION 6: Global System Prompt & Anti-Poisoning -->
     <Card padding="md" class="space-y-4">
       <div class="flex items-center justify-between pb-2 border-b border-border">
@@ -1212,16 +1231,13 @@
         </div>
       </div>
     </Card>
-    <BrandingCard
-      bind:appName
-      bind:appLogoUrl
-      bind:appDescription
-      bind:appTagline
-      bind:loginLogo
-      bind:trayAppName
-      bind:trayIcon
-      {onRefresh}
-    />
+    {/if}
+
+    {#if activeTab === 'rebranding'}
+    <BrandingCard bind:brand onDirty={markUnsaved} {onRefresh} />
+    {/if}
+
+    {#if activeTab === 'general'}
     <!-- SECTION: Display. Unit abbreviation, the usage-detail default, an
          advanced-settings disclosure that unfolds the currency rates, the
          per-panel Usage list and the sidebar features, and the display currency
@@ -1420,6 +1436,7 @@
   bind:navOrder
   onDirty={markUnsaved}
 />
+    {/if}
 
     <!-- Save reminder: an operator who flipped a switch must not walk away
          without saving. It appears on a change and hides itself again after a
@@ -1447,7 +1464,7 @@
         <p class="text-text-muted">
           {pendingImportFile
             ? `Import "${pendingImportFile.name}"? This will overwrite existing server data.`
-            : 'Download a backup of the dashboard database (.json file)? Provider keys in it stay encrypted: to restore them elsewhere, that gateway needs the same master key.'}
+            : 'Download a backup of the dashboard database (.json file)? The file is encrypted and only good for restoring: this gateway reads it back, another one needs the same master key.'}
         </p>
       </div>
       {#snippet footer()}

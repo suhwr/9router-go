@@ -29,6 +29,20 @@ Limits worth knowing:
   (CLI tools, agy, opencode, the MITM certificate key). They are readable by the
   service user only.
 
+## What the web interface gives away
+
+No request returns a stored provider key, gateway key, or proxy password,
+whatever it signs in with. A gateway key is shown once, when it is created or
+regenerated. A sign-in found on the gateway machine (its browser, Kiro, Command
+Code) reaches the form encrypted. Share links carry no keys.
+
+A downloaded backup is encrypted as a whole. It restores on this gateway, or on
+another one started with the same `ROUTER_MASTER_KEY`, and shows nothing else.
+
+Somebody who knows the dashboard password can still point a provider at their
+own server, which would then receive its key. Keep that password safe and turn
+on the authenticator code.
+
 ## Changes that ask for the password again
 
 A session cookie alone cannot export or replace the database, create gateway

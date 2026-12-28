@@ -62,7 +62,7 @@ func TestPiSettingsGet(t *testing.T) {
 	t.Run("an agent-scoped models.json is reported with its 9router state", func(t *testing.T) {
 		piTestHome(t)
 		piWriteConfig(t, filepath.Join(".pi", "agent", "models.json"),
-			`{"providers":{"9router":{"baseUrl":"http://localhost:20130/v1"}},"other":1}`)
+			`{"providers":{"9router":{"baseUrl":"http://localhost:20130/v1","apiKey":"sk-pi-stored","headers":{"X-Key":"sk-pi-header"}}},"other":"sk-pi-other"}`)
 		rec := httptest.NewRecorder()
 		NewPiHandler(nil).HandleGet(rec, httptest.NewRequest(http.MethodGet, "/api/cli-tools/pi-settings", nil))
 
@@ -70,9 +70,8 @@ func TestPiSettingsGet(t *testing.T) {
 		if body["installed"] != true || body["has9Router"] != true {
 			t.Fatalf("expected installed+has9Router, got %v", body)
 		}
-		config, _ := body["config"].(map[string]any)
-		if _, ok := config["other"]; !ok {
-			t.Errorf("expected the whole config relayed, got %v", config)
+		if strings.Contains(rec.Body.String(), "sk-pi") || !strings.Contains(rec.Body.String(), "http://localhost:20130/v1") {
+			t.Errorf("want the address and no key, got %v", body["config"])
 		}
 		if !strings.HasSuffix(body["configPath"].(string), filepath.Join(".pi", "agent", "models.json")) {
 			t.Errorf("expected the agent path, got %v", body["configPath"])

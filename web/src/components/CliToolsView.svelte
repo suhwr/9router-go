@@ -64,7 +64,16 @@
   // the provider as unauthenticated) and the card says why it is a placeholder.
   const API_KEY_PLACEHOLDER = '<your-9router-api-key>'
   let snippetApiKey = $derived(apiKeys[0]?.key || API_KEY_PLACEHOLDER)
-  let noApiKey = $derived(!apiKeys[0]?.key)
+  let noApiKey = $derived(apiKeys.length === 0)
+
+  /** The steps, saying where the key comes from when the snippet cannot carry it. */
+  function stepsFor(steps: string[]): string[] {
+    if (noApiKey || !steps.some((step) => step.includes(API_KEY_PLACEHOLDER))) return steps
+    return [
+      ...steps,
+      `Replace ${API_KEY_PLACEHOLDER} with the key you saved when you created it. The gateway cannot show it again; regenerate the key in API Keys if it is lost.`,
+    ]
+  }
 
   async function loadStatuses() {
     isLoading = true
@@ -567,7 +576,6 @@
     })
   )
 
-  let effectiveApiKey = $derived(apiKeys[0]?.key || '')
 
   function copyText(text: string, id: string) {
     copyToClipboard(text)
@@ -867,7 +875,7 @@
           installed={!!statuses[selectedTool.id]?.installed}
           has9Router={!!statuses[selectedTool.id]?.has9Router}
           envVars={selectedTool.envVars}
-          instructions={selectedTool.instructions}
+          instructions={selectedTool.instructions && stepsFor(selectedTool.instructions)}
           onStatusChange={loadStatuses}
         />
       {:else}
@@ -923,7 +931,7 @@
           <div class="space-y-2">
             <span class="text-xs font-bold text-text-main">Setup Instructions</span>
             <div class="space-y-2 text-xs">
-              {#each selectedTool.instructions as step, idx}
+              {#each stepsFor(selectedTool.instructions) as step, idx}
                 <div class="flex items-start gap-2.5 p-2.5 rounded-lg bg-surface-2 border border-border/60">
                   <span class="w-5 h-5 rounded-full bg-brand-500/10 text-brand-500 font-bold flex items-center justify-center text-[10px] shrink-0 mt-0.5">
                     {idx + 1}
@@ -942,7 +950,7 @@
       <div class="flex items-center justify-between pt-3 border-t border-border">
         <div class="flex items-center gap-1.5 text-xs text-text-subtle font-mono">
           <Key class="w-3.5 h-3.5 text-brand-500" />
-          <span>Active Token: {noApiKey ? 'none created' : `${effectiveApiKey.slice(0, 10)}••••`}</span>
+          <span>Active Token: {noApiKey ? 'none created' : apiKeys[0].keyDisplay || apiKeys[0].name || 'saved key'}</span>
         </div>
 
         <button

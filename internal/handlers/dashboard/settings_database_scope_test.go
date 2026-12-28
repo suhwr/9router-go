@@ -45,7 +45,7 @@ func exportDatabaseRequest(t *testing.T, repo *db.Repo, query string) map[string
 		t.Fatalf("export %s failed: %d %s", query, rec.Code, rec.Body.String())
 	}
 	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+	if err := json.Unmarshal(openedBackup(t, repo, rec.Body.Bytes()), &payload); err != nil {
 		t.Fatalf("decode export: %v", err)
 	}
 	return payload

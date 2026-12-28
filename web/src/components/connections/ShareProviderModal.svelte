@@ -2,17 +2,14 @@
   // Share a provider as one link. The codec is web/src/lib/providerShare.ts; the
   // parameter contract is docs/superpowers/specs/2026-11-01-provider-share-url-design.md §5.
   //
-  // Three scopes, because "bulk share" is three different features: one link
-  // with one key, one link with a block of keys, and one link carrying several
-  // providers. The scope radio decides which controls render — not a single form
-  // where most fields are usually irrelevant.
+  // A link describes this provider or several. It never carries a key: stored
+  // keys do not leave the gateway, so the receiver adds their own.
   import Modal from '../../lib/ui/Modal.svelte'
   import Button from '../../lib/ui/Button.svelte'
   import { copyToClipboard } from '../../lib/clipboard'
-  import { api, type ProviderConnection, type ProviderNode } from '../../api/client'
+  import { api, type ProviderNode } from '../../api/client'
   import {
     buildProviderShareURL,
-    encodeKeysBlock,
     encodeScheme,
     encodeSetPayload,
     encodeShareFile,
@@ -28,7 +25,6 @@
     /** A custom OpenAI/Anthropic-compatible node, which has endpoint fields to share. */
     isCompatibleNode?: boolean
     node?: ProviderNode | null
-    connections?: ProviderConnection[]
     /** Every provider the operator could add to a multi-provider set. */
     availableProviders?: Array<{ id: string; name: string; isCompatible: boolean }>
     onClose: () => void
@@ -40,15 +36,12 @@
     providerName,
     isCompatibleNode = false,
     node = null,
-    connections = [],
     availableProviders = [],
     onClose,
   }: Props = $props()
 
-  type Scope = 'single' | 'bulk' | 'set'
+  type Scope = 'single' | 'set'
   let scope = $state<Scope>('single')
-  let credentialScope = $state<'none' | 'single'>('none')
-  let pickedKeyId = $state('')
   let modelMode = $state<'auto' | 'ask' | 'none' | 'free' | 'filter' | 'specified'>('auto')
   let modelFilter = $state({ caps: '', ctxAtLeast: '', limit: '' })
   let modelIDs = $state('')
@@ -58,33 +51,16 @@
   let note = $state('')
   let copied = $state(false)
   let customModels = $state<Array<{ id: string; providerAlias?: string }>>([])
-  // Bulk scope: one row per stored connection, with an editable name because an
-  // exported "Key 1" means nothing to a receiver.
-  let bulkKeys = $state<Array<{ id: string; name: string; checked: boolean }>>([])
   // Multi-provider set: which providers are checked, and their per-row overrides.
   let setSelection = $state<Record<string, boolean>>({})
 
-  const keyedConnections = $derived(connections.filter((c) => c.isActive !== 0))
-  const pickedConnection = $derived(keyedConnections.find((c) => c.id === pickedKeyId) ?? null)
-  // The key itself never reaches the browser from the list endpoint (it is
-  // masked), so a single-key share reads it from export-keys, which is the same
-  // call Export Keys uses. That is also why the modal cannot prefill the key.
-  const pickedKey = $derived.by(() => {
-    if (credentialScope !== 'single' || !pickedConnection) return ''
-    return exportKeys.find((k) => k.id === pickedConnection.id)?.key ?? ''
-  })
-  let exportKeys = $state<Array<{ id: string; name: string; authType: string; key: string }>>([])
-  let exportError = $state('')
-
-  // Seed once per open. The dashboard polls and replaces the connections array,
+  // Seed once per open. The dashboard polls and replaces the props,
   // so seeding on identity would reset the form mid-typing.
   let seededFor = $state<string | null>(null)
   $effect(() => {
     if (!isOpen || seededFor === providerId) return
     seededFor = providerId
     scope = 'single'
-    credentialScope = 'none'
-    pickedKeyId = keyedConnections[0]?.id ?? ''
     modelMode = 'auto'
     modelFilter = { caps: '', ctxAtLeast: '', limit: '' }
     modelIDs = ''
@@ -93,9 +69,6 @@
     includeName = true
     note = ''
     copied = false
-    exportError = ''
-    exportKeys = []
-    bulkKeys = keyedConnections.map((c) => ({ id: c.id, name: c.name || c.id, checked: true }))
     setSelection = {}
     if (isCompatibleNode) {
       api.getCustomModels()
@@ -107,33 +80,6 @@
           customModels = []
         })
     }
-  })
-
-  // The bulk table tracks the live connection list: the dashboard polls every
-  // 10s, so a connection added while the modal is open has to appear as a row
-  // rather than being missing from the link the operator is about to copy.
-  // Existing rows keep their edited name and checkbox state.
-  $effect(() => {
-    if (!isOpen || scope !== 'bulk') return
-    const live = keyedConnections
-    if (bulkKeys.length === live.length && bulkKeys.every((r, i) => r.id === live[i]?.id)) return
-    const byID = new Map(bulkKeys.map((r) => [r.id, r]))
-    bulkKeys = live.map((c) => byID.get(c.id) ?? { id: c.id, name: c.name || c.id, checked: true })
-  })
-
-  // A credential-carrying scope needs the raw key, which only export-keys returns.
-  $effect(() => {
-    if (!isOpen) return
-    if (scope === 'single' && credentialScope !== 'single') return
-    if (scope !== 'bulk' && !pickedConnection) return
-    if (exportKeys.length) return
-    api.exportProviderKeys(providerId)
-      .then((res) => {
-        exportKeys = res?.connections || []
-      })
-      .catch(() => {
-        exportError = 'Stored keys are not sent to the browser, so this link cannot include them. The receiver can add a key after importing.'
-      })
   })
 
   const nodeType = $derived(node?.type || 'openai-compatible')
@@ -158,8 +104,8 @@
   const link = $derived.by<ProviderShareLink>(() => ({
     prov: providerId,
     url: includeURL && isCompatibleNode ? (node?.baseUrl || '') : '',
-    api: scope === 'single' && credentialScope === 'single' && pickedKey ? [pickedKey] : [],
-    keys: scope === 'bulk' ? bulkEntries : [],
+    api: [],
+    keys: [],
     models,
     prefix: includePrefix && isCompatibleNode ? (node?.prefix || '') : '',
     name: includeName ? (providerName || providerId) : '',
@@ -167,18 +113,6 @@
     type: nodeType,
     apiType: nodeApiType,
   }))
-
-  /** The checked rows of the bulk table, as `keys=` entries. */
-  const bulkEntries = $derived.by(() =>
-    bulkKeys
-      .filter((row) => row.checked)
-      .map((row, index) => {
-        const key = exportKeys.find((k) => k.id === row.id)?.key ?? ''
-        return { name: row.name.trim(), key, prio: index + 1 }
-      })
-      .filter((entry) => entry.key)
-  )
-  const bulkMissingKeys = $derived(bulkKeys.some((row) => row.checked) && bulkEntries.length < bulkKeys.filter((r) => r.checked).length)
 
   const builtURL = $derived.by(() => {
     try {
@@ -195,8 +129,6 @@
       return err instanceof Error ? err.message : String(err)
     }
   })
-
-  const hasCredential = $derived(link.api.length > 0 || link.keys.length > 0)
 
   /** A `set=` link: one entry per checked provider, each with its own overrides. */
   const setLinks = $derived.by<ProviderShareLink[]>(() =>
@@ -296,20 +228,6 @@
     return dataURL
   }
 
-  /** The link without its credentials, for the "copy as two parts" tier. */
-  const linkWithoutCredentials = $derived.by(() => {
-    const origin = typeof window !== 'undefined' ? window.location.origin : ''
-    try {
-      return buildProviderShareURL(origin, { ...link, api: [], keys: [] })
-    } catch {
-      return ''
-    }
-  })
-  async function copySplit() {
-    await copyToClipboard(`${linkWithoutCredentials}\n\nkeys=${encodeKeysBlock(link.keys)}`)
-    copied = true
-    setTimeout(() => (copied = false), 1500)
-  }
 </script>
 
 <Modal {isOpen} {onClose} title="Share Provider" icon="link" size="lg">
@@ -323,7 +241,7 @@
       <div class="flex flex-col gap-1.5">
         <span class="text-sm font-medium text-text-main">What the link carries</span>
         <div class="flex flex-wrap gap-2">
-          {#each [{ v: 'single', l: 'This provider' }, { v: 'bulk', l: 'This provider + all keys' }, { v: 'set', l: 'Several providers' }] as opt (opt.v)}
+          {#each [{ v: 'single', l: 'This provider' }, { v: 'set', l: 'Several providers' }] as opt (opt.v)}
             <button
               type="button"
               onclick={() => (scope = opt.v as Scope)}
@@ -338,51 +256,6 @@
       </div>
 
       {#if scope === 'single'}
-        <!-- Credentials -->
-        <div class="flex flex-col gap-1.5">
-          <span class="text-sm font-medium text-text-main">Credential</span>
-          <div class="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onclick={() => (credentialScope = 'none')}
-              class="rounded-[8px] border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer {credentialScope === 'none'
-                ? 'border-brand-500 bg-brand-500/10 text-brand-500'
-                : 'border-border bg-surface-2 text-text-muted hover:text-text-main'}"
-            >
-              None
-            </button>
-            <button
-              type="button"
-              onclick={() => (credentialScope = 'single')}
-              class="rounded-[8px] border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer {credentialScope === 'single'
-                ? 'border-brand-500 bg-brand-500/10 text-brand-500'
-                : 'border-border bg-surface-2 text-text-muted hover:text-text-main'}"
-            >
-              One key
-            </button>
-          </div>
-          {#if credentialScope === 'single'}
-            {#if keyedConnections.length === 0}
-              <p class="text-xs text-text-muted">This provider has no active connection to share a key from.</p>
-            {:else}
-              <select
-                bind:value={pickedKeyId}
-                class="w-full rounded-[10px] border border-transparent bg-surface-2 px-3 py-2 text-sm text-text-main focus:border-brand-500/40 focus:outline-none focus:ring-2 focus:ring-brand-500/30"
-              >
-                {#each keyedConnections as c (c.id)}
-                  <option value={c.id}>{c.name || c.id}</option>
-                {/each}
-              </select>
-              {#if exportError}<p class="text-xs text-error">{exportError}</p>{/if}
-              {#if pickedKey}
-                <p class="font-mono text-xs text-text-muted">
-                  {pickedKey.slice(0, 6)}…{pickedKey.slice(-4)}
-                </p>
-              {/if}
-            {/if}
-          {/if}
-        </div>
-
         <!-- Models -->
         <div class="flex flex-col gap-1.5">
           <span class="text-sm font-medium text-text-main">Models</span>
@@ -450,36 +323,6 @@
         {/if}
       {/if}
 
-      {#if scope === 'bulk'}
-        <div class="flex flex-col gap-1.5">
-          <span class="text-sm font-medium text-text-main">Keys to include</span>
-          {#if bulkKeys.length === 0}
-            <p class="text-xs text-text-muted">This provider has no connections to share.</p>
-          {:else}
-            <div class="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-surface-2/40 p-2">
-              {#each bulkKeys as row, index (row.id)}
-                <div class="flex items-center gap-2">
-                  <input type="checkbox" bind:checked={row.checked} class="accent-brand-500" />
-                  <input
-                    bind:value={row.name}
-                    aria-label="Connection name"
-                    class="min-w-0 flex-1 rounded-[8px] border border-transparent bg-surface-2 px-2 py-1 text-xs text-text-main focus:border-brand-500/40 focus:outline-none"
-                  />
-                  <span class="shrink-0 font-mono text-[10px] text-text-muted">#{index + 1}</span>
-                </div>
-              {/each}
-            </div>
-            <p class="text-xs text-text-muted">
-              Each key becomes a connection on the receiver, named as above. The number is its rotation order.
-            </p>
-            {#if exportError}
-              <p class="text-xs text-error">{exportError}</p>
-            {:else if bulkMissingKeys}
-              <p class="text-xs text-warning">Reading the stored keys…</p>
-            {/if}
-          {/if}
-        </div>
-      {/if}
       {#if scope === 'set'}
         <div class="flex flex-col gap-1.5">
           <span class="text-sm font-medium text-text-main">Providers to include</span>
@@ -516,11 +359,6 @@
       </div>
 
       <!-- Warnings -->
-      {#if hasCredential}
-        <p class="rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-text-main">
-          This link contains a live API key. Anyone who obtains it can spend your quota. Treat it like a password.
-        </p>
-      {/if}
       {#if scope === 'set'}
         <p class="rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-text-main">
           A multi-provider link is encoded, not encrypted — anyone who obtains it can read everything in it.
@@ -528,8 +366,8 @@
       {/if}
       {#if shownTier === 'split'}
         <p class="rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-text-main">
-          This link is {shownURL.length} characters — too long for many chat clients and browser history. Use
-          <strong>Copy in two parts</strong> and send the credentials separately.
+          This link is {shownURL.length} characters, too long for many chat clients and browser history. Send the
+          file instead.
         </p>
       {/if}
       {#if shownTier === 'refuse'}
@@ -604,12 +442,6 @@
 
   {#snippet footer()}
     <div class="flex items-center justify-end gap-2">
-      {#if shownTier === 'split'}
-        <Button variant="secondary" onclick={copySplit}>
-          <span class="material-symbols-outlined text-[16px]">content_copy</span>
-          Copy in two parts
-        </Button>
-      {/if}
       <Button
         variant="primary"
         disabled={!shownURL || shownTier === 'refuse'}

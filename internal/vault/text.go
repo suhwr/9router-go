@@ -79,3 +79,8 @@ func (v *Vault) keys() (current, previous []byte) {
 	defer v.mu.RUnlock()
 	return append([]byte(nil), v.current...), append([]byte(nil), v.previous...)
 }
+
+// FormHandoffPurpose is for a credential found on the gateway machine that a
+// dashboard form carries back to create a connection. The browser holds it
+// encrypted, and it opens nowhere else.
+const FormHandoffPurpose = "connection-form"

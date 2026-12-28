@@ -115,6 +115,10 @@ func (h *DashboardHandler) HandleCreateConnection(w http.ResponseWriter, r *http
 			apiKey = k
 		}
 	}
+	if err := h.openFormCredentials(req.Provider, &apiKey, req.ProviderSpecificData); err != nil {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if apiKey != "" {
 		// gemini-web's credential is the whole site Cookie header, and the
 		// modal hands it over as apiKey. A paste is often a Cookie-Editor JSON

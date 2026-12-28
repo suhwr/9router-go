@@ -14,8 +14,8 @@ import (
 // TestGeminiWebBrowserLoginAnswersTheCapturedSession proves the endpoint
 // hands back the session the browser captured.
 //
-// The answer is a credential, and the caller pastes it into the connection
-// form, so it has to arrive whole: a session the caller cannot use is worse
+// The answer is an encrypted credential the form sends back, so it has to
+// arrive whole: a session the caller cannot use is worse
 // than one the endpoint refused to give.
 func TestGeminiWebBrowserLoginAnswersTheCapturedSession(t *testing.T) {
 	previous := browserLoginRun
@@ -26,12 +26,13 @@ func TestGeminiWebBrowserLoginAnswersTheCapturedSession(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/providers/gemini-web/browser-login", nil)
-	(&DashboardHandler{}).HandleGeminiWebBrowserLogin(rec, request)
+	h := sealingHandler(t)
+	h.HandleGeminiWebBrowserLogin(rec, request)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "__Secure-1PSIDTS=ts") {
+	if !strings.Contains(openedAnswer(t, h, rec, "cookie"), "__Secure-1PSIDTS=ts") {
 		t.Errorf("the answer carries no session: %s", rec.Body.String())
 	}
 }

@@ -67,9 +67,5 @@ func (h *DashboardHandler) HandleDeepSeekWebImportChrome(w http.ResponseWriter, 
 	}
 
 	log.Info("deepseek-web", "a credential was read out of a browser", "path", dbPath)
-	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
-		"userToken": token,
-		"cookie":    cookies.Header,
-		"warning":   importChromeWarning(dbPath, cookies),
-	})
+	h.writeCapturedLogin(w, map[string]string{"userToken": token, "cookie": cookies.Header}, importChromeWarning(dbPath, cookies))
 }

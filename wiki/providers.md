@@ -137,8 +137,8 @@ delete history).
 
 ## Models
 
-Browse a provider's models with `GET /api/providers/{id}/models`, export keys
-with `GET /api/providers/{id}/export-keys`, and remove many at once with
+Browse a provider's models with `GET /api/providers/{id}/models`, print stored
+keys on the gateway machine with `9router-go export-keys <provider>`, and remove many at once with
 `DELETE /api/providers/{id}/models`.
 
 **Custom models** are stored in the `customModels` key-value scope, not as columns

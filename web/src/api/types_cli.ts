@@ -223,6 +223,8 @@ export interface CustomModelBatchEntry {
 
 export interface SystemVersionInfo {
   currentVersion: string
+  /** Start of the commit this gateway was built from, when the build knows it. */
+  commit?: string
   latestVersion?: string
   hasUpdate?: boolean
   downloadUrl?: string

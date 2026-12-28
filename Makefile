@@ -422,7 +422,7 @@ docker:
 
 ## docker-build — build Docker image only
 docker-build:
-	docker build --build-arg GO_VERSION=$(GO_VERSION) -t $(BINARY_NAME) .
+	docker build --build-arg GO_VERSION=$(GO_VERSION) --build-arg COMMIT=$(shell git rev-parse HEAD) -t $(BINARY_NAME) .
 
 
 ## wiki-build — generate the project page + wiki into _site/

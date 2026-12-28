@@ -63,8 +63,5 @@ func (h *DashboardHandler) HandleDeepSeekWebBrowserLogin(w http.ResponseWriter, 
 	}
 
 	log.Info("deepseek-web", "the browser sign-in finished")
-	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
-		"userToken": result.UserToken,
-		"cookie":    result.CookieHeader,
-	})
+	h.writeCapturedLogin(w, map[string]string{"userToken": result.UserToken, "cookie": result.CookieHeader}, "")
 }

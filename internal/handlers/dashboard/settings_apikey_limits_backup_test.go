@@ -106,7 +106,7 @@ func TestBackupExportIncludesApiKeyLimitKeys(t *testing.T) {
 	}
 
 	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+	if err := json.Unmarshal(openedBackup(t, repo, rec.Body.Bytes()), &payload); err != nil {
 		t.Fatalf("unmarshal export: %v", err)
 	}
 	rows, _ := payload["apiKeys"].([]any)
@@ -148,7 +148,7 @@ func TestBackupPreservesApiKeyPeriodBudget(t *testing.T) {
 	exported := rec.Body.Bytes()
 	// The columns must be present in the payload, not merely derivable.
 	var payload map[string]any
-	if err := json.Unmarshal(exported, &payload); err != nil {
+	if err := json.Unmarshal(openedBackup(t, repo, exported), &payload); err != nil {
 		t.Fatalf("unmarshal export: %v", err)
 	}
 	rows, _ := payload["apiKeys"].([]any)

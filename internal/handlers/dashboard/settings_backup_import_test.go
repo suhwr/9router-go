@@ -50,6 +50,9 @@ func TestImportDatabase_TakesSafetySnapshotBeforeWipe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read snapshot: %v", err)
 	}
+	if body, err = OpenBackup(repo.Vault(), body); err != nil {
+		t.Fatal(err)
+	}
 	// The snapshot must hold the PRE-import state, not the wiped one: the
 	// connection the import deleted has to exist in the copy.
 	if !strings.Contains(string(body), "conn-before") {

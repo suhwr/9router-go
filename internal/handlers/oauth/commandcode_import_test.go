@@ -25,7 +25,7 @@ func TestHandleCommandcodeAutoImport_Found(t *testing.T) {
 		t.Fatalf("write auth.json: %v", err)
 	}
 
-	handler := NewOAuthHandler(nil)
+	handler := sealingOAuthHandler(t)
 	req := httptest.NewRequest("POST", "/api/oauth/commandcode/auto-import", nil)
 	rec := httptest.NewRecorder()
 	handler.HandleCommandcodeAutoImport(rec, req)
@@ -40,8 +40,8 @@ func TestHandleCommandcodeAutoImport_Found(t *testing.T) {
 	if resp["found"] != true {
 		t.Fatalf("found = %v, want true: %s", resp["found"], rec.Body.String())
 	}
-	if resp["apiKey"] != "user_abc123" {
-		t.Errorf("apiKey = %v, want user_abc123", resp["apiKey"])
+	if got := openedField(t, handler, resp, "apiKey"); got != "user_abc123" {
+		t.Errorf("apiKey = %v, want user_abc123", got)
 	}
 	for k, want := range map[string]string{
 		"userId":          "u-1",

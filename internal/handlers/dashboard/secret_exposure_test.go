@@ -31,12 +31,9 @@ func TestBackupOverTheWebCarriesNoCredentials(t *testing.T) {
 		auth.ResetLoginLimiter()
 		repo, cleanup := setupSettingsTestDB(t)
 		defer cleanup()
-		if encrypted {
-			v, err := vault.New(make([]byte, vault.KeySize))
-			if err != nil {
-				t.Fatal(err)
-			}
-			repo.SetVault(v)
+		if !encrypted {
+			// Credentials written before the vault existed.
+			repo.SetVault(nil)
 		}
 		router := setupTestRouter(repo)
 		storePassword(t, repo, "correct-horse")
@@ -45,6 +42,7 @@ func TestBackupOverTheWebCarriesNoCredentials(t *testing.T) {
 		if err := repo.CreateProviderConnectionFull(t.Context(), "c1", "openai", "oauth", "One", nil, data); err != nil {
 			t.Fatal(err)
 		}
+		attachTestVault(t, repo)
 		withPassword := func(r *http.Request) { r.Header.Set(passwordHeader, "correct-horse") }
 
 		rec := backupAs(t, router, http.MethodGet, "", withPassword)
@@ -54,7 +52,7 @@ func TestBackupOverTheWebCarriesNoCredentials(t *testing.T) {
 		if strings.Contains(rec.Body.String(), "plain-") {
 			t.Errorf("encrypted=%v: the web backup holds a credential", encrypted)
 		}
-		if !strings.Contains(rec.Body.String(), "keep-me") {
+		if !strings.Contains(string(openedBackup(t, repo, rec.Body.Bytes())), "keep-me") {
 			t.Errorf("encrypted=%v: the backup lost ordinary fields", encrypted)
 		}
 

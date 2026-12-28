@@ -49,22 +49,23 @@
   // White-label branding on the login screen. appName/appLogoUrl are the two
   // the sidebar already reads from the same settings row; loginLogo and
   // appTagline are the login-specific pair.
-  let appName = $state('')
-  let loginLogo = $state('')
-  let appTagline = $state('')
+  const embedded = branding.getBranding()
+  let appName = $state(embedded.appName ?? '')
+  let loginLogo = $state(embedded.loginLogo ?? '')
+  let appTagline = $state(embedded.appTagline ?? '')
 
   // White-label branding state
-  let appLogoUrl = $state('')
-  let faviconUrl = $state('')
-  let accentColor = $state('')
-  let loginTitle = $state('')
-  let loginSubtitle = $state('')
-  let loginBgUrl = $state('')
-  let loginBgBlur = $state(false)
-  let loginCardStyle = $state('glass')
-  let loginHideDefaultPasswordHint = $state(false)
-  let hideBrandFooter = $state(false)
-  let footerText = $state('')
+  let appLogoUrl = $state(embedded.appLogoUrl ?? '')
+  let faviconUrl = $state(embedded.faviconUrl ?? '')
+  let accentColor = $state(embedded.accentColor ?? '')
+  let loginTitle = $state(embedded.loginTitle ?? '')
+  let loginSubtitle = $state(embedded.loginSubtitle ?? '')
+  let loginBgUrl = $state(embedded.loginBgUrl ?? '')
+  let loginBgBlur = $state(embedded.loginBgBlur ?? false)
+  let loginCardStyle = $state(embedded.loginCardStyle || 'glass')
+  let loginHideDefaultPasswordHint = $state(embedded.loginHideDefaultPasswordHint ?? false)
+  let hideBrandFooter = $state(embedded.hideBrandFooter ?? false)
+  let footerText = $state(embedded.footerText ?? '')
 
   const displayBrandName = $derived(loginTitle || appName || '9router-go')
   const displayBrandLogo = $derived(loginLogo || appLogoUrl || faviconUrl || '/favicon.svg')

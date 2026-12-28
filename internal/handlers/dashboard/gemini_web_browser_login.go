@@ -61,7 +61,5 @@ func (h *DashboardHandler) HandleGeminiWebBrowserLogin(w http.ResponseWriter, r 
 	}
 
 	log.Info("gemini-web", "the browser sign-in finished")
-	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
-		"cookie": result.CookieHeader,
-	})
+	h.writeCapturedLogin(w, map[string]string{"cookie": result.CookieHeader}, "")
 }

@@ -21,6 +21,7 @@
   import Toggle from '../lib/ui/Toggle.svelte'
   import Menu from '../lib/ui/Menu.svelte'
   import MenuItem from '../lib/ui/MenuItem.svelte'
+  import { openSettings } from '../lib/settingsTabs'
   import { copyToClipboard } from '../lib/clipboard'
   import type { Snippet } from 'svelte'
   import ApiKeysTable from './keys/ApiKeysTable.svelte'
@@ -1299,11 +1300,11 @@
         <AlertTriangle class="w-4 h-4 shrink-0 text-amber-500" />
         <p class="flex-1 leading-relaxed">{unsafeReason}</p>
         <a
-          href="/dashboard/profile"
+          href="/dashboard/profile#security"
           onclick={(e) => {
             if (navigate) {
               e.preventDefault()
-              navigate('settings')
+              openSettings(navigate, 'security')
             }
           }}
           class="font-semibold underline hover:opacity-80 shrink-0"
@@ -1339,11 +1340,11 @@
                 : 'Dashboard uses the default password — change it in Profile settings.'}
             </p>
             <a
-              href="/dashboard/profile"
+              href="/dashboard/profile#security"
               onclick={(e) => {
                 if (navigate) {
                   e.preventDefault()
-                  navigate('settings')
+                  openSettings(navigate, 'security')
                 }
               }}
               class="font-semibold underline hover:opacity-80 shrink-0"
@@ -1364,7 +1365,7 @@
   <!-- BOTTOM SECTION: API Keys. The key list lives here (issue #199) so the
        endpoint a client calls and the token that authorises it are managed in
        one place; the standalone "API Keys" tab was a duplicate of this card. -->
-  <ApiKeysTable {apiKeys} onRefresh={onRefresh} onCreate={() => (isCreateKeyOpen = true)} />
+  <ApiKeysTable {apiKeys} onRefresh={onRefresh} onCreate={() => (isCreateKeyOpen = true)} onNewSecret={(secret) => (newlyCreatedKey = secret)} />
 </div>
 
 <!-- MODAL: Create API Key -->
@@ -1626,9 +1627,8 @@
       <div class="bg-amber-500/10 border border-amber-500/20 rounded-xl p-4 space-y-1 text-amber-700 dark:text-amber-300">
         <p class="text-sm font-bold">Save these keys now!</p>
         <p class="text-xs leading-relaxed">
-          This is the only time the secrets are shown. Each one can be revealed again from the
-          table below, but anyone who reaches this dashboard can read it there — treat the file
-          you download as a credential.
+          This is the only time these keys are shown. The gateway keeps just a hash of each one, so
+          copy them or download the file, and store that file like a password.
         </p>
       </div>
 
@@ -1687,20 +1687,20 @@
 {#if newlyCreatedKey}
   <div
     class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
-    onclick={(e) => {
-      if (e.target === e.currentTarget) newlyCreatedKey = null
-    }}
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="new-key-title"
   >
     <div class="w-full max-w-md p-6 rounded-2xl bg-surface border border-border shadow-2xl space-y-4">
       <div class="flex items-center justify-between pb-3 border-b border-border">
-        <h3 class="text-base font-bold text-text-main">API Key Created</h3>
+        <h3 id="new-key-title" class="text-base font-bold text-text-main">Your New API Key</h3>
       </div>
 
       <div class="bg-amber-500/10 border border-amber-500/20 rounded-xl p-4 space-y-1 text-amber-700 dark:text-amber-300">
         <p class="text-sm font-bold">Save this key now!</p>
         <p class="text-xs leading-relaxed">
-          This key can be revealed and copied again from the table below, but treat it as a
-          credential: anyone who reaches this dashboard can read it.
+          It is shown only this once, because the gateway keeps just a hash of it. Copy it into the
+          app that uses it. If you lose it, regenerate the key.
         </p>
       </div>
 
@@ -1709,6 +1709,7 @@
           type="text"
           value={newlyCreatedKey}
           readonly
+          aria-label="New API key"
           class="flex-1 font-mono text-xs bg-bg border border-border rounded-lg px-3 py-2 text-text-main select-all"
         />
         <button

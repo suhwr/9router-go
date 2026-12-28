@@ -137,7 +137,7 @@ func TestDownloadedBackupHoldsNoSettingsSecret(t *testing.T) {
 	}
 	confirmed := f.confirm(t, stepUpPassword)
 	rec := f.send(http.MethodGet, "/api/settings/database", "", confirmed...)
-	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "SECRET") || !strings.Contains(rec.Body.String(), "rtkEnabled") {
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "SECRET") || !strings.Contains(string(openedBackup(t, f.repo, rec.Body.Bytes())), "rtkEnabled") {
 		t.Fatalf("export = %d, holds a secret: %v", rec.Code, strings.Contains(rec.Body.String(), "SECRET"))
 	}
 	if rec := f.send(http.MethodPost, "/api/settings/database", rec.Body.String(), confirmed...); rec.Code != http.StatusOK {

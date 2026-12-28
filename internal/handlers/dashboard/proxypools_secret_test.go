@@ -44,7 +44,7 @@ func TestProxyPasswordIsNeverReturned(t *testing.T) {
 		if err := repo.RawDB().QueryRow(`SELECT data FROM proxyPools WHERE id = 'p1'`).Scan(&data); err != nil {
 			t.Fatal(err)
 		}
-		return data
+		return repo.OpenPoolData(data)
 	}
 
 	if list := call(http.MethodGet, "/api/proxy-pools", ""); !strings.Contains(list, "user:xxxxx@proxy.example:8080") {

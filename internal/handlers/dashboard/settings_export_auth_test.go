@@ -41,7 +41,7 @@ func TestHandleExportDatabase_DashboardSessionAuthorizes(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
 		t.Errorf("the download must be a plain JSON file, got Content-Type %q", ct)
 	}
-	if !strings.Contains(rec.Body.String(), "providerConnections") {
+	if !strings.Contains(string(openedBackup(t, repo, rec.Body.Bytes())), "providerConnections") {
 		t.Error("the download must carry the backup payload")
 	}
 }

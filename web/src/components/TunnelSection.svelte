@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { api, ApiError, type Settings, type TunnelStatusResponse } from '../api/client'
   import type { ActiveTab } from '../lib/router'
+  import { openSettings } from '../lib/settingsTabs'
   import { copyToClipboard } from '../lib/clipboard'
   import Menu from '../lib/ui/Menu.svelte'
   import MenuItem from '../lib/ui/MenuItem.svelte'
@@ -757,11 +758,11 @@
         <AlertTriangle class="w-4 h-4 shrink-0 text-amber-500" />
         <p class="flex-1 leading-relaxed">{unsafeReason}</p>
         <a
-          href="/dashboard/profile"
+          href="/dashboard/profile#security"
           onclick={(e) => {
             if (navigate) {
               e.preventDefault()
-              navigate('settings')
+              openSettings(navigate, 'security')
             }
           }}
           class="font-semibold underline hover:opacity-80 shrink-0"
@@ -797,11 +798,11 @@
                 : 'Dashboard uses the default password — change it in Profile settings.'}
             </p>
             <a
-              href="/dashboard/profile"
+              href="/dashboard/profile#security"
               onclick={(e) => {
                 if (navigate) {
                   e.preventDefault()
-                  navigate('settings')
+                  openSettings(navigate, 'security')
                 }
               }}
               class="font-semibold underline hover:opacity-80 shrink-0"

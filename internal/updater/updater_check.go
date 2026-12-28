@@ -71,6 +71,7 @@ func checkManifest(ctx context.Context, url string) (*UpdateInfo, error) {
 
 	return &UpdateInfo{
 		CurrentVersion: CurrentVersion,
+		Commit:         ShortCommit(),
 		LatestVersion:  latestVersion,
 		HasUpdate:      hasUpdate,
 		DownloadURL:    downloadURL,
@@ -132,6 +133,7 @@ func checkGitHubReleases(ctx context.Context, apiURL string) (*UpdateInfo, error
 
 	return &UpdateInfo{
 		CurrentVersion: CurrentVersion,
+		Commit:         ShortCommit(),
 		LatestVersion:  latestVersion,
 		HasUpdate:      hasUpdate,
 		DownloadURL:    downloadURL,

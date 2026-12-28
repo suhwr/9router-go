@@ -458,7 +458,9 @@ func injectBranding(rawHTML []byte, settings map[string]any, fullURL, origin str
 		"loginHideDefaultPasswordHint": getSettingBool(settings, "loginHideDefaultPasswordHint"),
 		"hideBrandFooter":              getSettingBool(settings, "hideBrandFooter"),
 		"footerText":                   getSettingString(settings, "footerText"),
-		"accentColor":                  accentColor,
+		"accentColor":                  getSettingString(settings, "accentColor"),
+		"appTagline":                   getSettingString(settings, "appTagline"),
+		"loginLogo":                    safeBrandingURL(getSettingString(settings, "loginLogo")),
 		"loginCardStyle":               getSettingString(settings, "loginCardStyle"),
 	}
 	if bJSON, err := json.Marshal(initBranding); err == nil {

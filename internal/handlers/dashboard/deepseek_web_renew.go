@@ -38,8 +38,8 @@ const deepSeekRenewalTimeout = 5 * time.Minute
 
 // HandleDeepSeekWebRenew renews one DeepSeek Web connection's credential.
 //
-// The credential is written to the row the request names, and the answer
-// says what was written.
+// The credential is written to the row the request names. The answer says only
+// whether it was renewed.
 func (h *DashboardHandler) HandleDeepSeekWebRenew(w http.ResponseWriter, r *http.Request) {
 	connectionID := getURLParam(r, "id")
 	if connectionID == "" {
@@ -68,9 +68,5 @@ func (h *DashboardHandler) HandleDeepSeekWebRenew(w http.ResponseWriter, r *http
 	}
 
 	log.Info("deepseek-web", "the renewal finished", "conn", connectionID)
-	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
-		"renewed":   outcome.Renewed,
-		"userToken": outcome.UserToken,
-		"cookie":    outcome.Cookie,
-	})
+	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"renewed": outcome.Renewed})
 }

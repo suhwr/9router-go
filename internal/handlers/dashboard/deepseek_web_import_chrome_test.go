@@ -48,7 +48,7 @@ func TestDeepSeekImportChromeAnswersWithTheWholeCredential(t *testing.T) {
 		return "the-user-token", nil
 	}
 
-	handler := &DashboardHandler{}
+	handler := sealingHandler(t)
 	rec := httptest.NewRecorder()
 	handler.HandleDeepSeekWebImportChrome(rec, httptest.NewRequest(http.MethodPost, "/api/providers/deepseek-web/import-chrome", nil))
 
@@ -63,10 +63,10 @@ func TestDeepSeekImportChromeAnswersWithTheWholeCredential(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("decode the answer: %v", err)
 	}
-	if out.UserToken != "the-user-token" {
+	if openedAnswer(t, handler, rec, "userToken") != "the-user-token" {
 		t.Errorf("userToken = %q, want the token read out of the profile", out.UserToken)
 	}
-	if !strings.Contains(out.Cookie, "aws-waf-token=waf-value") {
+	if !strings.Contains(openedAnswer(t, handler, rec, "cookie"), "aws-waf-token=waf-value") {
 		t.Errorf("cookie = %q, want the site's own cookies", out.Cookie)
 	}
 }
@@ -92,7 +92,7 @@ func TestDeepSeekImportChromeReportsAMissingToken(t *testing.T) {
 		return "", browsercookies.ErrNoLocalStorage
 	}
 
-	handler := &DashboardHandler{}
+	handler := sealingHandler(t)
 	rec := httptest.NewRecorder()
 	handler.HandleDeepSeekWebImportChrome(rec, httptest.NewRequest(http.MethodPost, "/api/providers/deepseek-web/import-chrome", nil))
 
@@ -120,7 +120,7 @@ func TestDeepSeekImportChromeReportsAnUnreadableKeyring(t *testing.T) {
 		return nil, errors.Join(browsercookies.ErrNoKey, errors.New("the keyring is locked"))
 	}
 
-	handler := &DashboardHandler{}
+	handler := sealingHandler(t)
 	rec := httptest.NewRecorder()
 	handler.HandleDeepSeekWebImportChrome(rec, httptest.NewRequest(http.MethodPost, "/api/providers/deepseek-web/import-chrome", nil))
 
@@ -140,7 +140,7 @@ func TestDeepSeekBrowserLoginAnswersWithTheWholeCredential(t *testing.T) {
 		return &browserlogin.DeepSeekResult{UserToken: "the-user-token", CookieHeader: "ds_session_id=session-value"}, nil
 	}
 
-	handler := &DashboardHandler{}
+	handler := sealingHandler(t)
 	rec := httptest.NewRecorder()
 	handler.HandleDeepSeekWebBrowserLogin(rec, httptest.NewRequest(http.MethodPost, "/api/providers/deepseek-web/browser-login", nil))
 
@@ -154,10 +154,10 @@ func TestDeepSeekBrowserLoginAnswersWithTheWholeCredential(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("decode the answer: %v", err)
 	}
-	if out.UserToken != "the-user-token" {
+	if openedAnswer(t, handler, rec, "userToken") != "the-user-token" {
 		t.Errorf("userToken = %q, want the token read out of the browser", out.UserToken)
 	}
-	if out.Cookie != "ds_session_id=session-value" {
+	if openedAnswer(t, handler, rec, "cookie") != "ds_session_id=session-value" {
 		t.Errorf("cookie = %q, want the site's own cookies", out.Cookie)
 	}
 }
@@ -173,7 +173,7 @@ func TestDeepSeekBrowserLoginReportsAMissingBrowser(t *testing.T) {
 		return nil, browserlogin.ErrNoBrowser
 	}
 
-	handler := &DashboardHandler{}
+	handler := sealingHandler(t)
 	rec := httptest.NewRecorder()
 	handler.HandleDeepSeekWebBrowserLogin(rec, httptest.NewRequest(http.MethodPost, "/api/providers/deepseek-web/browser-login", nil))
 
@@ -201,7 +201,7 @@ func TestDeepSeekImportChromeAcceptsAnEmptyBody(t *testing.T) {
 	}
 	deepSeekLocalStorageRead = func(string, string, string) (string, error) { return "the-user-token", nil }
 
-	handler := &DashboardHandler{}
+	handler := sealingHandler(t)
 	rec := httptest.NewRecorder()
 	handler.HandleDeepSeekWebImportChrome(rec, httptest.NewRequest(http.MethodPost, "/api/providers/deepseek-web/import-chrome", strings.NewReader("")))
 
@@ -228,7 +228,7 @@ func TestDeepSeekImportChromeDoesNotLogTheCredential(t *testing.T) {
 	}
 	deepSeekLocalStorageRead = func(string, string, string) (string, error) { return "the-user-token", nil }
 
-	handler := &DashboardHandler{}
+	handler := sealingHandler(t)
 	rec := httptest.NewRecorder()
 	handler.HandleDeepSeekWebImportChrome(rec, httptest.NewRequest(http.MethodPost, "/api/providers/deepseek-web/import-chrome", nil))
 
@@ -236,7 +236,7 @@ func TestDeepSeekImportChromeDoesNotLogTheCredential(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("decode the answer: %v", err)
 	}
-	if out["userToken"] != "the-user-token" {
+	if openedAnswer(t, handler, rec, "userToken") != "the-user-token" {
 		t.Errorf("userToken = %v, want the token", out["userToken"])
 	}
 }

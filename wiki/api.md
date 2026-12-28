@@ -114,7 +114,7 @@ DELETE /api/connections/{id}
 POST   /api/connections/{id}/test          Probe a connection
 POST   /api/connections/{id}/reorder       Change rotation order
 GET    /api/providers/{id}/models          Models on a provider
-GET    /api/providers/{id}/export-keys     Export provider keys
+GET    /api/providers/{id}/export-keys     Always 403: use `9router-go export-keys <provider>`
 DELETE /api/providers/{id}/models          Bulk model removal
 GET    /api/providers/{id}/overrides       Per-provider header overrides
 PUT    /api/providers/{id}/overrides
@@ -248,7 +248,7 @@ POST   /api/cache/semantic/invalidate   Drop the semantic cache by filter
 ```text
 GET    /api/settings
 PUT    /api/settings
-GET    /api/settings/database          Export the database
+GET    /api/settings/database          Download an encrypted backup
 POST   /api/settings/database          Import a database
 GET    /api/settings/database/stats
 POST   /api/settings/database/prune

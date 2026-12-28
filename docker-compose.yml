@@ -8,6 +8,7 @@ services:
       context: .
       args:
         GO_VERSION: ${GO_VERSION:?GO_VERSION is not set - run via make docker, or export GO_VERSION from scripts/go-version.sh}
+        COMMIT: ${COMMIT:-}
     container_name: 9router-go
     ports:
       - "127.0.0.1:20130:20130"

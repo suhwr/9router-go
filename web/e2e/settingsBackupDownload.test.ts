@@ -24,7 +24,7 @@ let page: Page
 beforeAll(async () => {
   app = await startDashboard(PORT)
   page = app.page
-  await page.goto(`${app.baseURL}/dashboard/settings`)
+  await page.goto(`${app.baseURL}/dashboard/settings#database`)
 }, 90_000)
 
 afterAll(async () => {

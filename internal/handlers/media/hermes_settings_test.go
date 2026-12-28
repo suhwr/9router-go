@@ -287,3 +287,22 @@ func TestHermesProfiles_EndpointListsEveryProfile(t *testing.T) {
 		t.Errorf("default entry = %+v", first)
 	}
 }
+
+func TestHermesGetNeverReturnsTheKey(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HERMES_HOME", "")
+	if err := os.MkdirAll(filepath.Join(home, ".hermes"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := "model:\n  default: \"m\"\n  base_url: \"http://localhost:20128/v1\"\n  api_key: sk-hermes-real\n"
+	if err := os.WriteFile(filepath.Join(home, ".hermes", "config.yaml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	NewHermesHandler().HandleGet(rec, httptest.NewRequest(http.MethodGet, "/api/cli-tools/hermes-settings", nil))
+	if body := rec.Body.String(); strings.Contains(body, "sk-hermes-real") || !strings.Contains(body, "localhost:20128") {
+		t.Errorf("want the address and no key, got %s", body)
+	}
+}

@@ -60,7 +60,7 @@ auto-update never installs an experimental build over a stable one.
 All behind a dashboard session or CLI token:
 
 ```text
-GET  /api/settings/database          Export
+GET  /api/settings/database          Encrypted backup
 POST /api/settings/database          Import
 GET  /api/settings/database/stats
 POST /api/settings/database/prune           Prune old rows

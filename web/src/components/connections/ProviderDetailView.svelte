@@ -6157,7 +6157,6 @@
   providerName={providerName}
   isCompatibleNode={isCompatibleNode}
   node={selectedNode}
-  connections={providerConnections}
   availableProviders={shareableProviders}
   onClose={() => (showShareProviderModal = false)}
 />

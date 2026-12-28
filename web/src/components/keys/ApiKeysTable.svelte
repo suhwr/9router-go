@@ -54,9 +54,11 @@
     apiKeys?: APIKey[]
     onRefresh?: () => void
     onCreate?: () => void
+    /** Receives a replaced secret. It exists in this answer only. */
+    onNewSecret: (secret: string) => void
   }
 
-  let { apiKeys = [], onRefresh, onCreate }: Props = $props()
+  let { apiKeys = [], onRefresh, onCreate, onNewSecret }: Props = $props()
 
   let shownKeyIds = $state<Set<string>>(new Set())
   // Which cards are open. Empty by default: a list of keys is read as names and
@@ -345,7 +347,7 @@
     if (!confirm(`Replace the secret for "${keyLabel(k)}"? The current key stops working immediately.`))
       return
     return runExclusive(k.id, async () => {
-      await api.rotateApiKey(k.id)
+      onNewSecret((await api.rotateApiKey(k.id)).key)
       // The row's displayed secret is stale the moment it is replaced; drop the
       // reveal so the old value cannot linger on screen.
       if (shownKeyIds.has(k.id)) toggleShow(k.id)

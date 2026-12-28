@@ -24,7 +24,7 @@ async function askForBackup() {
 
 beforeAll(async () => {
   app = await startDashboard(20701)
-  await app.page.goto(`${app.baseURL}/dashboard/settings`)
+  await app.page.goto(`${app.baseURL}/dashboard/settings#database`)
   await app.page.getByRole('button', { name: 'Download Backup' }).waitFor()
 }, 60_000)
 
@@ -74,6 +74,7 @@ describe('confirming a sensitive action', () => {
 
 describe('single sign-on screens', () => {
   test('the allowlist says that empty means nobody, and is saved', async () => {
+    await app.page.getByRole('button', { name: /Security & Access/ }).click()
     await app.page.getByLabel('Authentication Mode').selectOption('oidc')
     const list = app.page.getByLabel('Allowed users')
     await app.page.getByText('nobody can sign in through SSO yet').waitFor()

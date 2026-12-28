@@ -103,11 +103,11 @@ describe('CLI Tools page lists the pi / Oh My Pi agents (#165)', () => {
       expect(text).toMatch(/openai-completions/)
       // Both lanes are served; the fallback for a model missing from /model.
       expect(text).toContain('openai-responses')
-      // Never a placeholder: the instance has a key, so a pasteable card must
-      // carry it. This is the guard that failed while a literal key was
-      // compiled into the bundle as a fallback for the empty case.
-      expect(text).not.toContain('<your-9router-api-key>')
-      expect(text).toContain(seededKey)
+      // A stored key is never sent to a browser, so the card asks for it.
+      expect(text).toContain('<your-9router-api-key>')
+      expect(text).not.toContain(seededKey)
+      expect(text).toContain('with the key you saved when you created it')
+      expect(text).not.toContain('No API key exists yet')
       expect(text).not.toContain('localhost:20130')
     })
   }

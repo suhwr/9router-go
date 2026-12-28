@@ -14,6 +14,7 @@ import (
 
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/proxy/oauth"
+	"9router/proxy/internal/vault"
 )
 
 // ---------- kiro: method import endpoints (upstream KiroAuthModal parity) ----------
@@ -49,7 +50,16 @@ func (h *OAuthHandler) HandleKiroImport(w http.ResponseWriter, r *http.Request) 
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	refreshToken := strings.TrimSpace(req.RefreshToken)
+	for _, field := range []*string{&req.RefreshToken, &req.ClientSecret} {
+		if *field = strings.TrimSpace(*field); !vault.IsSealedText(*field) {
+			continue
+		}
+		if *field, err = h.Repo.Vault().OpenText(vault.FormHandoffPurpose, *field); err != nil {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "the imported token cannot be read; import it again")
+			return
+		}
+	}
+	refreshToken := req.RefreshToken
 	if refreshToken == "" {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Refresh token is required")
 		return
@@ -203,12 +213,16 @@ func (h *OAuthHandler) HandleKiroAutoImport(w http.ResponseWriter, r *http.Reque
 	}
 	profileArn := readKiroProfileArn()
 
+	sealed, ok := h.sealForForm(w, refreshToken, clientSecret)
+	if !ok {
+		return
+	}
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
 		"found":        true,
-		"refreshToken": refreshToken,
+		"refreshToken": sealed[0],
 		"source":       foundFile,
 		"clientId":     nullableStr(clientID),
-		"clientSecret": nullableStr(clientSecret),
+		"clientSecret": nullableStr(sealed[1]),
 		"region":       nullableStr(region),
 		"authMethod":   nullableStr(authMethod),
 		"profileArn":   nullableStr(normalizeKiroProfileArn(profileArn)),

@@ -69,10 +69,7 @@ func (h *DashboardHandler) HandleGeminiWebImportChrome(w http.ResponseWriter, r 
 	}
 
 	log.Info("gemini-web", "a session was read out of a browser", "path", dbPath)
-	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
-		"cookie":  result.Header,
-		"warning": importChromeWarning(dbPath, result),
-	})
+	h.writeCapturedLogin(w, map[string]string{"cookie": result.Header}, importChromeWarning(dbPath, result))
 }
 
 func decodeImportChromeRequest(w http.ResponseWriter, r *http.Request) (importChromeRequest, bool) {

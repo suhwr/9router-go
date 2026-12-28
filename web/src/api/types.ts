@@ -717,7 +717,6 @@ export interface HermesModelBlock {
   default: string
   provider: string
   base_url: string
-  api_key: string
 }
 
 /** The top-level `delegation:` block. */

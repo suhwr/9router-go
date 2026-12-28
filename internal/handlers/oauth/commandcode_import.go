@@ -52,7 +52,7 @@ func readCommandcodeAuth() (map[string]any, string, bool) {
 // ~/.commandcode/auth.json (and the Windows roaming profile), and return the
 // credential fields the dashboard fills into the API-key form. The route is
 // read-only and sits behind the dashboard session like the kiro and cursor
-// auto-import routes; the apiKey is never exposed on the client /v1 lane.
+// auto-import routes. The apiKey is encrypted; saving the form opens it.
 func (h *OAuthHandler) HandleCommandcodeAutoImport(w http.ResponseWriter, r *http.Request) {
 	auth, source, ok := readCommandcodeAuth()
 	if !ok {
@@ -75,9 +75,13 @@ func (h *OAuthHandler) HandleCommandcodeAutoImport(w http.ResponseWriter, r *htt
 		return
 	}
 
+	sealed, ok := h.sealForForm(w, apiKey)
+	if !ok {
+		return
+	}
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
 		"found":           true,
-		"apiKey":          apiKey,
+		"apiKey":          sealed[0],
 		"userId":          nullableStr(stringField(auth, "userId")),
 		"userName":        nullableStr(stringField(auth, "userName")),
 		"keyName":         nullableStr(stringField(auth, "keyName")),

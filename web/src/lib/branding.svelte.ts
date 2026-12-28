@@ -7,6 +7,8 @@ export interface BrandConfig {
   appLogoUrl?: string
   faviconUrl?: string
   accentColor?: string
+  loginLogo?: string
+  appTagline?: string
   loginTitle?: string
   loginSubtitle?: string
   loginBgUrl?: string

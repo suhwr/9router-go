@@ -211,7 +211,7 @@ func TestG05ExportEmitsBothAccessShapes(t *testing.T) {
 	}
 
 	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+	if err := json.Unmarshal(openedBackup(t, repo, rec.Body.Bytes()), &payload); err != nil {
 		t.Fatalf("unmarshal export: %v", err)
 	}
 	rows, _ := payload["apiKeys"].([]any)

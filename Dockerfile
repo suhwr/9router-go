@@ -32,12 +32,14 @@ ARG TARGETOS
 ARG TARGETARCH
 # Central version — single source is VERSION file (and version.json for runtime)
 ARG VERSION
+# The build context has no .git, so the commit shown next to the version is passed in.
+ARG COMMIT=
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     VERSION=${VERSION:-$(cat VERSION 2>/dev/null || cat version.json | sed -n 's/.*"latestVersion": *"\([^"]*\)".*/\1/p')} && \
     echo "Building version $VERSION for ${TARGETOS:-linux}/${TARGETARCH:-amd64} on $BUILDPLATFORM" && \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
-    go build -ldflags="-s -w -X '9router/proxy/internal/updater.CurrentVersion=${VERSION}'" -o 9router-go ./cmd/9router-go/
+    go build -ldflags="-s -w -X '9router/proxy/internal/updater.CurrentVersion=${VERSION}' -X '9router/proxy/internal/updater.Commit=${COMMIT}'" -o 9router-go ./cmd/9router-go/
 
 # Stage 3: Minimal runtime image for target platform
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e

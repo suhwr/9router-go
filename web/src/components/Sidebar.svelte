@@ -10,6 +10,7 @@
   } from '../lib/sidebarPrefs.svelte'
   import { pinnedNavEntries } from '../lib/navFavorites.svelte'
   import { i18n } from '../lib/i18n.svelte'
+  import { versionLabel } from '../lib/versionLabel'
 
   export type { ActiveTab }
   let {
@@ -49,7 +50,8 @@
     brandSubtitle?: string
     hideBrandFooter?: boolean
   } = $props()
-  let version = $state<string>(__APP_VERSION__ || '')
+  // Empty until the gateway answers, so the line never changes under the reader.
+  let version = $state('')
   // The white-label branding card in Settings writes these two; an empty value
   // falls back to the project's own name and favicon, so an operator who never
   // opens that card sees exactly what the sidebar showed before.
@@ -124,7 +126,7 @@
       .getSystemVersion()
       .then((v) => {
         if (v) {
-          version = v.currentVersion || ''
+          version = versionLabel(v)
           if (v.hasUpdate) {
             updateInfo = v
           }
@@ -137,7 +139,7 @@
         .checkUpdate()
         .then((v) => {
           if (v) {
-            version = v.currentVersion || version
+            version = versionLabel(v) || version
             if (v.hasUpdate) {
               updateInfo = v
             }
@@ -243,13 +245,10 @@
         <h1 class="text-base font-semibold tracking-tight text-text-main truncate leading-snug">
           {displayBrandName}
         </h1>
-        <span class="text-xs text-text-muted leading-tight truncate">
-          {#if brandSubtitle}
-            {brandSubtitle}
-          {:else if !hideBrandFooter && version}
-            {`v${version}`}
-          {/if}
-        </span>
+        {#if brandSubtitle}
+          <span class="text-xs text-text-muted leading-tight truncate">{brandSubtitle}</span>
+        {/if}
+        <span class="min-h-4 text-[11px] font-mono text-text-muted leading-4 truncate" title={version}>{version}</span>
       </div>
     </a>
 

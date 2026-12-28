@@ -13,7 +13,6 @@ import (
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/keikey"
 	"9router/proxy/internal/log"
-	"9router/proxy/internal/middleware"
 	"9router/proxy/internal/models"
 )
 
@@ -23,7 +22,6 @@ func (h *DashboardHandler) HandleGetApiKeys(w http.ResponseWriter, r *http.Reque
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	privileged := middleware.CallerIsDashboardPrivileged(h.Repo, r)
 	// Access is a second table, so it is read in one query for the whole list
 	// rather than once per key. A read failure must NOT read as "no
 	// restriction": the gate fails closed on exactly that error (see
@@ -84,7 +82,7 @@ func (h *DashboardHandler) HandleGetApiKeys(w http.ResponseWriter, r *http.Reque
 			// the gate enforces and what an operator reading the list means by
 			// "what may this key call".
 			"access": access,
-			"id":     k.ID, "key": apiKeySecretFor(k, privileged), "keyDisplay": apiKeyDisplay(k), "name": k.Name,
+			"id":     k.ID, "key": "", "keyDisplay": apiKeyDisplay(k), "name": k.Name,
 			"machineId": k.MachineID, "isActive": k.IsActive, "createdAt": k.CreatedAt,
 			// The governance columns belong in the list, not only behind a
 			// per-key fetch: the dashboard has to tell a constrained key from
@@ -140,13 +138,6 @@ func (h *DashboardHandler) HandleGetApiKeys(w http.ResponseWriter, r *http.Reque
 		})
 	}
 	handlerutil.WriteJSON(w, http.StatusOK, sanitized)
-}
-
-func apiKeySecretFor(k *models.APIKey, privileged bool) string {
-	if !privileged || db.IsHashedKeyRow(k) {
-		return ""
-	}
-	return k.Key
 }
 
 func apiKeyDisplay(k *models.APIKey) string {

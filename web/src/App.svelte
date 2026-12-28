@@ -514,6 +514,9 @@
   $effect(() => {
     document.title = branding.formatPageTitle(pageMeta[activeTab]?.title)
   })
+  // The page arrives with the branding in it, so the operator's name and logo
+  // are drawn from the first frame instead of replacing the project's own.
+  const brand = $derived(branding.getBranding())
   let isUpdateModalOpen = $state(false)
   let systemUpdateInfo = $state<SystemVersionInfo | null>(null)
   let systemVersion = $state(typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '')
@@ -615,10 +618,10 @@
         bind:updateInfo={systemUpdateInfo}
         hiddenNav={hiddenNav}
         navOrder={navOrder}
-        brandName={settings.appName || ''}
-        brandLogo={settings.appLogoUrl || ''}
-        brandSubtitle={settings.appSubtitle || ''}
-        hideBrandFooter={settings.hideBrandFooter || false}
+        brandName={brand.appName}
+        brandLogo={brand.appLogoUrl}
+        brandSubtitle={brand.appSubtitle}
+        hideBrandFooter={brand.hideBrandFooter}
       />
     </div>
 
@@ -680,7 +683,7 @@
           {#if isLoading}
             <div class="flex flex-col items-center justify-center h-[70vh] gap-3 text-text-muted">
               <Loader2 class="w-7 h-7 animate-spin text-brand-500" />
-              <span class="font-code text-xs">Connecting to {settings.appName || 'Gateway'}{typeof window !== 'undefined' && window.location.port ? ' (:' + window.location.port + ')' : ''}...</span>
+              <span class="font-code text-xs">Connecting to {brand.appName || 'Gateway'}{typeof window !== 'undefined' && window.location.port ? ' (:' + window.location.port + ')' : ''}...</span>
             </div>
           {:else}
             {#if activeTab === 'endpoint'}

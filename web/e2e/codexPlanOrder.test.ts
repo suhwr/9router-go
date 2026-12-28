@@ -29,7 +29,7 @@ function planOrderCard(target: Page) {
 beforeAll(async () => {
   app = await startDashboard(PORT)
   page = app.page
-  await page.goto(`${app.baseURL}/dashboard/profile`)
+  await page.goto(`${app.baseURL}/dashboard/profile#routing`)
 }, 120_000)
 
 afterAll(async () => {

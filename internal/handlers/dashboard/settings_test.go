@@ -22,6 +22,7 @@ func setupSettingsTestDB(t *testing.T) (*db.Repo, func()) {
 	t.Helper()
 	t.Setenv("DATA_DIR", t.TempDir())
 	repo, cleanup := setupTestDB(t)
+	attachTestVault(t, repo)
 
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS providerNodes (
@@ -328,7 +329,7 @@ func TestHandleExportImportDatabase_RoundTrip(t *testing.T) {
 	exported := rec.Body.Bytes()
 
 	var payload map[string]any
-	if err := json.Unmarshal(exported, &payload); err != nil {
+	if err := json.Unmarshal(openedBackup(t, repo, exported), &payload); err != nil {
 		t.Fatalf("decode export: %v", err)
 	}
 	connections, _ := payload["providerConnections"].([]any)
@@ -381,19 +382,13 @@ func TestHandleExportImportDatabase_RoundTrip(t *testing.T) {
 	}
 
 	var conns []string
-	rows, err := repo.RawDB().Query(`SELECT data FROM providerConnections`)
+	rows, err := repo.GetProviderConnections("openai", false)
 	if err != nil {
 		t.Fatalf("query restored connections: %v", err)
 	}
-	for rows.Next() {
-		var data string
-		if err := rows.Scan(&data); err != nil {
-			rows.Close()
-			t.Fatalf("scan: %v", err)
-		}
-		conns = append(conns, data)
+	for _, row := range rows {
+		conns = append(conns, row.Data)
 	}
-	rows.Close()
 	if len(conns) != 1 {
 		t.Fatalf("expected 1 restored connection, got %d", len(conns))
 	}
@@ -422,52 +417,6 @@ func TestHandleExportImportDatabase_RoundTrip(t *testing.T) {
 	}
 	if ok, err := repo.ValidateApiKey("sk-cli-1"); !ok || err != nil {
 		t.Errorf("the restored gateway key does not authenticate: %v %v", ok, err)
-	}
-}
-
-// TestHandleExportDatabase_PrettyJSON pins the download the profile page hands
-// the user: a plain JSON file (issue #160), pretty-printed with the same
-// two-space indentation upstream's JSON.stringify(payload, null, 2) produces so
-// a saved backup is readable as-is. The Content-Disposition header must name a
-// .json file, otherwise the browser saves it without the extension the import
-// picker looks for.
-func TestHandleExportDatabase_PrettyJSON(t *testing.T) {
-	repo, cleanup := setupSettingsTestDB(t)
-	defer cleanup()
-	router := setupTestRouter(repo)
-
-	if _, err := repo.RawDB().Exec(
-		`INSERT INTO providerConnections (id, provider, authType, isActive, priority, data, createdAt, updatedAt)
-		 VALUES ('conn-json', 'deepseek', 'apikey', 1, 1, '{"apiKey":"sk-json","model":"deepseek-chat"}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
-	); err != nil {
-		t.Fatalf("seed failed: %v", err)
-	}
-
-	req := httptest.NewRequest(http.MethodGet, "/api/settings/database", nil)
-	req.Header.Set(cliTokenHeader, auth.CLIToken())
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("export failed: %d %s", rec.Code, rec.Body.String())
-	}
-	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
-		t.Errorf("expected Content-Type application/json, got %q", ct)
-	}
-	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, ".json") {
-		t.Errorf("expected a .json download filename, got Content-Disposition %q", cd)
-	}
-	if !bytes.Contains(rec.Body.Bytes(), []byte("\n  \"")) {
-		t.Error("the download must be indented for reading")
-	}
-
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("decode export: %v", err)
-	}
-	connections, _ := payload["providerConnections"].([]any)
-	if len(connections) != 1 {
-		t.Fatalf("expected 1 exported connection, got %d", len(connections))
 	}
 }
 
@@ -502,12 +451,12 @@ func TestHandleImportDatabase_LegacyZipArchive(t *testing.T) {
 		t.Fatalf("import zip failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	var data string
-	if err := repo.RawDB().QueryRow(`SELECT data FROM providerConnections WHERE id='conn-zip'`).Scan(&data); err != nil {
+	conn, err := repo.GetProviderConnectionByID("conn-zip")
+	if err != nil || conn == nil {
 		t.Fatalf("query restored connection: %v", err)
 	}
-	if !strings.Contains(data, "sk-zip") {
-		t.Errorf("expected restored connection with sk-zip, got %s", data)
+	if !strings.Contains(conn.Data, "sk-zip") {
+		t.Errorf("expected restored connection with sk-zip, got %s", conn.Data)
 	}
 }
 
@@ -542,7 +491,7 @@ func TestHandleExportDatabase_StripsSecrets(t *testing.T) {
 	exported := rec.Body.Bytes()
 
 	var payload map[string]any
-	if err := json.Unmarshal(exported, &payload); err != nil {
+	if err := json.Unmarshal(openedBackup(t, repo, exported), &payload); err != nil {
 		t.Fatalf("decode export: %v", err)
 	}
 	settings, ok := payload["settings"].(map[string]any)
@@ -569,10 +518,10 @@ func TestHandleExportDatabase_StripsSecrets(t *testing.T) {
 	}
 
 	// Neither credential may appear anywhere in the serialized bytes.
-	if strings.Contains(string(exported), passwordHash) {
+	if strings.Contains(string(openedBackup(t, repo, exported)), passwordHash) {
 		t.Error("password hash leaked into the backup bytes")
 	}
-	if strings.Contains(string(exported), oidcSecret) {
+	if strings.Contains(string(openedBackup(t, repo, exported)), oidcSecret) {
 		t.Error("oidc client secret leaked into the backup bytes")
 	}
 }

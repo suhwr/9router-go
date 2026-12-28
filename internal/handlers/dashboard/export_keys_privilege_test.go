@@ -56,9 +56,9 @@ func exportKeysRequest() *http.Request {
 	return httptest.NewRequest(http.MethodGet, "/api/providers/deepseek/export-keys", nil)
 }
 
-// Raw provider keys leave only for a caller on this machine. An engine key, a
-// signed-in browser and an install without a login are all refused.
-func TestExportProviderKeysNeedsTheLocalToken(t *testing.T) {
+// Raw provider keys never leave over HTTP: not for an engine key, a signed-in
+// browser, an install without a login, or the CLI token of this machine.
+func TestExportProviderKeysIsAlwaysRefused(t *testing.T) {
 	authTestEnv(t)
 	repo, cleanup := setupTestDB(t)
 	defer cleanup()
@@ -72,6 +72,7 @@ func TestExportProviderKeysNeedsTheLocalToken(t *testing.T) {
 	refused := map[string]func(*http.Request){
 		"engine key": func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+engineKey) },
 		"session":    func(r *http.Request) { r.AddCookie(&http.Cookie{Name: auth.CookieName, Value: session}) },
+		"CLI token":  func(r *http.Request) { r.Header.Set(cliTokenHeader, auth.CLIToken()) },
 		"no login": func(r *http.Request) {
 			r.RemoteAddr, r.Host = "127.0.0.1:1", "localhost"
 			if err := repo.UpdateSettingsRaw(map[string]any{"requireLogin": false}); err != nil {
@@ -86,11 +87,5 @@ func TestExportProviderKeysNeedsTheLocalToken(t *testing.T) {
 		if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), secret) {
 			t.Errorf("%s: status %d, want 403 without the credential", name, rec.Code)
 		}
-	}
-
-	req := exportKeysRequest()
-	req.Header.Set(cliTokenHeader, auth.CLIToken())
-	if rec := exportKeys(t, router, req); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), secret) {
-		t.Errorf("CLI token: status %d, want the credential", rec.Code)
 	}
 }

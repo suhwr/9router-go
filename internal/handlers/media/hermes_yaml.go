@@ -53,7 +53,7 @@ type hermesModelBlock struct {
 	Default  *string `json:"default"`
 	Provider *string `json:"provider"`
 	BaseURL  *string `json:"base_url"`
-	APIKey   *string `json:"api_key"`
+	APIKey   *string `json:"-"` // may hold a real key; never sent to the dashboard
 }
 
 func (b *hermesModelBlock) defaultModel() *string {
