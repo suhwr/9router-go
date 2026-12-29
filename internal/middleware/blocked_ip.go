@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"time"
 
 	"9router/proxy/internal/auth"
 	"9router/proxy/internal/db"
@@ -42,6 +43,12 @@ func EnforceBlockedIP(repo *db.Repo) func(http.Handler) http.Handler {
 			}
 			if addr, err := netip.ParseAddr(ip); err != nil || addr.Unmap().IsLoopback() {
 				next.ServeHTTP(w, r)
+				return
+			}
+
+			if DefaultAutoBan().IsBanned(ip, time.Now()) {
+				markRequestBlocked(r.Context())
+				handlerutil.WriteJSONError(w, http.StatusForbidden, "Access denied")
 				return
 			}
 

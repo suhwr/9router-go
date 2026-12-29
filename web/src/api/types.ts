@@ -512,6 +512,15 @@ export interface LiveAccessEvent {
   userAgent: string
 }
 
+export interface AutoBanEntry {
+  key: string
+  ip: string
+  reason: string
+  strikes: number
+  bannedAt: string
+  expiresAt: string
+}
+
 export interface AuditAccessSummary {
   period: SpamPeriod
   visitors: AuditIPSummary[]
@@ -527,6 +536,7 @@ export interface AuditAccessSummary {
     }
   }
   blocked: BlockedIPEntry[]
+  autoBanned?: AutoBanEntry[]
 }
 
 export interface ProviderStrategyConfig {

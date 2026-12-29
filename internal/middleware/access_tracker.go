@@ -365,12 +365,44 @@ func TrackBackendAccessWith(repo *db.Repo, tracker *AccessTracker) func(http.Han
 			ip := auth.LoginClientIP(r)
 			tracker.Record(now, ip, r.Method, path, r.UserAgent(), status, flag.blocked)
 
+			// Automatic temporary ban for repeat attackers:
+			//   - login brute-force lockout (429 on auth routes) -> immediate ban
+			//   - repeated unauthorized 401 scanning on /api/* or /admin/* -> burst ban
+			var autoBanned bool
+			if !flag.blocked {
+				switch {
+				case status == http.StatusTooManyRequests && skipsDeniedAudit(path):
+					autoBanned = DefaultAutoBan().RecordLoginLockout(ip, now)
+				case status == http.StatusUnauthorized &&
+					(strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/admin/")) &&
+					!skipsDeniedAudit(path):
+					autoBanned = DefaultAutoBan().RecordUnauthorized(ip, now)
+				}
+			}
+
 			if repo == nil {
 				return
 			}
 			rec := repo.AuditRecorder()
 			if rec == nil {
 				return
+			}
+			safePath := truncateTracked(path, maxTrackedPathLen)
+			if autoBanned {
+				rec.Record(audit.Event{
+					TenantID:     db.AuditTenant,
+					ActorType:    audit.ActorDashboard,
+					Action:       "ip.auto_banned",
+					ResourceType: "auth",
+					Outcome:      audit.OutcomeDenied,
+					ClientIP:     ip,
+					UserAgent:    truncateTracked(r.UserAgent(), maxTrackedUALen),
+					Method:       r.Method,
+					Route:        safePath,
+					StatusCode:   status,
+					RequestID:    GetRequestIDFromContext(r.Context()),
+					Details:      map[string]string{},
+				})
 			}
 			var action string
 			switch {
@@ -384,7 +416,6 @@ func TrackBackendAccessWith(repo *db.Repo, tracker *AccessTracker) func(http.Han
 			if action == "" {
 				return
 			}
-			safePath := truncateTracked(path, maxTrackedPathLen)
 			throttleKey := ip + "|" + action + "|" + safePath
 			if !tracker.allowAudit(throttleKey, now) {
 				return

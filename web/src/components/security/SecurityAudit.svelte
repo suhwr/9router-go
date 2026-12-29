@@ -44,6 +44,7 @@
   let latestSummary = 0
 
   const blocked = $derived(new Set((summary?.blocked ?? []).map((entry) => entry.ip)))
+  const autoBanned = $derived(summary?.autoBanned ?? [])
 
   async function loadSummary() {
     const turn = ++latestSummary
@@ -177,6 +178,27 @@
       </div>
     {/each}
   </dl>
+
+  {#if autoBanned.length > 0}
+    <Card title="Auto-banned attackers" subtitle="Temporarily blocked after brute-force lockout or 401 scanning burst">
+      <ul class="divide-y divide-border-subtle">
+        {#each autoBanned as row (row.key)}
+          <li class="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+            <div class="min-w-0">
+              <p class="flex flex-wrap items-center gap-2 font-code text-sm text-text-main">
+                <span class="break-all">{row.key}</span>
+                <Badge tone="danger" size="sm">Strike {row.strikes}</Badge>
+              </p>
+              <p class="mt-0.5 text-xs text-text-muted">
+                {row.reason}. Until {formatWhen(row.expiresAt)}
+              </p>
+            </div>
+            <Button variant="outline" size="sm" loading={busyIP === row.key} onclick={() => unblock(row.key)}>Unblock</Button>
+          </li>
+        {/each}
+      </ul>
+    </Card>
+  {/if}
 
   <div class="grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
     <Card title="Who accessed this gateway" subtitle="From tamper-evident audit log">

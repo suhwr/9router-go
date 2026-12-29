@@ -4,6 +4,7 @@ const ACTIONS: Record<string, string> = {
   'auth.logout': 'Sign out',
   'auth.denied': 'Unauthorized request',
   'ip.blocked': 'Blocked IP attempt',
+  'ip.auto_banned': 'IP auto-banned',
   'auth.step-up': 'Password confirmed',
   'auth.totp': 'Two-factor settings',
   'keys.read': 'Viewed gateway keys',

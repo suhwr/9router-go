@@ -447,9 +447,10 @@ func (h *DashboardHandler) HandleAuditAccessSummary(w http.ResponseWriter, r *ht
 		blocked = []db.BlockedIPEntry{}
 	}
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
-		"period":   period,
-		"visitors": visitors,
-		"live":     middleware.DefaultAccessTracker().Snapshot(50, 30),
-		"blocked":  blocked,
+		"period":     period,
+		"visitors":   visitors,
+		"live":       middleware.DefaultAccessTracker().Snapshot(50, 30),
+		"blocked":    blocked,
+		"autoBanned": middleware.DefaultAutoBan().List(time.Now()),
 	})
 }
