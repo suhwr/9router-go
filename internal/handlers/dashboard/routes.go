@@ -523,6 +523,7 @@ func registerRoutes(r chi.Router, h *DashboardHandler, middlewares ...func(http.
 
 			// Compression Analytics
 			r.Get("/analytics/compression", h.HandleGetCompressionAnalytics)
+			r.Get("/audit/access-summary", h.HandleAuditAccessSummary)
 		})
 	})
 	// Operator-supplied dashboard assets (the white-label logo). Registered

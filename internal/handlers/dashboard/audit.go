@@ -421,3 +421,35 @@ func (h *DashboardHandler) HandleAuditStatus(w http.ResponseWriter, r *http.Requ
 		"otlp":           otlp,
 	})
 }
+
+// HandleAuditAccessSummary handles GET /api/audit/access-summary?period=24h|7d|30d|all.
+// It combines permanent audit_log per-IP activity ("who accessed the gateway")
+// with the lightweight in-memory non-LLM access tracker (probing 404s,
+// unauthorized 401/403s, and blocked-IP hits not covered by Traffic & Blocking).
+func (h *DashboardHandler) HandleAuditAccessSummary(w http.ResponseWriter, r *http.Request) {
+	period := r.URL.Query().Get("period")
+	if !spamValidPeriods[period] {
+		period = spamDefaultPeriod
+	}
+	var since time.Time
+	if period != "all" {
+		since = time.Unix(db.SpamPeriodWindow(period, time.Now()), 0).UTC()
+	}
+	visitors, err := h.Repo.Audit().SummarizeByIP(r.Context(), since, 50)
+	if err != nil {
+		log.Error("audit", "access summary failed", "error", err)
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "failed to load access summary")
+		return
+	}
+	blocked, err := h.Repo.ListBlockedIPs()
+	if err != nil {
+		log.Warn("audit", "list blocked ips failed for access summary", "error", err)
+		blocked = []db.BlockedIPEntry{}
+	}
+	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
+		"period":   period,
+		"visitors": visitors,
+		"live":     middleware.DefaultAccessTracker().Snapshot(50, 30),
+		"blocked":  blocked,
+	})
+}

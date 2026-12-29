@@ -474,6 +474,7 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 		r.Get("/api/audit/export", dashH.HandleAuditExport)
 		r.Get("/api/audit/verify", dashH.HandleAuditVerify)
 		r.Get("/api/audit/status", dashH.HandleAuditStatus)
+		r.Get("/api/audit/access-summary", dashH.HandleAuditAccessSummary)
 	})
 
 	// CLI Tools status is a dashboard read: the SPA calls it with the session

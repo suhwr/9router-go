@@ -481,6 +481,54 @@ export interface AuditReport {
   breaks: { reason: string }[]
 }
 
+export interface AuditIPSummary {
+  clientIp: string
+  total: number
+  logins: number
+  denied: number
+  userAgent: string
+  lastSeen: string
+}
+
+export interface LiveAccessIPSummary {
+  ip: string
+  requests: number
+  denied: number
+  notFound: number
+  blockedHits: number
+  userAgent: string
+  paths: string[]
+  firstSeen: string
+  lastSeen: string
+}
+
+export interface LiveAccessEvent {
+  time: string
+  ip: string
+  method: string
+  path: string
+  statusCode: number
+  blocked?: boolean
+  userAgent: string
+}
+
+export interface AuditAccessSummary {
+  period: SpamPeriod
+  visitors: AuditIPSummary[]
+  live: {
+    byIp: LiveAccessIPSummary[]
+    recent: LiveAccessEvent[]
+    totals: {
+      requests: number
+      denied: number
+      notFound: number
+      blockedHits: number
+      uniqueIps: number
+    }
+  }
+  blocked: BlockedIPEntry[]
+}
+
 export interface ProviderStrategyConfig {
   proxyPoolId?: string
   rotateStrategy?: string

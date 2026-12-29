@@ -2,6 +2,7 @@ import type {
   APIKey,
   APIKeyPolicy,
   ApiKeyBudget,
+  AuditAccessSummary,
   AuditPage,
   AuditReport,
   BlockedIPEntry,
@@ -121,6 +122,8 @@ const keysEndpoints = {
     return request<AuditPage>(`/api/audit?${params}`)
   },
   verifyAuditLog: () => request<AuditReport>('/api/audit/verify'),
+  getAuditAccessSummary: (period: SpamPeriod = '7d') =>
+    request<AuditAccessSummary>(`/api/audit/access-summary?period=${encodeURIComponent(period)}`),
 
   // F-4 guardrails
   /** Every policy, switched-off ones included. */

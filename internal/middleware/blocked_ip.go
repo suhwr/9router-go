@@ -57,6 +57,7 @@ func EnforceBlockedIP(repo *db.Repo) func(http.Handler) http.Handler {
 					return
 				}
 				if blocked {
+					markRequestBlocked(r.Context())
 					handlerutil.WriteJSONError(w, http.StatusForbidden, "Access denied")
 					return
 				}

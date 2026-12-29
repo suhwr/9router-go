@@ -98,6 +98,9 @@ func ProvideRouter(repo *db.Repo, ts *handlers.TokenSaverConfig) (*chi.Mux, *cha
 	r.Use(middleware.MaxBodyByPath(jsonLimit, middleware.MediaBodyLimitRules()))
 	r.Use(chiMiddleware.Recoverer)
 	r.Use(middleware.RequestLogger)
+	// Lightweight non-LLM access & intrusion tracker sits outside EnforceBlockedIP
+	// so blocked-IP hits, unauthorized 401s, and 404 probing are all captured.
+	r.Use(middleware.TrackBackendAccess(repo))
 	r.Use(middleware.EnforceBlockedIP(repo))
 	// Per-request client attribution (issue #2661): stamps the real client IP
 	// under the same trust rules the blocklist above enforces with, for the

@@ -235,3 +235,52 @@ func (r *AuditRepo) query(ctx context.Context, q string, args ...any) ([]audit.E
 	}
 	return out, rows.Err()
 }
+
+// AuditIPSummary aggregates audit_log activity per client IP within a window.
+type AuditIPSummary struct {
+	ClientIP  string    `json:"clientIp"`
+	Total     int64     `json:"total"`
+	Logins    int64     `json:"logins"`
+	Denied    int64     `json:"denied"`
+	UserAgent string    `json:"userAgent"`
+	LastSeen  time.Time `json:"lastSeen"`
+}
+
+// SummarizeByIP aggregates audit_log rows per client_ip since the given time.
+// Uses idx_audit_log_ts (created_at) and returns newest-seen IPs first.
+func (r *AuditRepo) SummarizeByIP(ctx context.Context, since time.Time, limit int) ([]AuditIPSummary, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	var sinceMicro int64
+	if !since.IsZero() {
+		sinceMicro = since.UnixMicro()
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT client_ip,
+		       COUNT(*) AS total,
+		       SUM(CASE WHEN action = 'auth.login' AND outcome = 'success' THEN 1 ELSE 0 END) AS logins,
+		       SUM(CASE WHEN outcome = 'denied' OR status_code IN (401, 403) THEN 1 ELSE 0 END) AS denied,
+		       MAX(created_at) AS last_seen,
+		       COALESCE(MAX(CASE WHEN user_agent <> '' THEN user_agent ELSE NULL END), '') AS user_agent
+		FROM audit_log
+		WHERE tenant_id = ? AND created_at >= ? AND client_ip <> ''
+		GROUP BY client_ip
+		ORDER BY last_seen DESC
+		LIMIT ?`, AuditTenant, sinceMicro, limit)
+	if err != nil {
+		return nil, fmt.Errorf("audit: summarize by ip: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]AuditIPSummary, 0)
+	for rows.Next() {
+		var row AuditIPSummary
+		var lastMicro int64
+		if err := rows.Scan(&row.ClientIP, &row.Total, &row.Logins, &row.Denied, &lastMicro, &row.UserAgent); err != nil {
+			return nil, fmt.Errorf("audit: summarize by ip scan: %w", err)
+		}
+		row.LastSeen = time.UnixMicro(lastMicro).UTC()
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
