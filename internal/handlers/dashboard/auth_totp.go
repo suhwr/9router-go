@@ -42,7 +42,7 @@ func (h *DashboardHandler) HandleAuthTotpPost(w http.ResponseWriter, r *http.Req
 
 	switch payload.Action {
 	case "setup", "enable", "disable":
-		if !h.requireStepUp(w, r) {
+		if !h.requireStrongStepUp(w, r) {
 			return
 		}
 	}

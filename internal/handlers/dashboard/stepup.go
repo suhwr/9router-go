@@ -19,11 +19,25 @@ import (
 
 const totpHeader = "x-9r-totp"
 
-// requireStepUp answers 403 unless the caller proved who they are recently. A
-// copied session cookie is the most likely thing to be stolen, so it must not
-// be enough to take keys out or to leave a way back in.
+// requireStepUp answers 403 unless the caller proved their password recently
+// (Tier 2: password-only for 60 minutes, or any live strong confirmation).
 func (h *DashboardHandler) requireStepUp(w http.ResponseWriter, r *http.Request) bool {
-	if h.steppedUp(r) {
+	return h.requireConfirmation(w, r, false)
+}
+
+// requireStrongStepUp answers 403 unless the caller proved their password AND
+// 2FA (when enabled) recently (Tier 3/4: strong confirmation for 30 minutes).
+// A password-only confirmation ("p") is never accepted here.
+func (h *DashboardHandler) requireStrongStepUp(w http.ResponseWriter, r *http.Request) bool {
+	return h.requireConfirmation(w, r, true)
+}
+
+func (h *DashboardHandler) requireConfirmation(w http.ResponseWriter, r *http.Request, strong bool) bool {
+	if strong {
+		if h.steppedUpStrong(r) {
+			return true
+		}
+	} else if h.steppedUp(r) {
 		return true
 	}
 	// Nothing to confirm without a session, and a wrong password is a failed
@@ -36,18 +50,32 @@ func (h *DashboardHandler) requireStepUp(w http.ResponseWriter, r *http.Request)
 	if _, disabled := ssoPasswordDisabled(settingsOrEmpty(h)); disabled {
 		method, message = "sso", "Sign in again with your SSO provider to continue."
 	}
+	totpRequired := method == "password" && strong && auth.TotpEnabled(h.Repo)
+	if totpRequired {
+		message = "Confirm your password and authenticator code to continue."
+	}
 	noStore(w)
 	handlerutil.WriteJSON(w, http.StatusForbidden, map[string]any{
 		"error":        message,
 		"code":         "step_up_required",
 		"method":       method,
-		"totpRequired": auth.TotpEnabled(h.Repo),
+		"totpRequired": totpRequired,
 	})
 	return false
 }
 
 func (h *DashboardHandler) steppedUp(r *http.Request) bool {
 	if trustedRequest(r) || auth.StepUpValid(r, time.Now()) {
+		return true
+	}
+	if h.nothingToConfirm(r) {
+		return true
+	}
+	return h.verifyStepUpPasswordOnly(r, r.Header.Get(passwordHeader))
+}
+
+func (h *DashboardHandler) steppedUpStrong(r *http.Request) bool {
+	if trustedRequest(r) || auth.StepUpStrongValid(r, time.Now()) {
 		return true
 	}
 	if h.nothingToConfirm(r) {
@@ -64,12 +92,12 @@ func (h *DashboardHandler) nothingToConfirm(r *http.Request) bool {
 	return auth.RequestIsLocal(r) && (!hasPassword || !auth.LoginRequiredFor(h.Repo, r))
 }
 
-// requireServer answers 403 unless the owner allowed this kind of change on the
-// gateway machine. It guards what a password alone must not do: passwords get
-// phished and reused, and these changes hand over the stored keys, the
-// dashboard, or the evidence.
+// requireServer answers 403 unless the owner passed strong confirmation and
+// allowed this kind of change on the gateway machine. It guards what a password
+// alone must not do: passwords get phished and reused, and these changes hand
+// over the stored keys, the dashboard, or the evidence.
 func (h *DashboardHandler) requireServer(w http.ResponseWriter, r *http.Request) bool {
-	return h.requireStepUp(w, r) && h.requirePermission(w, r)
+	return h.requireStrongStepUp(w, r) && h.requirePermission(w, r)
 }
 
 // requirePermission is requireServer for a caller whose password was checked.
@@ -86,12 +114,17 @@ func (h *DashboardHandler) requirePermission(w http.ResponseWriter, r *http.Requ
 }
 
 // ConfirmSensitive guards every dashboard route that changes something. A route
-// nobody listed below asks for the password, so a new one starts out protected.
+// nobody listed below asks for the password (Tier 2), so a new one starts out
+// protected.
 func (h *DashboardHandler) ConfirmSensitive(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch routeGuard(r.Method, chiRoutePattern(r, r.URL.Path)) {
 		case guardServer:
 			if !h.requireServer(w, r) {
+				return
+			}
+		case guardStrong:
+			if !h.requireStrongStepUp(w, r) {
 				return
 			}
 		case guardPassword:
@@ -108,11 +141,12 @@ type guard int
 const (
 	guardNone guard = iota
 	guardPassword
+	guardStrong
 	guardServer
 )
 
 // serverRoutes start programs, write files of other programs, replace or stop
-// the gateway, publish it, or erase history.
+// the gateway, publish it, or erase history (Tier 4: password + 2FA + server).
 var serverRoutes = regexp.MustCompile(`^/api/(?:` + strings.Join([]string{
 	`cli-tools/.+`,
 	`tunnel/(?:enable|tailscale-enable|repair-origin)`,
@@ -120,15 +154,27 @@ var serverRoutes = regexp.MustCompile(`^/api/(?:` + strings.Join([]string{
 	`headroom/(?:start|restart|extras)`,
 	`proxy-pools/[a-z]+-deploy`,
 	`providers/[a-z-]+/(?:browser-login|import-chrome)`,
+	`oauth/[a-z-]+/auto-import`,
 	`settings/database/(?:prune|prune-usage)`,
 }, "|") + `)$`)
 
-// openRoutes need the session only. The first group decides in its handler,
-// where it can see what changes; the rest runs a test, shows a preview or
-// refreshes something, and leaves nothing behind that a second click cannot undo.
+// strongRoutes mint, import, rotate, alter, or delete gateway API keys
+// (Tier 3: password + 2FA when enabled, 30 min). PUT /api/keys/{id}/toggle is
+// excluded so disabling a leaked key stays one click while re-enabling checks
+// requireStrongStepUp inside the handler.
+var strongRoutes = regexp.MustCompile(`^/api/(?:` + strings.Join([]string{
+	`keys`,
+	`keys/(?:import|bulk)`,
+	`keys/\{id\}(?:/(?:rotate|reset-quota|models))?`,
+}, "|") + `)$`)
+
+// openRoutes need the session only for non-DELETE methods (Tier 1). The first
+// group decides in its handler, where it can see what changes; the second runs
+// a test, preview, or refresh; the third covers routine operational edits that
+// carry no credentials, external destinations, or access-control changes.
 var openRoutes = regexp.MustCompile(`^/api/(?:` + strings.Join([]string{
 	`(?:connections|providers|provider-nodes|proxy-pools)(?:/\{id\})?`,
-	`settings`, `settings/database`, `auth/totp`,
+	`settings`, `settings/database`, `auth/totp`, `keys/\{id\}/toggle`,
 
 	`auth/(?:login|logout|step-up)`, `auth/(?:oidc|saml)/test`, `chat`,
 	`(?:connections|providers|proxy-pools)/\{id\}/test`, `(?:connections|providers)/\{id\}/reorder`,
@@ -140,6 +186,33 @@ var openRoutes = regexp.MustCompile(`^/api/(?:` + strings.Join([]string{
 	`playground/chat`, `evals/run`, `assess`, `chaos/run`, `notifications`,
 	`(?:minimax|autoclaw)/checkins/\{connectionId\}`, `(?:freebuff|free-pi)/ad/impression`,
 	`headroom/proxy(?:/\*)?`, `translator/console-logs/level`,
+
+	`combos`, `combos/\{id\}`, `combos/(?:auto-free|auto-family|presets|reconcile)`,
+	`prompts`, `prompts/\{slug\}/rollback`,
+	`variants`, `variants/\{name\}`,
+	`model-breakers/reset`, `model-breakers/\{provider\}/\{model\}/reset`,
+	`cache/semantic/invalidate`,
+	`models/(?:custom|alias)`, `providers/\{id\}/models/\{model\}/caps`,
+	`intelligence/(?:sync|overrides)`,
+	`provider-nodes/\{id\}/(?:limits|quota/reset)`, `provider-nodes/availability`,
+	`evals/suites`, `chaos/config`, `settings/database/vacuum`,
+	`jailbreak`, `jailbreak/(?:presets|presets/order|presets/\{id\}/duplicate|models|keys/model|excludes)`,
+}, "|") + `)$`)
+
+// openDeleteRoutes is the explicit allowlist of non-destructive daily DELETE
+// actions that run on a session alone. Deleting connections, providers, nodes,
+// proxy pools, settings, blocked IPs, guardrails, plans, model groups, or API
+// keys is never on this list.
+var openDeleteRoutes = regexp.MustCompile(`^/api/(?:` + strings.Join([]string{
+	`combos/\{id\}`,
+	`variants/\{name\}`,
+	`cache`, `cache/entries`,
+	`translator/console-logs`,
+	`models/custom/\{key\}`, `models/alias`, `providers/\{id\}/models`,
+	`intelligence/(?:sync|overrides)`,
+	`evals/suites/\{id\}`,
+	`chaos/config`,
+	`jailbreak/(?:presets/\{id\}|models|keys/model)`,
 }, "|") + `)$`)
 
 // SessionIsEnough reports whether a route pattern runs without a password check
@@ -158,14 +231,19 @@ func routeGuard(method, pattern string) guard {
 	switch {
 	case serverRoutes.MatchString(pattern):
 		return guardServer
+	case strongRoutes.MatchString(pattern):
+		return guardStrong
+	case method == http.MethodDelete && openDeleteRoutes.MatchString(pattern):
+		return guardNone
 	case method != http.MethodDelete && openRoutes.MatchString(pattern):
 		return guardNone
 	}
 	return guardPassword
 }
 
-// HandleAuthStepUp handles POST /api/auth/step-up {password, totpCode}: it
-// confirms the current session for the next few minutes.
+// HandleAuthStepUp handles POST /api/auth/step-up {password, totpCode, requireTotp}:
+// it confirms the current session at either password-only (60m, Tier 2) or
+// strong (30m, Tier 3/4) level depending on what the caller proved.
 func (h *DashboardHandler) HandleAuthStepUp(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	session, err := r.Cookie(auth.CookieName)
@@ -174,30 +252,53 @@ func (h *DashboardHandler) HandleAuthStepUp(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var body struct {
-		Password string `json:"password"`
-		TotpCode string `json:"totpCode"`
+		Password    string `json:"password"`
+		TotpCode    string `json:"totpCode"`
+		RequireTotp bool   `json:"requireTotp"`
 	}
 	if err := json.UnmarshalRead(http.MaxBytesReader(w, r.Body, 4096), &body); err != nil {
 		writePlainError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
 	ip := auth.LoginClientKey(r)
-	if !h.checkPassword(r, body.Password, body.TotpCode) {
+	totpEnabled := auth.TotpEnabled(h.Repo)
+	wantStrong := body.RequireTotp || strings.TrimSpace(body.TotpCode) != "" || !totpEnabled
+	if wantStrong {
+		if !h.checkPassword(r, body.Password, body.TotpCode) {
+			if locked, retryAfter := auth.LoginLocked(ip); locked {
+				writeLoginLocked(w, retryAfter)
+				return
+			}
+			msg := "Wrong password."
+			if totpEnabled {
+				msg = "Wrong password or authenticator code."
+			}
+			handlerutil.WriteJSON(w, http.StatusUnauthorized, map[string]any{
+				"error": msg, "totpRequired": totpEnabled,
+			})
+			return
+		}
+		auth.GrantStepUp(w, r, session.Value)
+		handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "level": "strong"})
+		return
+	}
+	if !h.checkPasswordOnly(r, body.Password) {
 		if locked, retryAfter := auth.LoginLocked(ip); locked {
 			writeLoginLocked(w, retryAfter)
 			return
 		}
 		handlerutil.WriteJSON(w, http.StatusUnauthorized, map[string]any{
-			"error": "Wrong password or authenticator code.", "totpRequired": auth.TotpEnabled(h.Repo),
+			"error": "Wrong password.", "totpRequired": false,
 		})
 		return
 	}
-	auth.GrantStepUp(w, r, session.Value)
-	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"success": true})
+	auth.GrantStepUpPassword(w, r, session.Value)
+	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "level": "password"})
 }
 
 // serverSettings decide who gets in, where prompts and credentials go, and how
-// long the evidence is kept. Changing one takes the server's permission.
+// long the evidence is kept. Changing one takes strong confirmation plus the
+// server's permission.
 var serverSettings = []string{
 	"authMode", "ssoType", sso.AllowedUsersKey,
 	"oidcIssuerUrl", "oidcClientId", "oidcClientSecret", "oidcScopes",
@@ -207,8 +308,12 @@ var serverSettings = []string{
 	"preCallHooks", "postCallHooks", "headroomUrl", "autoUpdate", db.AuditRetentionKey,
 }
 
-// passwordSettings take a recent password check.
-var passwordSettings = append([]string{"sessionTimeout", "guardrailsEnabled", "autoBackupEnabled", "usageHistoryRetentionDays"}, db.SealedSettingKeys...)
+// strongSettings alter session lifetime or stored encrypted secrets (Tier 3:
+// password + 2FA when enabled).
+var strongSettings = append([]string{"sessionTimeout"}, db.SealedSettingKeys...)
+
+// passwordSettings take a recent password check (Tier 2: password only).
+var passwordSettings = []string{"guardrailsEnabled", "autoBackupEnabled", "usageHistoryRetentionDays"}
 
 // settingDefaults are what the settings page shows, and sends back, for a value
 // nobody has stored.
@@ -219,6 +324,10 @@ var settingDefaults = map[string]any{
 func changesServerSetting(current, updates map[string]any) bool {
 	return updates["requireLogin"] == false && current["requireLogin"] != false ||
 		changesSetting(serverSettings, current, updates)
+}
+
+func changesStrongSetting(current, updates map[string]any) bool {
+	return changesSetting(strongSettings, current, updates)
 }
 
 func changesPasswordSetting(current, updates map[string]any) bool {

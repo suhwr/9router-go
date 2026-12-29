@@ -259,7 +259,7 @@ func (h *DashboardHandler) HandleCreateApiKey(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if !h.requireStepUp(w, r) {
+	if !h.requireStrongStepUp(w, r) {
 		return
 	}
 	// The key, its display mask, and any initial ceilings are written
@@ -304,7 +304,7 @@ func (h *DashboardHandler) HandleRotateApiKey(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if !h.requireStepUp(w, r) {
+	if !h.requireStrongStepUp(w, r) {
 		return
 	}
 	plaintext := "sk-" + strings.ReplaceAll(uuid.New().String(), "-", "")
@@ -429,7 +429,7 @@ func (h *DashboardHandler) HandleToggleApiKey(w http.ResponseWriter, r *http.Req
 	}
 
 	// A key that was switched off may be the one that leaked.
-	if newStatus && !h.requireStepUp(w, r) {
+	if newStatus && !h.requireStrongStepUp(w, r) {
 		return
 	}
 	if err := h.Repo.SetApiKeyStatus(id, newStatus); err != nil {

@@ -84,7 +84,12 @@ func TestDangerousRoutesNeedMoreThanASession(t *testing.T) {
 		"POST /headroom/start", "POST /headroom/extras", "POST /api/headroom/restart",
 		"POST /api/tunnel/enable", "POST /api/version/update", "POST /api/version/shutdown",
 		"POST /api/system/restart", "POST /api/cli-tools/claude-settings", "DELETE /api/providers/{id}",
-		"DELETE /api/settings", "POST /api/a-route-added-later", "POST /admin/health/reset",
+		"DELETE /api/connections/{id}", "DELETE /api/provider-nodes/{id}", "DELETE /api/proxy-pools/{id}",
+		"DELETE /api/settings", "DELETE /api/keys/{id}", "DELETE /api/keys/bulk",
+		"DELETE /api/blocked-ips", "DELETE /api/guardrails/policies/{id}",
+		"DELETE /api/model-groups/{name}", "DELETE /api/plans/{id}",
+		"POST /api/oauth/kiro/auto-import", "POST /api/oauth/commandcode/auto-import",
+		"POST /api/a-route-added-later", "POST /admin/health/reset",
 	} {
 		method, pattern, _ := strings.Cut(route, " ")
 		if dashboard.SessionIsEnough(method, pattern) {

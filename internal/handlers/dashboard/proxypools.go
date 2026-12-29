@@ -131,7 +131,11 @@ func (h *DashboardHandler) HandleCreateProxyPool(w http.ResponseWriter, r *http.
 
 	// A relay sees every request in the clear, keys included; a proxy does not.
 	relay := db.ProxyPool{Type: poolData.Type, URLs: []string{poolData.ProxyURL}}
-	if relay.IsEdgeRelay() && !h.requireServer(w, r) || !h.requireStepUp(w, r) {
+	if relay.IsEdgeRelay() {
+		if !h.requireServer(w, r) {
+			return
+		}
+	} else if !h.requireStepUp(w, r) {
 		return
 	}
 	created, err := h.Repo.InsertProxyPool(poolData)

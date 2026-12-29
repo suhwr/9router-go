@@ -125,6 +125,9 @@ func (h *DashboardHandler) HandleUpdateSettings(w http.ResponseWriter, r *http.R
 	if changesServerSetting(current, updates) && !h.requireServer(w, r) {
 		return
 	}
+	if changesStrongSetting(current, updates) && !h.requireStrongStepUp(w, r) {
+		return
+	}
 	if changesPasswordSetting(current, updates) && !h.requireStepUp(w, r) {
 		return
 	}
@@ -149,6 +152,9 @@ func (h *DashboardHandler) HandleUpdateSettings(w http.ResponseWriter, r *http.R
 		delete(updates, "newPassword")
 		if newPassword == "" {
 			handlerutil.WriteJSONError(w, http.StatusBadRequest, "newPassword is required")
+			return
+		}
+		if auth.TotpEnabled(h.Repo) && !h.requireStrongStepUp(w, r) {
 			return
 		}
 		// Read the caller's identity BEFORE the change. The change bumps the
@@ -384,7 +390,24 @@ func (h *DashboardHandler) verifyStepUpPassword(r *http.Request, password string
 	return h.checkPassword(r, password, r.Header.Get(totpHeader))
 }
 
+// verifyStepUpPasswordOnly checks the password header for Tier 2 routes without
+// requiring a second factor.
+func (h *DashboardHandler) verifyStepUpPasswordOnly(r *http.Request, password string) bool {
+	if password == "" {
+		return false
+	}
+	return h.checkPasswordOnly(r, password)
+}
+
+func (h *DashboardHandler) checkPasswordOnly(r *http.Request, password string) bool {
+	return h.checkCredentials(r, password, "", false)
+}
+
 func (h *DashboardHandler) checkPassword(r *http.Request, password, totpCode string) bool {
+	return h.checkCredentials(r, password, totpCode, true)
+}
+
+func (h *DashboardHandler) checkCredentials(r *http.Request, password, totpCode string, requireTotp bool) bool {
 	if password == "" {
 		return false
 	}
@@ -405,7 +428,7 @@ func (h *DashboardHandler) checkPassword(r *http.Request, password, totpCode str
 		auth.RecordLoginFail(ip)
 		return false
 	}
-	if auth.TotpEnabled(h.Repo) && !auth.TotpVerifyLogin(h.Repo, strings.TrimSpace(totpCode)) {
+	if requireTotp && auth.TotpEnabled(h.Repo) && !auth.TotpVerifyLogin(h.Repo, strings.TrimSpace(totpCode)) {
 		auth.RecordLoginFail(ip)
 		return false
 	}

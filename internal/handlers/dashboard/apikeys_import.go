@@ -55,7 +55,7 @@ func (h *DashboardHandler) HandleImportApiKey(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if !h.requireStepUp(w, r) {
+	if !h.requireStrongStepUp(w, r) {
 		return
 	}
 	result, err := h.Repo.ImportApiKey(r.Context(), db.ImportApiKeyParams{

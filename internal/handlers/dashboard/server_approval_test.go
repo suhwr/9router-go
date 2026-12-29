@@ -155,14 +155,13 @@ func TestOnlyBackupsMadeByThisGatewayRestoreFromTheWeb(t *testing.T) {
 	}
 }
 
-// A stolen cookie could otherwise wreck the setup without ever reading a key.
+// A stolen cookie could otherwise wreck accounts, keys, or security policies
+// without ever reading a key. Routine non-security edits (combos, ephemeral
+// cache clear, SQLite vacuum) are intentionally Tier 1 (session only).
 func TestASessionAloneCannotDestroyAnything(t *testing.T) {
 	f := approvalFixture(t)
 	guarded := chi.NewRouter()
-	guarded.Group(func(r chi.Router) {
-		r.Use(f.h.ConfirmSensitive)
-		RegisterRoutes(r, f.h)
-	})
+	registerRoutes(guarded, f.h, f.h.ConfirmSensitive)
 	f.router = guarded
 	for _, a := range [][3]string{
 		{"DELETE", "/api/providers/c1", ``},
@@ -172,12 +171,11 @@ func TestASessionAloneCannotDestroyAnything(t *testing.T) {
 		{"DELETE", "/api/keys/k", ``},
 		{"DELETE", "/api/keys/bulk", `{"ids":["k"]}`},
 		{"PUT", "/api/keys/k", `{"name":"x"}`},
-		{"DELETE", "/api/combos/x", ``},
-		{"PUT", "/api/combos/x", `{"models":[]}`},
 		{"POST", "/api/guardrails/policies", `{}`},
 		{"DELETE", "/api/guardrails/policies/x", ``},
-		{"DELETE", "/api/cache", ``},
-		{"POST", "/api/settings/database/vacuum", ``},
+		{"DELETE", "/api/blocked-ips", `{"ip":"198.51.100.7"}`},
+		{"DELETE", "/api/plans/p1", ``},
+		{"DELETE", "/api/model-groups/g1", ``},
 	} {
 		if rec := f.send(a[0], a[1], a[2]); !stepUpRequired(rec) {
 			t.Errorf("%s %s: %d %s, want step_up_required", a[0], a[1], rec.Code, rec.Body.String())

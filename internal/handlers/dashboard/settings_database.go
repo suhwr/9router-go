@@ -33,7 +33,7 @@ import (
 // the machine, so the file is good for restoring here and shows nothing to
 // anyone else. "9router-go open-backup" reads it on the gateway machine.
 func (h *DashboardHandler) HandleExportDatabase(w http.ResponseWriter, r *http.Request) {
-	if !h.requireStepUp(w, r) {
+	if !h.requireStrongStepUp(w, r) {
 		return
 	}
 
@@ -87,7 +87,7 @@ func (h *DashboardHandler) HandleImportDatabase(w http.ResponseWriter, r *http.R
 	// body-carried `password` field below.
 	isZip := len(body) >= 4 && body[0] == 'P' && body[1] == 'K' && body[2] == 3 && body[3] == 4
 	if isZip {
-		if !h.requireStepUp(w, r) {
+		if !h.requireStrongStepUp(w, r) {
 			return
 		}
 		confirmed = true
@@ -119,7 +119,7 @@ func (h *DashboardHandler) HandleImportDatabase(w http.ResponseWriter, r *http.R
 		return
 	}
 	if payload["format"] == sealedBackupFormat {
-		if !confirmed && !h.requireStepUp(w, r) {
+		if !confirmed && !h.requireStrongStepUp(w, r) {
 			return
 		}
 		confirmed = true
@@ -138,7 +138,7 @@ func (h *DashboardHandler) HandleImportDatabase(w http.ResponseWriter, r *http.R
 	password, _ := payload["password"].(string)
 	delete(payload, "password")
 
-	if !confirmed && !h.verifyStepUpPassword(r, password) && !h.requireStepUp(w, r) {
+	if !confirmed && !h.verifyStepUpPassword(r, password) && !h.requireStrongStepUp(w, r) {
 		return
 	}
 

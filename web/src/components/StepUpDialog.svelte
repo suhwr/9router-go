@@ -42,7 +42,11 @@
       const res = await fetch('/api/auth/step-up', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password, totpCode: totpCode.trim().replace(/\s+/g, '') }),
+        body: JSON.stringify({
+          password,
+          totpCode: totpCode.trim().replace(/\s+/g, ''),
+          requireTotp: totpRequired,
+        }),
       })
       if (res.ok) {
         finish(true)
@@ -99,7 +103,11 @@
   {:else}
     <form onsubmit={submit} class="flex flex-col gap-4">
       <p class="text-sm text-text-muted">
-        Changes need your password once every 10 minutes.
+        {#if totpRequired}
+          Sensitive changes need your password and authenticator code once every 30 minutes.
+        {:else}
+          This change needs your password once every 60 minutes.
+        {/if}
       </p>
       <div class="flex flex-col gap-2">
         <label for="step-up-password" class="text-sm font-medium text-text-main">Dashboard password</label>
