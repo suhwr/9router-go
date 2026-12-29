@@ -16,16 +16,19 @@ registerServiceWorker()
 // .material-symbols-outlined (e.g. "refresh" -> "Segarkan"), which breaks icon rendering.
 function protectIcons(node: Node) {
   try {
-    if (node instanceof HTMLElement) {
-      if (node.classList.contains('material-symbols-outlined')) {
+    if (!(node instanceof HTMLElement)) return
+    if (node.classList.contains('material-symbols-outlined')) {
+      if (!node.classList.contains('notranslate')) {
         node.setAttribute('translate', 'no')
         node.classList.add('notranslate')
       }
-      const icons = node.querySelectorAll('.material-symbols-outlined')
-      for (let i = 0; i < icons.length; i++) {
-        icons[i].setAttribute('translate', 'no')
-        icons[i].classList.add('notranslate')
-      }
+      return
+    }
+    if (node.childElementCount === 0) return
+    const icons = node.querySelectorAll('.material-symbols-outlined:not(.notranslate)')
+    for (let i = 0; i < icons.length; i++) {
+      icons[i].setAttribute('translate', 'no')
+      icons[i].classList.add('notranslate')
     }
   } catch {
     // Ignore any non-critical DOM inspection errors

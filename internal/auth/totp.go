@@ -366,6 +366,7 @@ func TotpVerifyLogin(repo *db.Repo, code string) bool {
 	if strings.Contains(code, "-") {
 		return TotpConsumeBackupCode(repo, code)
 	}
+	code = strings.ReplaceAll(code, " ", "")
 	totpMu.Lock()
 	defer totpMu.Unlock()
 	cfg := TotpLoadConfig(repo)

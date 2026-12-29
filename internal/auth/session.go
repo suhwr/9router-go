@@ -5,6 +5,7 @@ package auth
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -130,6 +131,9 @@ type SessionClaims struct {
 	// changes the fingerprint, so every token issued before it stops verifying.
 	TV int    `json:"tv,omitempty"`
 	PH string `json:"ph,omitempty"`
+	// Jti uniquely identifies single-use tokens (such as pending 2FA logins)
+	// so revoking one token issued in the same second never revokes a fresh one.
+	Jti string `json:"jti,omitempty"`
 }
 
 type sessionEpoch struct {
@@ -212,6 +216,7 @@ func SignWith(secret string, now time.Time, extra SessionClaims, ttl time.Durati
 		Exp:           expiryUnix(now, ttl),
 		TV:            epoch.version,
 		PH:            epoch.fingerprint,
+		Jti:           extra.Jti,
 	})
 	if err != nil {
 		return "", err
@@ -236,6 +241,11 @@ func pendingSecret() string {
 
 // SignPending records an identity whose login is not finished yet.
 func SignPending(claims SessionClaims, now time.Time, ttl time.Duration) (string, error) {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", err
+	}
+	claims.Jti = hex.EncodeToString(nonce[:])
 	return SignWith(pendingSecret(), now, claims, ttl)
 }
 

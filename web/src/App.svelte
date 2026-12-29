@@ -8,43 +8,16 @@
     type Combo,
     type ProviderConnection,
     type ProviderNode,
-    type Settings
+    type Settings,
+    type SystemVersionInfo,
   } from './api/client'
-  import AnalyticsView from './components/analytics/AnalyticsView.svelte'
-  import CliToolsView from './components/CliToolsView.svelte'
-  import CombosView from './components/combos/CombosView.svelte'
-  import { prefetchPickerExtras } from './components/combos/pickerExtras'
-  import ConnectionsView from './components/connections/ConnectionsView.svelte'
-  import ModelsView from './components/ModelsView.svelte'
-  import AddProviderFromLinkModal from './components/connections/AddProviderFromLinkModal.svelte'
-  import ImportProviderModal from './components/connections/ImportProviderModal.svelte'
   import { parseProviderShareHash, type ProviderShareLink } from './lib/providerShare'
-  import OAuthCallbackView from './components/connections/OAuthCallbackView.svelte'
-  import EndpointView from './components/EndpointView.svelte'
-  import PlaygroundView from './components/PlaygroundView.svelte'
-  import ChaosView from './components/ChaosView.svelte'
-  import LoginView from './components/LoginView.svelte'
-  import ModelBreakerView from './components/ModelBreakerView.svelte'
-  import MediaKindView from './components/media/MediaKindView.svelte'
-  import MediaProviderDetail from './components/media/MediaProviderDetail.svelte'
-  import ProxyPoolsView from './components/ProxyPoolsView.svelte'
-  import ProfileSettingsView from './components/ProfileSettingsView.svelte'
-  import MediaWebView from './components/media/MediaWebView.svelte'
-  import QuotaTrackerView from './components/QuotaTrackerView.svelte'
-  import SkillsView from './components/SkillsView.svelte'
-  import SecurityPanel from './components/security/SecurityPanel.svelte'
-  import PlansView from './components/plans/PlansView.svelte'
+  import { loadView } from './lib/lazyViews'
   import Sidebar from './components/Sidebar.svelte'
   import StepUpDialog from './components/StepUpDialog.svelte'
-  import UpdateModal from './components/UpdateModal.svelte'
-  import type { SystemVersionInfo } from './api/client'
   import Toasts from './lib/ui/Toasts.svelte'
   import { notifications } from './lib/notifications'
-  import TerminalView from './components/TerminalView.svelte'
-  import TokenSaverView from './components/TokenSaverView.svelte'
-  import JailbreakView from './components/JailbreakView.svelte'
   import TopBar from './components/TopBar.svelte'
-  import CommandPalette from './components/CommandPalette.svelte'
   import {
     comboGroupPath,
     parseComboGroupSlug,
@@ -259,9 +232,6 @@
       ])
       connections = connsRes
       providerNodes = nodesRes
-      // Warm the combo/model picker metadata in the background so the first
-      // open does not rebuild its whole list when the endpoints land.
-      prefetchPickerExtras(api)
       syncProviderNodeIcons(nodesRes)
       void autoDetectMissingNodeIcons(nodesRes)
       combos = combosRes
@@ -403,7 +373,7 @@
       } catch {
         // silent refresh error
       }
-    }, 10000)
+    }, 30000)
 
     return () => {
       clearInterval(interval)
@@ -523,7 +493,9 @@
 </script>
 
 {#if isOAuthCallback}
-  <OAuthCallbackView />
+  {#await loadView('oauth-callback') then { default: OAuthCallbackView }}
+    <OAuthCallbackView />
+  {/await}
 {:else if isAuthChecking}
   <div class="min-h-screen flex items-center justify-center bg-bg p-4">
     <div class="text-center">
@@ -532,52 +504,62 @@
     </div>
   </div>
 {:else if (requireLogin && !isAuthenticatedState) || activeTab === 'login'}
-  <LoginView
-    onSuccess={() => {
-      isAuthenticatedState = true
-      loadData()
-      if (activeTab === 'login') {
-        navigate('endpoint')
-      }
-    }}
-  />
+  {#await loadView('login')}
+    <div class="min-h-screen flex items-center justify-center bg-bg p-4">
+      <div class="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+    </div>
+  {:then { default: LoginView }}
+    <LoginView
+      onSuccess={() => {
+        isAuthenticatedState = true
+        loadData()
+        if (activeTab === 'login') {
+          navigate('endpoint')
+        }
+      }}
+    />
+  {/await}
 {:else}
   <div class="flex h-screen w-full overflow-hidden bg-bg text-text-main font-body transition-colors duration-300">
     <Toasts />
     {#if isImportOpen}
-      <ImportProviderModal
-        isOpen
-        onClose={() => {
-          isImportOpen = false
-          // Drop ?import=1 so a reload does not reopen the modal.
-          if (typeof window !== 'undefined' && window.location.search.includes('import=1')) {
-            const url = new URL(window.location.href)
-            url.searchParams.delete('import')
-            window.history.replaceState({ tab: activeTab }, '', url.pathname + url.hash)
-          }
-        }}
-        onImport={(links) => {
-          isImportOpen = false
-          pendingAddLinks = links
-        }}
-      />
+      {#await loadView('modal-import-provider') then { default: ImportProviderModal }}
+        <ImportProviderModal
+          isOpen
+          onClose={() => {
+            isImportOpen = false
+            // Drop ?import=1 so a reload does not reopen the modal.
+            if (typeof window !== 'undefined' && window.location.search.includes('import=1')) {
+              const url = new URL(window.location.href)
+              url.searchParams.delete('import')
+              window.history.replaceState({ tab: activeTab }, '', url.pathname + url.hash)
+            }
+          }}
+          onImport={(links) => {
+            isImportOpen = false
+            pendingAddLinks = links
+          }}
+        />
+      {/await}
     {/if}
     {#if pendingAddLinks.length}
-      <AddProviderFromLinkModal
-        isOpen
-        links={pendingAddLinks}
-        onClose={() => (pendingAddLinks = [])}
-        onDone={(prov, added, skipped) => {
-          pendingAddLinks = []
-          loadData()
-          navigate('connections', false, prov)
-          if (added > 0 || skipped > 0) {
-            notifications.success(`${added} model(s) added to ${prov}${skipped ? `, ${skipped} skipped` : ''}`)
-          } else {
-            notifications.success(`Provider ${prov} added`)
-          }
-        }}
-      />
+      {#await loadView('modal-add-provider-link') then { default: AddProviderFromLinkModal }}
+        <AddProviderFromLinkModal
+          isOpen
+          links={pendingAddLinks}
+          onClose={() => (pendingAddLinks = [])}
+          onDone={(prov, added, skipped) => {
+            pendingAddLinks = []
+            loadData()
+            navigate('connections', false, prov)
+            if (added > 0 || skipped > 0) {
+              notifications.success(`${added} model(s) added to ${prov}${skipped ? `, ${skipped} skipped` : ''}`)
+            } else {
+              notifications.success(`Provider ${prov} added`)
+            }
+          }}
+        />
+      {/await}
     {/if}
     <!-- Mobile sidebar drawer backdrop -->
     {#if isMobileMenuOpen}
@@ -626,27 +608,35 @@
     </div>
 
     <!-- Global Update Modal & Disconnected Overlay outside of transform containers -->
-    <UpdateModal
-      bind:isOpen={isUpdateModalOpen}
-      updateInfo={systemUpdateInfo}
-      currentVersion={systemVersion}
-    />
+    {#if isUpdateModalOpen}
+      {#await loadView('modal-update') then { default: UpdateModal }}
+        <UpdateModal
+          bind:isOpen={isUpdateModalOpen}
+          updateInfo={systemUpdateInfo}
+          currentVersion={systemVersion}
+        />
+      {/await}
+    {/if}
     <!-- Global search: Ctrl+K / Cmd+K, or the button in the top bar. -->
-    <CommandPalette
-      bind:isOpen={isPaletteOpen}
-      onClose={() => (isPaletteOpen = false)}
-      hiddenNav={hiddenNav}
-      onNavigate={(route) => {
-        // The palette hands back a route, not a tab: a model row points at the
-        // endpoint page and a provider row at the providers page, so the route
-        // is the only thing every row has in common.
-        window.history.pushState({}, '', route)
-        activeTab = pathToTab(route)
-        selectedProviderId = parseProviderId(route)
-        selectedComboGroupSlug = parseComboGroupSlug(route)
-        selectedMedia = parseMediaProvider(route)
-      }}
-    />
+    {#if isPaletteOpen}
+      {#await loadView('modal-command-palette') then { default: CommandPalette }}
+        <CommandPalette
+          bind:isOpen={isPaletteOpen}
+          onClose={() => (isPaletteOpen = false)}
+          hiddenNav={hiddenNav}
+          onNavigate={(route) => {
+            // The palette hands back a route, not a tab: a model row points at the
+            // endpoint page and a provider row at the providers page, so the route
+            // is the only thing every row has in common.
+            window.history.pushState({}, '', route)
+            activeTab = pathToTab(route)
+            selectedProviderId = parseProviderId(route)
+            selectedComboGroupSlug = parseComboGroupSlug(route)
+            selectedMedia = parseMediaProvider(route)
+          }}
+        />
+      {/await}
+    {/if}
 
     <!-- Main Viewport (TopBar + Scrollable Canvas) -->
     <div class="flex-1 flex flex-col min-w-0 h-full relative isolate">
@@ -687,244 +677,308 @@
             </div>
           {:else}
             {#if activeTab === 'endpoint'}
-              <EndpointView {apiKeys} {settings} onRefresh={loadData} navigate={(tab) => navigate(tab)} />
+              {#await loadView('endpoint') then { default: EndpointView }}
+                <EndpointView {apiKeys} {settings} onRefresh={loadData} navigate={(tab) => navigate(tab)} />
+              {/await}
             {:else if activeTab === 'playground'}
-            <PlaygroundView {connections} {providerNodes} />
+              {#await loadView('playground') then { default: PlaygroundView }}
+                <PlaygroundView {connections} {providerNodes} />
+              {/await}
             {:else if activeTab === 'chaos'}
-              <ChaosView />
+              {#await loadView('chaos') then { default: ChaosView }}
+                <ChaosView />
+              {/await}
             {:else if activeTab === 'connections'}
-              <ConnectionsView
-                {connections}
-                {providerNodes}
-                onRefresh={loadData}
-                bind:selectedProviderId
-                onSelectProvider={(id) => navigate('connections', false, id)}
-                onBackToOverview={() => navigate('connections', false, null)}
-                onImport={() => (isImportOpen = true)}
-              />
+              {#await loadView('connections') then { default: ConnectionsView }}
+                <ConnectionsView
+                  {connections}
+                  {providerNodes}
+                  onRefresh={loadData}
+                  bind:selectedProviderId
+                  onSelectProvider={(id) => navigate('connections', false, id)}
+                  onBackToOverview={() => navigate('connections', false, null)}
+                  onImport={() => (isImportOpen = true)}
+                />
+              {/await}
             {:else if activeTab === 'models'}
-              <ModelsView onOpenProviders={() => navigate('connections')} />
+              {#await loadView('models') then { default: ModelsView }}
+                <ModelsView onOpenProviders={() => navigate('connections')} />
+              {/await}
             {:else if activeTab === 'combos'}
-              <CombosView
-                {combos}
-                {connections}
-                {providerNodes}
-                initialSettings={settings}
-                onRefresh={loadData}
-                bind:isCreatingOpen={isCreateComboOpen}
-                selectedGroupSlug={selectedComboGroupSlug}
-                onSelectGroup={(slug) => navigate('combos', false, slug)}
-                onBackToGroups={() => navigate('combos', false, null)}
-              />
+              {#await loadView('combos') then { default: CombosView }}
+                <CombosView
+                  {combos}
+                  {connections}
+                  {providerNodes}
+                  initialSettings={settings}
+                  onRefresh={loadData}
+                  bind:isCreatingOpen={isCreateComboOpen}
+                  selectedGroupSlug={selectedComboGroupSlug}
+                  onSelectGroup={(slug) => navigate('combos', false, slug)}
+                  onBackToGroups={() => navigate('combos', false, null)}
+                />
+              {/await}
             {:else if activeTab === 'analytics' || activeTab === 'usage-cache' || activeTab === 'usage-compression'}
               <!-- Cache and Compression Analytics are Usage sections (#200);
                    AnalyticsView renders all four sections under one header. -->
-              <AnalyticsView {connections} {providerNodes} tab={activeTab} onNavigate={(next) => navigate(next)} />
+              {#await loadView('analytics') then { default: AnalyticsView }}
+                <AnalyticsView {connections} {providerNodes} tab={activeTab} onNavigate={(next) => navigate(next)} />
+              {/await}
             {:else if activeTab === 'quota'}
-              <QuotaTrackerView
-                {connections}
-                onSelectProvider={(id) => navigate('connections', false, id)}
-                onRefresh={loadData}
-              />
+              {#await loadView('quota') then { default: QuotaTrackerView }}
+                <QuotaTrackerView
+                  {connections}
+                  onSelectProvider={(id) => navigate('connections', false, id)}
+                  onRefresh={loadData}
+                />
+              {/await}
             {:else if activeTab === 'token-saver'}
-              <TokenSaverView {settings} onRefresh={loadData} />
+              {#await loadView('token-saver') then { default: TokenSaverView }}
+                <TokenSaverView {settings} onRefresh={loadData} />
+              {/await}
             {:else if activeTab === 'cli-tools'}
-              <CliToolsView {apiKeys} onRefresh={loadData} />
+              {#await loadView('cli-tools') then { default: CliToolsView }}
+                <CliToolsView {apiKeys} onRefresh={loadData} />
+              {/await}
             {:else if activeTab === 'media-embedding'}
               {#if selectedMedia && selectedMediaCatalogItem}
-                <MediaProviderDetail
-                  provider={selectedMediaCatalogItem}
-                  kind="embedding"
-                  {connections}
-                  {apiKeys}
-                  {settings}
-                  onBack={() => {
-                    selectedMedia = null
-                    navigate('media-embedding')
-                  }}
-                  onRefresh={loadData}
-                />
+                {#await loadView('media-detail') then { default: MediaProviderDetail }}
+                  <MediaProviderDetail
+                    provider={selectedMediaCatalogItem}
+                    kind="embedding"
+                    {connections}
+                    {apiKeys}
+                    {settings}
+                    onBack={() => {
+                      selectedMedia = null
+                      navigate('media-embedding')
+                    }}
+                    onRefresh={loadData}
+                  />
+                {/await}
               {:else}
-                <MediaKindView
-                  kind="embedding"
-                  {connections}
-                  {providerNodes}
-                  {apiKeys}
-                  {settings}
-                  {combos}
-                  onRefresh={loadData}
-                  onSelectProvider={(k, id) => navigateMediaProvider(k, id)}
-                />
+                {#await loadView('media-kind') then { default: MediaKindView }}
+                  <MediaKindView
+                    kind="embedding"
+                    {connections}
+                    {providerNodes}
+                    {apiKeys}
+                    {settings}
+                    {combos}
+                    onRefresh={loadData}
+                    onSelectProvider={(k, id) => navigateMediaProvider(k, id)}
+                  />
+                {/await}
               {/if}
             {:else if activeTab === 'media-image'}
               {#if selectedMedia && selectedMediaCatalogItem}
-                <MediaProviderDetail
-                  provider={selectedMediaCatalogItem}
-                  kind="image"
-                  {connections}
-                  {apiKeys}
-                  {settings}
-                  onBack={() => {
-                    selectedMedia = null
-                    navigate('media-image')
-                  }}
-                  onRefresh={loadData}
-                />
+                {#await loadView('media-detail') then { default: MediaProviderDetail }}
+                  <MediaProviderDetail
+                    provider={selectedMediaCatalogItem}
+                    kind="image"
+                    {connections}
+                    {apiKeys}
+                    {settings}
+                    onBack={() => {
+                      selectedMedia = null
+                      navigate('media-image')
+                    }}
+                    onRefresh={loadData}
+                  />
+                {/await}
               {:else}
-                <MediaKindView
-                  kind="image"
-                  {connections}
-                  {providerNodes}
-                  {apiKeys}
-                  {settings}
-                  {combos}
-                  onRefresh={loadData}
-                  onSelectProvider={(k, id) => navigateMediaProvider(k, id)}
-                />
+                {#await loadView('media-kind') then { default: MediaKindView }}
+                  <MediaKindView
+                    kind="image"
+                    {connections}
+                    {providerNodes}
+                    {apiKeys}
+                    {settings}
+                    {combos}
+                    onRefresh={loadData}
+                    onSelectProvider={(k, id) => navigateMediaProvider(k, id)}
+                  />
+                {/await}
               {/if}
             {:else if activeTab === 'media-tts'}
               {#if selectedMedia && selectedMediaCatalogItem}
-                <MediaProviderDetail
-                  provider={selectedMediaCatalogItem}
-                  kind="tts"
-                  {connections}
-                  {apiKeys}
-                  {settings}
-                  onBack={() => {
-                    selectedMedia = null
-                    navigate('media-tts')
-                  }}
-                  onRefresh={loadData}
-                />
+                {#await loadView('media-detail') then { default: MediaProviderDetail }}
+                  <MediaProviderDetail
+                    provider={selectedMediaCatalogItem}
+                    kind="tts"
+                    {connections}
+                    {apiKeys}
+                    {settings}
+                    onBack={() => {
+                      selectedMedia = null
+                      navigate('media-tts')
+                    }}
+                    onRefresh={loadData}
+                  />
+                {/await}
               {:else}
-                <MediaKindView
-                  kind="tts"
-                  {connections}
-                  {providerNodes}
-                  {apiKeys}
-                  {settings}
-                  {combos}
-                  onRefresh={loadData}
-                  onSelectProvider={(k, id) => navigateMediaProvider(k, id)}
-                />
+                {#await loadView('media-kind') then { default: MediaKindView }}
+                  <MediaKindView
+                    kind="tts"
+                    {connections}
+                    {providerNodes}
+                    {apiKeys}
+                    {settings}
+                    {combos}
+                    onRefresh={loadData}
+                    onSelectProvider={(k, id) => navigateMediaProvider(k, id)}
+                  />
+                {/await}
               {/if}
             {:else if activeTab === 'media-stt'}
               {#if selectedMedia && selectedMediaCatalogItem}
-                <MediaProviderDetail
-                  provider={selectedMediaCatalogItem}
-                  kind="stt"
-                  {connections}
-                  {apiKeys}
-                  {settings}
-                  onBack={() => {
-                    selectedMedia = null
-                    navigate('media-stt')
-                  }}
-                  onRefresh={loadData}
-                />
+                {#await loadView('media-detail') then { default: MediaProviderDetail }}
+                  <MediaProviderDetail
+                    provider={selectedMediaCatalogItem}
+                    kind="stt"
+                    {connections}
+                    {apiKeys}
+                    {settings}
+                    onBack={() => {
+                      selectedMedia = null
+                      navigate('media-stt')
+                    }}
+                    onRefresh={loadData}
+                  />
+                {/await}
               {:else}
-                <MediaKindView
-                  kind="stt"
-                  {connections}
-                  {providerNodes}
-                  {apiKeys}
-                  {settings}
-                  {combos}
-                  onRefresh={loadData}
-                  onSelectProvider={(k, id) => navigateMediaProvider(k, id)}
-                />
+                {#await loadView('media-kind') then { default: MediaKindView }}
+                  <MediaKindView
+                    kind="stt"
+                    {connections}
+                    {providerNodes}
+                    {apiKeys}
+                    {settings}
+                    {combos}
+                    onRefresh={loadData}
+                    onSelectProvider={(k, id) => navigateMediaProvider(k, id)}
+                  />
+                {/await}
               {/if}
             {:else if activeTab === 'media-video'}
               {#if selectedMedia && selectedMediaCatalogItem}
-                <MediaProviderDetail
-                  provider={selectedMediaCatalogItem}
-                  kind="video"
-                  {connections}
-                  {apiKeys}
-                  {settings}
-                  onBack={() => {
-                    selectedMedia = null
-                    navigate('media-video')
-                  }}
-                  onRefresh={loadData}
-                />
+                {#await loadView('media-detail') then { default: MediaProviderDetail }}
+                  <MediaProviderDetail
+                    provider={selectedMediaCatalogItem}
+                    kind="video"
+                    {connections}
+                    {apiKeys}
+                    {settings}
+                    onBack={() => {
+                      selectedMedia = null
+                      navigate('media-video')
+                    }}
+                    onRefresh={loadData}
+                  />
+                {/await}
               {:else}
-                <MediaKindView
-                  kind="video"
-                  {connections}
-                  {providerNodes}
-                  {apiKeys}
-                  {settings}
-                  {combos}
-                  onRefresh={loadData}
-                  onSelectProvider={(k, id) => navigateMediaProvider(k, id)}
-                />
+                {#await loadView('media-kind') then { default: MediaKindView }}
+                  <MediaKindView
+                    kind="video"
+                    {connections}
+                    {providerNodes}
+                    {apiKeys}
+                    {settings}
+                    {combos}
+                    onRefresh={loadData}
+                    onSelectProvider={(k, id) => navigateMediaProvider(k, id)}
+                  />
+                {/await}
               {/if}
             {:else if activeTab === 'media-systemone'}
               {#if selectedMedia && selectedMediaCatalogItem}
-                <MediaProviderDetail
-                  provider={selectedMediaCatalogItem}
-                  kind={selectedMedia.kind as any}
-                  {connections}
-                  {apiKeys}
-                  {settings}
-                  onBack={() => {
-                    selectedMedia = null
-                    navigate('media-systemone')
-                  }}
-                  onRefresh={loadData}
-                />
+                {#await loadView('media-detail') then { default: MediaProviderDetail }}
+                  <MediaProviderDetail
+                    provider={selectedMediaCatalogItem}
+                    kind={selectedMedia.kind as any}
+                    {connections}
+                    {apiKeys}
+                    {settings}
+                    onBack={() => {
+                      selectedMedia = null
+                      navigate('media-systemone')
+                    }}
+                    onRefresh={loadData}
+                  />
+                {/await}
               {:else}
-                <MediaKindView
-                  kind="systemone"
-                  {connections}
-                  {providerNodes}
-                  {apiKeys}
-                  {settings}
-                  {combos}
-                  onRefresh={loadData}
-                  onSelectProvider={(k, id) => navigateMediaProvider(k, id)}
-                />
+                {#await loadView('media-kind') then { default: MediaKindView }}
+                  <MediaKindView
+                    kind="systemone"
+                    {connections}
+                    {providerNodes}
+                    {apiKeys}
+                    {settings}
+                    {combos}
+                    onRefresh={loadData}
+                    onSelectProvider={(k, id) => navigateMediaProvider(k, id)}
+                  />
+                {/await}
               {/if}
             {:else if activeTab === 'media-web'}
               {#if selectedMedia && selectedMediaCatalogItem}
-                <MediaProviderDetail
-                  provider={selectedMediaCatalogItem}
-                  kind={selectedMedia.kind as any}
-                  {connections}
-                  {apiKeys}
-                  {settings}
-                  onBack={() => {
-                    selectedMedia = null
-                    navigate('media-web')
-                  }}
-                  onRefresh={loadData}
-                />
+                {#await loadView('media-detail') then { default: MediaProviderDetail }}
+                  <MediaProviderDetail
+                    provider={selectedMediaCatalogItem}
+                    kind={selectedMedia.kind as any}
+                    {connections}
+                    {apiKeys}
+                    {settings}
+                    onBack={() => {
+                      selectedMedia = null
+                      navigate('media-web')
+                    }}
+                    onRefresh={loadData}
+                  />
+                {/await}
               {:else}
-                <MediaWebView
-                  {connections}
-                  {combos}
-                  {settings}
-                  onRefresh={loadData}
-                  onSelectProvider={(kind, id) => navigateMediaProvider(kind, id)}
-                />
+                {#await loadView('media-web') then { default: MediaWebView }}
+                  <MediaWebView
+                    {connections}
+                    {combos}
+                    {settings}
+                    onRefresh={loadData}
+                    onSelectProvider={(kind, id) => navigateMediaProvider(kind, id)}
+                  />
+                {/await}
               {/if}
             {:else if activeTab === 'proxy-pools'}
-              <ProxyPoolsView />
+              {#await loadView('proxy-pools') then { default: ProxyPoolsView }}
+                <ProxyPoolsView />
+              {/await}
             {:else if activeTab === 'model-breakers'}
-              <ModelBreakerView />
+              {#await loadView('model-breakers') then { default: ModelBreakerView }}
+                <ModelBreakerView />
+              {/await}
             {:else if activeTab === 'skills'}
-              <SkillsView />
+              {#await loadView('skills') then { default: SkillsView }}
+                <SkillsView />
+              {/await}
             {:else if activeTab === 'console-log' || activeTab === 'terminal'}
-              <TerminalView />
+              {#await loadView('terminal') then { default: TerminalView }}
+                <TerminalView />
+              {/await}
             {:else if activeTab === 'settings'}
-              <ProfileSettingsView {settings} onRefresh={loadData} />
+              {#await loadView('settings') then { default: ProfileSettingsView }}
+                <ProfileSettingsView {settings} onRefresh={loadData} />
+              {/await}
             {:else if activeTab === 'security'}
-              <SecurityPanel />
+              {#await loadView('security') then { default: SecurityPanel }}
+                <SecurityPanel />
+              {/await}
             {:else if activeTab === 'plans'}
-              <PlansView />
+              {#await loadView('plans') then { default: PlansView }}
+                <PlansView />
+              {/await}
             {:else if activeTab === 'jailbreak'}
-              <JailbreakView />
+              {#await loadView('jailbreak') then { default: JailbreakView }}
+                <JailbreakView />
+              {/await}
             {/if}
           {/if}
         </div>

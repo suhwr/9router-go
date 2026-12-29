@@ -105,6 +105,11 @@
           return
         }
         hasPassword = !!data.hasPassword
+        // Resume the 2FA step if the browser tab was killed/reloaded while
+        // the user switched to their authenticator app on a low-end phone.
+        if (data.totpPending === true) {
+          totpRequired = true
+        }
         // The wizard applies only on a fresh install opened from the machine
         // itself: no stored hash, no INITIAL_PASSWORD, loopback peer. A remote
         // browser on a fresh install sees the normal login (the server refuses
@@ -187,19 +192,27 @@
     resetHint?: string
     mustChangePassword?: boolean
     totpRequired?: boolean
+    totpPendingExpired?: boolean
   }
 
   async function handleSubmit(e: SubmitEvent) {
     e.preventDefault()
-    if (!password.trim() || isLoading || retryAfter > 0) return
-    if (totpRequired && !totpCode.trim()) return
+    if (isLoading || retryAfter > 0) return
+    const normalizedCode = totpCode.trim().replace(/\s+/g, '')
+    // On step 2 after a tab reload, password may be empty because the server
+    // holds the verified password step in an HttpOnly pending cookie.
+    if (totpRequired) {
+      if (!normalizedCode) return
+    } else if (!password.trim()) {
+      return
+    }
 
     isLoading = true
     errorMessage = ''
     resetHint = ''
 
     try {
-      const res = await api.login(password, undefined, totpCode.trim() || undefined)
+      const res = await api.login(password, undefined, normalizedCode || undefined)
       if (res.success) {
         if (onSuccess) {
           onSuccess()
@@ -217,6 +230,11 @@
         // the local host (or set INITIAL_PASSWORD) before retrying.
         mustChange = true
         errorMessage = err instanceof Error ? err.message : 'Default password must be changed before remote access.'
+      } else if (failure?.totpPendingExpired) {
+        totpRequired = false
+        totpCode = ''
+        errorMessage = err instanceof Error ? err.message : 'Your password check expired. Enter your password again.'
+        tick().then(focusPasswordField)
       } else {
         errorMessage = err instanceof Error ? err.message : 'Invalid password'
         if (typeof failure?.retryAfter === 'number') retryAfter = failure.retryAfter
@@ -369,7 +387,7 @@
       class="absolute inset-0 bg-cover bg-center bg-no-repeat transition-all duration-700"
       style:background-image="url({loginBgUrl})"
     ></div>
-    <div class="absolute inset-0 bg-black/60 backdrop-blur-[1px] pointer-events-none" aria-hidden="true"></div>
+    <div class="absolute inset-0 bg-black/60 sm:backdrop-blur-[1px] pointer-events-none" aria-hidden="true"></div>
   {:else}
     <div class="landing-grid absolute inset-0 pointer-events-none" aria-hidden="true"></div>
   {/if}
@@ -382,7 +400,7 @@
       </div>
     {:else}
       <div class="text-center mb-8 flex flex-col items-center">
-        <div class="size-14 rounded-2xl {loginBgBlur ? 'bg-surface/80 backdrop-blur-md border border-white/20' : 'bg-surface border border-border-subtle shadow-[var(--shadow-warm)]'} flex items-center justify-center p-2.5 mb-4 overflow-hidden">
+        <div class="size-14 rounded-2xl {loginBgBlur ? 'bg-surface/90 sm:bg-surface/80 sm:backdrop-blur-md border border-white/20' : 'bg-surface border border-border-subtle shadow-[var(--shadow-warm)]'} flex items-center justify-center p-2.5 mb-4 overflow-hidden">
           <img
             src={displayBrandLogo}
             alt={displayBrandName}
@@ -413,7 +431,7 @@
         </p>
       </div>
 
-      <div class="{loginCardStyle === 'bordered' ? 'bg-surface/90 border-2 border-primary/40 shadow-2xl backdrop-blur-xl' : loginCardStyle === 'solid' ? 'bg-surface border border-border shadow-xl' : loginBgBlur ? 'bg-surface/85 backdrop-blur-xl border border-white/15 shadow-2xl' : 'bg-surface border border-border-subtle shadow-[var(--shadow-soft)]'} rounded-[16px] p-6 transition-all relative">
+      <div class="{loginCardStyle === 'bordered' ? 'bg-surface/95 sm:bg-surface/90 border-2 border-primary/40 shadow-2xl sm:backdrop-blur-xl' : loginCardStyle === 'solid' ? 'bg-surface border border-border shadow-xl' : loginBgBlur ? 'bg-surface/95 sm:bg-surface/85 sm:backdrop-blur-xl border border-white/15 shadow-2xl' : 'bg-surface border border-border-subtle shadow-[var(--shadow-soft)]'} rounded-[16px] p-6 transition-all relative">
         {#if firstRun}
           {#if setupStep === 'password'}
             <form onsubmit={handleSetupSubmit} class="flex flex-col gap-4">
@@ -577,6 +595,10 @@
                 id="login-totp"
                 type="text"
                 autocomplete="one-time-code"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck={false}
+                placeholder="6-digit code or backup code"
                 bind:value={totpCode}
                 required
                 data-login-focus
@@ -587,7 +609,7 @@
                 {#if ssoCodeStep}
                   Your SSO account is confirmed. This gateway also asks for its own code.
                 {:else}
-                  Your password is correct. Enter the code from your authenticator app to finish.
+                  Your password is confirmed for 5 minutes. You can switch to your authenticator app safely.
                 {/if}
               </p>
               {#if errorMessage}
@@ -607,6 +629,7 @@
             <button
               type="button"
               onclick={() => {
+                if (!ssoCodeStep) void api.cancelLoginPending()
                 ssoCodeStep = false
                 totpRequired = false
                 errorMessage = ''

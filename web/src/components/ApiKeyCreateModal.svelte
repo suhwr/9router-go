@@ -212,7 +212,7 @@
 <!-- MODAL: Create API Key -->
 {#if isOpen}
   <div
-    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4"
     onclick={(e) => {
       // Clicking the backdrop closes, matching every other overlay on this
       // dashboard (Tunnel Settings below). The handler sits on the backdrop
@@ -449,7 +449,7 @@
 <!-- MODAL: Bulk Keys Created -->
 {#if bulkKeyResults.length > 0}
   <div
-    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4"
     onclick={(e) => {
       if (e.target === e.currentTarget) {
         bulkKeyResults = []
@@ -528,7 +528,7 @@
 
 {#if newlyCreatedKey}
   <div
-    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4"
     onclick={(e) => {
       if (e.target === e.currentTarget) newlyCreatedKey = null
     }}

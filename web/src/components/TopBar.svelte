@@ -98,7 +98,10 @@
 
   $effect(() => {
     refreshNotifications()
-    const timer = setInterval(refreshNotifications, 30_000)
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      refreshNotifications()
+    }, 30_000)
     return () => clearInterval(timer)
   })
 

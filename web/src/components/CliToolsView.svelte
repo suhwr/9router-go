@@ -790,7 +790,7 @@
 {#if selectedTool}
   {@const status = getToolStatus(selectedTool.id)}
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
     onclick={(e) => {
       if (e.target === e.currentTarget) selectedTool = null
     }}

@@ -531,6 +531,8 @@ export interface LoginResponse {
   remainingBeforeLock?: number
   /** Set when the password verified but the TOTP second factor rejected the code. */
   totpRequired?: boolean
+  /** Set when the server-side pending-TOTP cookie expired before the code was sent. */
+  totpPendingExpired?: boolean
 }
 
 // TOTP second factor for dashboard login (issue #2663).

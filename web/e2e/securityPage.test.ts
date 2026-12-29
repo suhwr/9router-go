@@ -146,9 +146,23 @@ describe('security page', () => {
     await code.fill('000000')
     await visitor.getByRole('button', { name: 'Finish sign-in' }).click()
     await visitor.getByRole('alert').getByText('Invalid authenticator code').waitFor()
-    await visitor.getByRole('button', { name: 'Back to password' }).click()
-    await visitor.getByRole('button', { name: 'Login', exact: true }).click()
 
+    // Simulate a low-end phone closing/reloading the tab while switching to an
+    // authenticator app: /login must resume on the code step without re-typing
+    // the password.
+    await visitor.reload()
+    await code.waitFor()
+    expect(await visitor.locator('#login-password').count()).toBe(0)
+
+    // Going back cancels the pending step cleanly so password login works again.
+    await visitor.getByRole('button', { name: 'Back to password' }).click()
+    await visitor.locator('#login-password').fill(PASSWORD)
+    await visitor.getByRole('button', { name: 'Login', exact: true }).click()
+    await code.waitFor()
+
+    // Reload once more and finish sign-in with only the backup code (no password in memory).
+    await visitor.reload()
+    await code.waitFor()
     await code.fill(backupCode)
     await visitor.getByRole('button', { name: 'Finish sign-in' }).click()
     await visitor.waitForURL('**/dashboard/**')

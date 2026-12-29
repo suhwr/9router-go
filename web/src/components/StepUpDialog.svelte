@@ -42,7 +42,7 @@
       const res = await fetch('/api/auth/step-up', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password, totpCode: totpCode.trim() }),
+        body: JSON.stringify({ password, totpCode: totpCode.trim().replace(/\s+/g, '') }),
       })
       if (res.ok) {
         finish(true)
@@ -120,6 +120,10 @@
             id="step-up-totp"
             type="text"
             autocomplete="one-time-code"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck={false}
+            placeholder="6-digit code or backup code"
             required
             bind:value={totpCode}
             class={fieldClass}

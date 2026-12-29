@@ -119,6 +119,7 @@ const authEndpoints = {
     let remainingBeforeLock: number | undefined
     let mustChangePassword = false
     let totpRequired = false
+    let totpPendingExpired = false
     try {
       const errJson = await res.json()
       errText = errJson.error?.message || errJson.error || errJson.message || errText
@@ -128,18 +129,23 @@ const authEndpoints = {
       if (typeof errJson.remainingBeforeLock === 'number') remainingBeforeLock = errJson.remainingBeforeLock
       if (errJson.mustChangePassword === true) mustChangePassword = true
       if (errJson.totpRequired === true) totpRequired = true
+      if (errJson.totpPendingExpired === true) totpPendingExpired = true
     } catch {}
     const err = new Error(errText) as Error &
       Pick<
         LoginResponse,
-        'retryAfter' | 'resetHint' | 'remainingBeforeLock' | 'mustChangePassword' | 'totpRequired'
+        'retryAfter' | 'resetHint' | 'remainingBeforeLock' | 'mustChangePassword' | 'totpRequired' | 'totpPendingExpired'
       >
     err.retryAfter = retryAfter
     err.resetHint = resetHint
     err.remainingBeforeLock = remainingBeforeLock
     err.mustChangePassword = mustChangePassword
     err.totpRequired = totpRequired
+    err.totpPendingExpired = totpPendingExpired
     throw err
+  },
+  cancelLoginPending: async (): Promise<void> => {
+    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {})
   },
   /** Second step of an SSO login on a gateway that has its own authenticator. */
   finishSsoLogin: async (totpCode: string): Promise<void> => {

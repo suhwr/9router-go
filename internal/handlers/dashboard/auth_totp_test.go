@@ -299,3 +299,115 @@ func TestHandleAuthTotpDisableWithBackupCode(t *testing.T) {
 		t.Fatalf("expected disabled, got %v", status)
 	}
 }
+
+// On a low-end phone, leaving the browser to read an authenticator app often
+// closes/reloads the login tab. The HttpOnly pending cookie lets the page
+// resume straight on the code step without re-typing the password, accepts
+// spaces copied from authenticator apps, and is single-use.
+func TestHandleAuthLogin_PendingCookieSurvivesTabReload(t *testing.T) {
+	authTestEnv(t)
+	auth.ResetLoginLimiter()
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+	storePassword(t, repo, "s3cret-pass")
+	h := NewDashboardHandler(repo)
+
+	secret, _, _, err := auth.TotpStartSetup(repo)
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	initCode, _ := auth.TotpCode(secret, time.Now())
+	if !auth.TotpEnable(repo, initCode) {
+		t.Fatal("enable totp failed")
+	}
+
+	// Step 1: password only -> 401 totpRequired + HttpOnly pending cookie.
+	step1 := postLogin(t, h, "s3cret-pass")
+	if step1.Code != http.StatusUnauthorized {
+		t.Fatalf("step 1 status = %d, want 401: %s", step1.Code, step1.Body.String())
+	}
+	var pending *http.Cookie
+	for _, c := range step1.Result().Cookies() {
+		if c.Name == loginPendingCookie && c.Value != "" {
+			pending = c
+		}
+	}
+	if pending == nil || !pending.HttpOnly {
+		t.Fatalf("expected HttpOnly %s cookie, got %+v", loginPendingCookie, pending)
+	}
+
+	// Reload: GET /api/auth/status with the pending cookie reports totpPending=true.
+	statusReq := httptest.NewRequest(http.MethodGet, "/api/auth/status", nil)
+	statusReq.AddCookie(pending)
+	statusRec := httptest.NewRecorder()
+	h.HandleAuthStatus(statusRec, statusReq)
+	var statusBody map[string]any
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusBody); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if statusBody["totpPending"] != true {
+		t.Fatalf("totpPending = %v, want true", statusBody["totpPending"])
+	}
+
+	// Logout/back clears and revokes the pending cookie without needing a new public route.
+	cancelReq := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	cancelReq.AddCookie(pending)
+	cancelRec := httptest.NewRecorder()
+	h.HandleAuthLogout(cancelRec, cancelReq)
+	if cancelRec.Code != http.StatusOK {
+		t.Fatalf("cancel status = %d, want 200", cancelRec.Code)
+	}
+	if auth.PendingClaims(pending.Value) != nil {
+		t.Fatal("cancelled pending token must be revoked")
+	}
+
+	// Fresh Step 1, then Step 2 with empty password and spaced 6-digit code.
+	step1b := postLogin(t, h, "s3cret-pass")
+	pending = nil
+	for _, c := range step1b.Result().Cookies() {
+		if c.Name == loginPendingCookie && c.Value != "" {
+			pending = c
+		}
+	}
+	if pending == nil {
+		t.Fatal("missing pending cookie on second step 1")
+	}
+	liveCode, _ := auth.TotpCode(secret, time.Now())
+	spacedCode := liveCode[:3] + " " + liveCode[3:]
+	step2Req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"password":"","totpCode":`+mustJSON(t, spacedCode)+`}`))
+	step2Req.AddCookie(pending)
+	step2Rec := httptest.NewRecorder()
+	h.HandleAuthLogin(step2Rec, step2Req)
+	if step2Rec.Code != http.StatusOK || !sessionCookieName(step2Rec) {
+		t.Fatalf("step 2 with pending cookie = %d (cookie=%v): %s", step2Rec.Code, sessionCookieName(step2Rec), step2Rec.Body.String())
+	}
+
+	// Replaying the spent pending cookie must fail with totpPendingExpired.
+	replayReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"password":"","totpCode":`+mustJSON(t, liveCode)+`}`))
+	replayReq.AddCookie(pending)
+	replayRec := httptest.NewRecorder()
+	h.HandleAuthLogin(replayRec, replayReq)
+	if replayRec.Code != http.StatusUnauthorized || !strings.Contains(replayRec.Body.String(), `"totpPendingExpired":true`) {
+		t.Fatalf("replayed pending cookie = %d %s, want 401 totpPendingExpired", replayRec.Code, replayRec.Body.String())
+	}
+
+	// A pending cookie minted before a password change must be invalidated immediately.
+	step1c := postLogin(t, h, "s3cret-pass")
+	var preResetPending *http.Cookie
+	for _, c := range step1c.Result().Cookies() {
+		if c.Name == loginPendingCookie && c.Value != "" {
+			preResetPending = c
+		}
+	}
+	if preResetPending == nil {
+		t.Fatal("missing pending cookie before password reset")
+	}
+	storePassword(t, repo, "new-rotated-pass")
+	postResetReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"password":"","totpCode":`+mustJSON(t, liveCode)+`}`))
+	postResetReq.AddCookie(preResetPending)
+	postResetRec := httptest.NewRecorder()
+	h.HandleAuthLogin(postResetRec, postResetReq)
+	if postResetRec.Code != http.StatusUnauthorized || !strings.Contains(postResetRec.Body.String(), `"totpPendingExpired":true`) {
+		t.Fatalf("pending cookie survived password reset = %d %s, want 401 totpPendingExpired", postResetRec.Code, postResetRec.Body.String())
+	}
+}

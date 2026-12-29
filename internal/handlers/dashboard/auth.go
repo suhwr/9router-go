@@ -23,6 +23,47 @@ const resetHint = "Forgot password? Run `9router-go reset-password` on the machi
 // hold in memory: two passwords and a code fit many times over.
 const maxLoginBodyBytes = 16 << 10
 
+const (
+	loginPendingCookie = "9router_login_pending"
+	loginPendingTTL    = 5 * time.Minute
+)
+
+func setLoginPendingCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     loginPendingCookie,
+		Value:    value,
+		Path:     "/api/auth",
+		HttpOnly: true,
+		Secure:   auth.SecureCookie(r),
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   maxAge,
+	})
+}
+
+func readLoginPendingToken(r *http.Request) string {
+	c, err := r.Cookie(loginPendingCookie)
+	if err != nil || c == nil {
+		return ""
+	}
+	return strings.TrimSpace(c.Value)
+}
+
+func hasValidLoginPending(r *http.Request) bool {
+	token := readLoginPendingToken(r)
+	if token == "" {
+		return false
+	}
+	claims := auth.PendingClaims(token)
+	return claims != nil && !claims.Oidc && !claims.Saml
+}
+
+func clearLoginPending(w http.ResponseWriter, r *http.Request) {
+	if token := readLoginPendingToken(r); token != "" {
+		auth.RevokeToken(token)
+	}
+	setLoginPendingCookie(w, r, "", -1)
+}
+
 // HandleAuthLogin handles POST /api/auth/login: verify the dashboard password
 // and issue the session cookie. Mirrors upstream
 // src/app/api/auth/login/route.js: progressive per-client lockout (429 +
@@ -88,6 +129,73 @@ func (h *DashboardHandler) HandleAuthLogin(w http.ResponseWriter, r *http.Reques
 	}
 	defer done()
 
+	// Step 2 resume: a low-end device often closes/reloads the browser tab
+	// while the operator switches to an authenticator app. When the password
+	// was already verified into a short-lived HttpOnly pending cookie, let the
+	// code finish sign-in without re-typing the password.
+	if payload.Password == "" && strings.TrimSpace(payload.TotpCode) != "" {
+		// Re-read the epoch before accepting a pending cookie so a password
+		// reset from another process invalidates any in-flight step-1 token.
+		h.refreshSessionEpoch()
+		pendingToken := readLoginPendingToken(r)
+		pendingClaims := auth.PendingClaims(pendingToken)
+		if pendingClaims == nil || pendingClaims.Oidc || pendingClaims.Saml {
+			clearLoginPending(w, r)
+			noStore(w)
+			handlerutil.WriteJSON(w, http.StatusUnauthorized, map[string]any{
+				"error":              "Your password check expired. Enter your password again.",
+				"totpPendingExpired": true,
+			})
+			return
+		}
+		if mustChangeDefaultPassword(r, raw) {
+			clearLoginPending(w, r)
+			noStore(w)
+			handlerutil.WriteJSON(w, http.StatusForbidden, map[string]any{
+				"success": false,
+				"error": "Default password must be changed before remote access. " +
+					"Change it from the local machine (or set INITIAL_PASSWORD).",
+				"mustChangePassword": true,
+			})
+			return
+		}
+		if !auth.TotpEnabled(h.Repo) || !auth.TotpVerifyLogin(h.Repo, payload.TotpCode) {
+			remaining := auth.RecordLoginFail(ip)
+			if locked, retryAfter := auth.LoginLocked(ip); locked {
+				clearLoginPending(w, r)
+				h.RecordLogin(r, http.StatusTooManyRequests, "")
+				writeLoginLocked(w, retryAfter)
+				return
+			}
+			h.RecordLogin(r, http.StatusUnauthorized, "")
+			noStore(w)
+			handlerutil.WriteJSON(w, http.StatusUnauthorized, map[string]any{
+				"error":               "Invalid authenticator code. " + strconv.Itoa(remaining) + " attempt(s) left before lockout.",
+				"remainingBeforeLock": remaining,
+				"totpRequired":        true,
+			})
+			return
+		}
+		auth.RecordLoginSuccess(ip)
+		clearLoginPending(w, r)
+		h.refreshSessionEpoch()
+		ttl := auth.SessionTTL(h.Repo)
+		token, err := auth.Sign(auth.Secret(), time.Now(), ttl)
+		if err != nil {
+			writePlainError(w, http.StatusInternalServerError, "Failed to create session")
+			return
+		}
+		auth.SetCookie(w, r, token, ttl)
+		auth.GrantStepUp(w, r, token)
+		h.RecordLogin(r, http.StatusOK, token)
+		noStore(w)
+		handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
+			"success":            true,
+			"mustChangePassword": false,
+		})
+		return
+	}
+
 	if h.verifyDashboardPassword(payload.Password) {
 		// The fresh-install guard runs before ANY post-login branch: a remote
 		// caller on the well-known default must not sidestep it by posting
@@ -109,6 +217,14 @@ func (h *DashboardHandler) HandleAuthLogin(w http.ResponseWriter, r *http.Reques
 		// password (revoking all sessions) without the second factor.
 		totpOn := auth.TotpEnabled(h.Repo)
 		if totpOn && strings.TrimSpace(payload.TotpCode) == "" {
+			// Refresh epoch before minting so the pending token binds to the
+			// current password fingerprint and dies on any password change.
+			h.refreshSessionEpoch()
+			// Mint a short-lived HttpOnly pending cookie so switching to an
+			// authenticator app on a low-end phone survives a tab reload.
+			if pendingToken, err := auth.SignPending(auth.SessionClaims{}, time.Now(), loginPendingTTL); err == nil {
+				setLoginPendingCookie(w, r, pendingToken, int(loginPendingTTL.Seconds()))
+			}
 			// The page does not know yet that a code is needed. Nothing was
 			// guessed, so the lockout count stays as it is.
 			h.RecordLogin(r, http.StatusUnauthorized, "")
@@ -122,6 +238,7 @@ func (h *DashboardHandler) HandleAuthLogin(w http.ResponseWriter, r *http.Reques
 		if totpOn && !auth.TotpVerifyLogin(h.Repo, payload.TotpCode) {
 			remaining := auth.RecordLoginFail(ip)
 			if locked, retryAfter := auth.LoginLocked(ip); locked {
+				clearLoginPending(w, r)
 				h.RecordLogin(r, http.StatusTooManyRequests, "")
 				writeLoginLocked(w, retryAfter)
 				return
@@ -136,6 +253,7 @@ func (h *DashboardHandler) HandleAuthLogin(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		auth.RecordLoginSuccess(ip)
+		clearLoginPending(w, r)
 		// `9router-go reset-password` writes the store from another process.
 		// Re-reading the epoch here drops every session from before the reset.
 		h.refreshSessionEpoch()
@@ -206,6 +324,7 @@ func (h *DashboardHandler) HandleAuthLogout(w http.ResponseWriter, r *http.Reque
 	// Audit the logout before clearing the cookie: the actor is read from the
 	// session that is about to disappear.
 	h.RecordLogout(r)
+	clearLoginPending(w, r)
 	auth.RevokeRequestSession(r)
 	auth.ClearCookie(w, r)
 	noStore(w)
@@ -215,6 +334,7 @@ func (h *DashboardHandler) HandleAuthLogout(w http.ResponseWriter, r *http.Reque
 // HandleAuthStatus handles GET /api/auth/status (upstream parity).
 func (h *DashboardHandler) HandleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	raw := settingsOrEmpty(h)
+	h.refreshSessionEpoch()
 	claims := auth.SessionClaimSet(r)
 	displayName, loginMethod := "Password user", "Password"
 	var oidcName, oidcEmail, samlName, samlEmail *string
@@ -251,6 +371,7 @@ func (h *DashboardHandler) HandleAuthStatus(w http.ResponseWriter, r *http.Reque
 		"displayName":                  displayName,
 		"loginMethod":                  loginMethod,
 		"authenticated":                claims != nil,
+		"totpPending":                  claims == nil && auth.TotpEnabled(h.Repo) && hasValidLoginPending(r),
 		"oidcName":                     oidcName,
 		"oidcEmail":                    oidcEmail,
 		"oidcLogin":                    oidcLogin,

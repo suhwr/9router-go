@@ -1371,7 +1371,7 @@
 <!-- MODAL: Create API Key -->
 {#if isCreateKeyOpen}
   <div
-    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4"
     onclick={(e) => {
       // Clicking the backdrop closes, matching every other overlay on this
       // dashboard (Tunnel Settings below). The handler sits on the backdrop
@@ -1608,7 +1608,7 @@
 <!-- MODAL: Bulk Keys Created -->
 {#if bulkKeyResults.length > 0}
   <div
-    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4"
     onclick={(e) => {
       if (e.target === e.currentTarget) {
         bulkKeyResults = []
@@ -1686,7 +1686,7 @@
 
 {#if newlyCreatedKey}
   <div
-    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4"
     role="dialog"
     aria-modal="true"
     aria-labelledby="new-key-title"
@@ -1755,7 +1755,7 @@
        starts inside the panel — a Toggle, a select, a drag that ends on the
        backdrop — does not close the modal on its way out. -->
   <div
-    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4"
     onclick={(e) => {
       if (e.target === e.currentTarget) showTunnelSettingsModal = false
     }}
@@ -2580,7 +2580,7 @@
 <!-- MODAL: Disable Cloudflare Tunnel -->
 {#if showDisableTunnelModal}
   <div
-    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4"
     onclick={(e) => {
       if (e.target === e.currentTarget) showDisableTunnelModal = false
     }}
@@ -2622,7 +2622,7 @@
 <!-- MODAL: Disable Tailscale -->
 {#if showDisableTailscaleModal}
   <div
-    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4"
     onclick={(e) => {
       if (e.target === e.currentTarget) showDisableTailscaleModal = false
     }}
