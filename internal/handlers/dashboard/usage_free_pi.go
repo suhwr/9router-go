@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"strings"
 
+	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/providers"
 )
 
@@ -67,7 +68,7 @@ func fetchFreePiUsage(ctx context.Context, apiKey, baseURL string) usageResult {
 
 	resp, err := usageHTTPClient.Do(req)
 	if err != nil {
-		return usageResult{message: fmt.Sprintf("free-pi: %v", err)}
+		return usageResult{message: fmt.Sprintf("free-pi: %v", handlerutil.RedactURLError(err))}
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -182,9 +183,9 @@ func freePiFetchModelsFromClientVersion(ctx context.Context, apiKey string, psd 
 	}
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := usageHTTPClient.Do(req)
+	resp, err := defaultProbeClient().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("free-pi models: %w", err)
+		return nil, fmt.Errorf("free-pi models: %w", handlerutil.RedactURLError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 

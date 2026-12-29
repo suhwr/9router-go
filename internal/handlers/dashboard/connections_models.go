@@ -13,6 +13,7 @@ import (
 	"9router/proxy/internal/handlers/chat"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/providers"
+	"9router/proxy/internal/proxy"
 	"9router/proxy/internal/proxy/executor"
 	"9router/proxy/internal/updater"
 )
@@ -86,9 +87,14 @@ func (h *DashboardHandler) writeConnectionModels(w http.ResponseWriter, r *http.
 		AccessToken          string         `json:"accessToken"`
 		RefreshToken         string         `json:"refreshToken"`
 		ProviderSpecificData map[string]any `json:"providerSpecificData"`
+		AllowPrivate         bool           `json:"allowPrivateNetworking"`
 	}
 	if conn.Data != "" {
 		_ = json.Unmarshal([]byte(conn.Data), &connData)
+	}
+	r = allowLocalProbe(r, conn.Provider)
+	if connData.AllowPrivate {
+		r = r.WithContext(proxy.WithAllowPrivateNetworking(r.Context()))
 	}
 	// The Zed catalogue branch reads the same fields through a named type.
 	zedData := &zedConnectionData{

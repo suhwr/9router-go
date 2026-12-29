@@ -58,8 +58,9 @@ func (h *DashboardHandler) HandleProxyTest(w http.ResponseWriter, r *http.Reques
 
 	tr := proxy.NewSafeTransportForProxy(parsed.String())
 	client := &http.Client{
-		Transport: tr,
-		Timeout:   timeout,
+		Transport:     tr,
+		Timeout:       timeout,
+		CheckRedirect: checkProbeRedirect,
 	}
 	started := time.Now()
 	req, err := handlerutil.NewOutboundRequest(r.Context(), http.MethodHead, testURL, nil)
@@ -71,7 +72,7 @@ func (h *DashboardHandler) HandleProxyTest(w http.ResponseWriter, r *http.Reques
 
 	resp, err := client.Do(req)
 	if err != nil {
-		handlerutil.WriteJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		handlerutil.WriteJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": handlerutil.RedactURLError(err).Error()})
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()

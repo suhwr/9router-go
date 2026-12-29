@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -38,7 +39,7 @@ func logProxyOnce(poolID, proxyURLStr, proxyType string) {
 	if proxyType == "" {
 		proxyType = "http"
 	}
-	log.Debug("proxy", "routing requests via proxy pool", "pool", poolID, "url", proxyURLStr, "type", proxyType)
+	log.Debug("proxy", "routing requests via proxy pool", "pool", poolID, "url", redactProxyURL(proxyURLStr), "type", proxyType)
 }
 
 func (h *ChatHandler) GetClientForConnection(connData *ConnectionData) (*http.Client, error) {
@@ -168,7 +169,7 @@ func (h *ChatHandler) getClientForConnection(connData *ConnectionData) (*http.Cl
 			// resolves no usable URL, is exactly that case: an empty or
 			// discarded URL would otherwise go straight out from the real
 			// address while the dashboard shows it proxied (#4333).
-			log.Error("proxy", "strict proxy enabled but none resolved", "pool", connData.ProxyPoolID, "proxyUrl", connData.ConnectionProxyURL)
+			log.Error("proxy", "strict proxy enabled but none resolved", "pool", connData.ProxyPoolID, "proxyUrl", redactProxyURL(connData.ConnectionProxyURL))
 			return nil, fmt.Errorf("%w: the connection enables a proxy but resolves none", internalproxy.ErrStrictProxyRequired)
 		}
 		return h.Client, nil
@@ -177,10 +178,12 @@ func (h *ChatHandler) getClientForConnection(connData *ConnectionData) (*http.Cl
 
 	parsedURL, err := url.Parse(proxyURLStr)
 	if err == nil && (parsedURL.Scheme == "" || parsedURL.Host == "") {
-		err = fmt.Errorf("no scheme or host in %q", proxyURLStr)
+		err = errors.New("no scheme or host")
 	}
 	if err != nil {
-		log.Warn("proxy", "invalid proxy pool url", "pool", connData.ProxyPoolID, "url", proxyURLStr, "error", err)
+		// The parse error quotes the address, password included, so it stays out.
+		safeURL := redactProxyURL(proxyURLStr)
+		log.Warn("proxy", "invalid proxy pool url", "pool", connData.ProxyPoolID, "url", safeURL)
 		// The operator named a proxy and the transport cannot dial it. Under a
 		// strict connection that is a refusal, not a reason to leave directly.
 		if connData.ProxyPoolID != "" {
@@ -189,8 +192,8 @@ func (h *ChatHandler) getClientForConnection(connData *ConnectionData) (*http.Cl
 			return nil, fmt.Errorf("proxy pool %q has an unparseable url", connData.ProxyPoolID)
 		}
 		if strictProxy {
-			log.Error("proxy", "strict proxy enabled but proxy url invalid", "url", proxyURLStr)
-			return nil, fmt.Errorf("%w: unparseable proxy url %q", internalproxy.ErrStrictProxyRequired, proxyURLStr)
+			log.Error("proxy", "strict proxy enabled but proxy url invalid", "url", safeURL)
+			return nil, fmt.Errorf("%w: unparseable proxy url %q", internalproxy.ErrStrictProxyRequired, safeURL)
 		}
 		return h.Client, nil
 	}

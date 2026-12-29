@@ -3,9 +3,11 @@ package handlerutil
 import (
 	"context"
 	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -418,5 +420,25 @@ func TestContextHelpers_SessionAndBeta(t *testing.T) {
 	}
 	if got := GetClientAnthropicVersion(ctxEmpty); got != "" {
 		t.Errorf("empty version GetClientAnthropicVersion = %q, want empty", got)
+	}
+}
+
+func TestRedactURLErrorKeepsIdentityAndDropsCredentials(t *testing.T) {
+	cause := errors.New("connection refused")
+	for in, want := range map[string]string{
+		"https://h.example/v1/m?key=abc&alt=sse": "https://h.example/v1/m?***",
+		"https://user:pw@h.example/v1":           "https://***@h.example/v1",
+		"https://h.example/@scope/pkg":           "https://h.example/@scope/pkg",
+	} {
+		got := fmt.Errorf("upstream: %w", RedactURLError(&url.Error{Op: "Post", URL: in, Err: cause}))
+		if !errors.Is(got, cause) {
+			t.Errorf("%s: the cause was lost", in)
+		}
+		if msg := got.Error(); !strings.Contains(msg, `"`+want+`"`) {
+			t.Errorf("RedactURLError(%q) = %q, want the URL as %q", in, msg, want)
+		}
+	}
+	if RedactURLError(nil) != nil || RedactURLError(cause) != cause {
+		t.Error("an error without a URL must pass through")
 	}
 }

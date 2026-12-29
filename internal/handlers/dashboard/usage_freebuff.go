@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"strings"
 
+	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/proxy"
 )
 
 var freebuffUsageClient = &http.Client{
-	Transport: proxy.NewFallbackTransport(http.DefaultTransport),
-	Timeout:   usageHTTPTimeout,
+	Transport:     proxy.NewFallbackTransport(http.DefaultTransport),
+	Timeout:       usageHTTPTimeout,
+	CheckRedirect: checkProbeRedirect,
 }
 
 var freebuffSessionStatusURLFor = freebuffSessionStatusURLFromBase
@@ -47,7 +49,7 @@ func fetchFreebuffUsage(ctx context.Context, token, baseURL string) usageResult 
 
 	resp, err := freebuffUsageClient.Do(req)
 	if err != nil {
-		return usageResult{message: fmt.Sprintf("freebuff: %v", err)}
+		return usageResult{message: fmt.Sprintf("freebuff: %v", handlerutil.RedactURLError(err))}
 	}
 	defer func() { _ = resp.Body.Close() }()
 

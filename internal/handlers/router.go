@@ -14,6 +14,7 @@ import (
 	"9router/proxy/internal/handlers/sso"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/healthz"
+	"9router/proxy/internal/log"
 	"9router/proxy/internal/middleware"
 	"9router/proxy/internal/shutdown"
 	"9router/proxy/web"
@@ -316,7 +317,8 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 			provider := r.URL.Query().Get("provider")
 			model := r.URL.Query().Get("model")
 			if err := repo.ResetProviderHealth(r.Context(), provider, model); err != nil {
-				handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+				log.Error("admin", "reset provider health failed", "error", err)
+				handlerutil.WriteJSONError(w, http.StatusInternalServerError, "failed to reset provider health")
 				return
 			}
 			w.Header().Set(constants.HeaderContentType, constants.ContentTypeJSON)

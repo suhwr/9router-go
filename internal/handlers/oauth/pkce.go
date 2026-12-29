@@ -680,17 +680,29 @@ func discoverOIDCEndpoints(issuer string) (oidcEndpoints, error) {
 	return oidcEndpoints{doc.AuthorizationEndpoint, doc.TokenEndpoint}, nil
 }
 
+var oauthUserInfoClient = &http.Client{
+	Timeout: 10 * time.Second,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return fmt.Errorf("too many redirects")
+		}
+		if handlerutil.IsCloudMetadataURL(req.Context(), req.URL.String()) {
+			return fmt.Errorf("redirect to cloud metadata endpoint blocked")
+		}
+		return nil
+	},
+}
+
 func fetchOAuthUserInfo(ctx context.Context, userInfoURL, accessToken string) (map[string]any, error) {
 	req, err := handlerutil.NewOutboundRequest(ctx, http.MethodGet, userInfoURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, handlerutil.RedactURLError(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/json")
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := oauthUserInfoClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, handlerutil.RedactURLError(err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

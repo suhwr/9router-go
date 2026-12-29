@@ -165,7 +165,7 @@ func redactProxyURL(raw string) string {
 	}
 	schemeEnd := strings.Index(raw, "://")
 	if schemeEnd < 0 || at < schemeEnd {
-		return raw
+		return "***" + raw[at:]
 	}
 	return raw[:schemeEnd+3] + "***" + raw[at:]
 }

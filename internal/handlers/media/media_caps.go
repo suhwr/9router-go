@@ -184,7 +184,7 @@ func isGatewayOwnedHeader(name string) bool {
 	case "X-Media-Items", "X-Media-Bytes":
 		return true
 	}
-	return false
+	return handlerutil.IsBrowserPolicyHeader(name)
 }
 
 // guardMediaInput measures the request, reports the usage on the response, and

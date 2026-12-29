@@ -12,6 +12,7 @@ import (
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
+	"9router/proxy/internal/proxy"
 )
 
 // refuseTurnedOffConnection writes the typed refusal for an inactive
@@ -133,6 +134,19 @@ func (h *DashboardHandler) HandleGetConnectionUsage(w http.ResponseWriter, r *ht
 	var data map[string]any
 	if conn.Data != "" {
 		_ = json.Unmarshal([]byte(conn.Data), &data)
+	}
+	if baseURL := connectionBaseURL(data); baseURL != "" {
+		if handlerutil.IsCloudMetadataURL(r.Context(), baseURL) {
+			handlerutil.WriteJSONError(w, http.StatusForbidden, "usage endpoint URL not allowed")
+			return
+		}
+		allowPrivate, _ := data["allowPrivateNetworking"].(bool)
+		if !allowPrivate && !nodeRequestIsLocal(r) && !proxy.IsPrivateNetworkingAllowed() {
+			if handlerutil.AssertPublicURL(baseURL) != nil {
+				handlerutil.WriteJSONError(w, http.StatusForbidden, "usage endpoint URL not allowed")
+				return
+			}
+		}
 	}
 	// A quota captured from an upstream response's headers (issue #2137) is
 	// preferred over a live usage call: the numbers arrived on traffic the

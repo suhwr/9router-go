@@ -19,6 +19,10 @@ import (
 // resetHint points at the only recovery path: a command on the machine itself.
 const resetHint = "Forgot password? Run `9router-go reset-password` on the machine the gateway runs on."
 
+// maxLoginBodyBytes bounds what an anonymous caller can make the login route
+// hold in memory: two passwords and a code fit many times over.
+const maxLoginBodyBytes = 16 << 10
+
 // HandleAuthLogin handles POST /api/auth/login: verify the dashboard password
 // and issue the session cookie. Mirrors upstream
 // src/app/api/auth/login/route.js: progressive per-client lockout (429 +
@@ -32,7 +36,7 @@ func (h *DashboardHandler) HandleAuthLogin(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxLoginBodyBytes))
 	if err != nil {
 		writePlainError(w, http.StatusBadRequest, "failed to read body")
 		return

@@ -192,10 +192,14 @@ func (h *MediaHandler) HandleAudioVoices(w http.ResponseWriter, r *http.Request)
 
 	languages := make([]map[string]any, 0, len(byLang))
 	for _, g := range byLang {
-		languages = append(languages, g.(map[string]any))
+		if gm, ok := g.(map[string]any); ok {
+			languages = append(languages, gm)
+		}
 	}
 	sort.Slice(languages, func(i, j int) bool {
-		return languages[i]["name"].(string) < languages[j]["name"].(string)
+		li, _ := languages[i]["name"].(string)
+		lj, _ := languages[j]["name"].(string)
+		return li < lj
 	})
 
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{

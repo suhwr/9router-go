@@ -19,6 +19,7 @@ import (
 	json "encoding/json/v2"
 
 	"9router/proxy/internal/constants"
+	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/providers"
 	"9router/proxy/internal/proxy"
@@ -342,7 +343,7 @@ func ForwardVertex(w http.ResponseWriter, req *Request) error {
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, strings.NewReader(string(sendBody)))
 	if err != nil {
-		return fmt.Errorf("ForwardVertex: create request: %w", err)
+		return fmt.Errorf("ForwardVertex: create request: %w", handlerutil.RedactURLError(err))
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	if bearer != "" {
@@ -365,7 +366,7 @@ func ForwardVertex(w http.ResponseWriter, req *Request) error {
 	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return fmt.Errorf("ForwardVertex: upstream request: %w", err)
+		return fmt.Errorf("ForwardVertex: upstream request: %w", handlerutil.RedactURLError(err))
 	}
 	proxy.UnwrapIdentityGzip(httpReq, resp)
 	defer func() { _ = resp.Body.Close() }()

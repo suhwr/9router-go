@@ -9,6 +9,7 @@ import (
 
 	json "encoding/json/v2"
 
+	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/providers"
 	"9router/proxy/internal/proxy"
 )
@@ -98,6 +99,9 @@ func forwardOpenDesignLane(w http.ResponseWriter, req *Request, cleanModel, lane
 	defer func() { _ = resp.Body.Close() }()
 
 	for k, v := range resp.Header {
+		if handlerutil.IsBrowserPolicyHeader(k) {
+			continue
+		}
 		for _, vv := range v {
 			w.Header().Add(k, vv)
 		}

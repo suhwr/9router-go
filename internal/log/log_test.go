@@ -61,3 +61,26 @@ func TestRedactSecretsMasksCredentialValues(t *testing.T) {
 		}
 	}
 }
+
+// A proxy address carries its password as userinfo and some providers take the
+// key as a query parameter. The log is readable from the dashboard, so neither
+// may reach it.
+func TestRedactSecretsMasksCredentialsInsideURLs(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{`url=http://alice:s3cretpass@10.0.0.1:8080`, `url=http://***@10.0.0.1:8080`},
+		{`url=socks5://onlytoken@proxy.example:1080`, `url=socks5://***@proxy.example:1080`},
+		{`url=http://alice:p@ss#w/rd@proxy.example:1`, `url=http://***@proxy.example:1`},
+		{`Post "https://h.example/v1/m:generate?key=AQ.Ab8RN6x&alt=sse": EOF`, `Post "https://h.example/v1/m:generate?key=***&alt=sse": EOF`},
+		{`https://h.example/u?alt=1&access_token=ya29.a0%2Fxyz%3D end`, `https://h.example/u?alt=1&access_token=*** end`},
+		{`{"url":"https://h.example/u?alt=1\u0026key=abc"}`, `{"url":"https://h.example/u?alt=1\u0026key=***"}`},
+		{`url=https://h.example:8443/v1/models?page=2`, `url=https://h.example:8443/v1/models?page=2`},
+		{`see https://h.example/@scope/pkg`, `see https://h.example/@scope/pkg`},
+	}
+	for _, tc := range cases {
+		if got := redactSecrets(tc.in); got != tc.want {
+			t.Errorf("redactSecrets(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

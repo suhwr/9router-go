@@ -186,7 +186,7 @@ func (h *MediaHandler) pollAsyncImageJob(ctx context.Context, client *http.Clien
 				}
 				continue
 			}
-			respBytes, err := io.ReadAll(resp.Body)
+			respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 			resp.Body.Close()
 			if err != nil {
 				continue

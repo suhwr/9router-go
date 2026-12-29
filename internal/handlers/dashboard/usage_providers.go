@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/outboundproxy"
 	"9router/proxy/internal/proxy"
 )
@@ -208,7 +209,10 @@ func usagePost(ctx context.Context, rawURL string, payload map[string]any, heade
 	return status, usageJSON(out), nil
 }
 
-var usageHTTPClient = &http.Client{Transport: outboundproxy.Wrap(proxy.NewFallbackTransport(http.DefaultTransport))}
+var usageHTTPClient = &http.Client{
+	Transport:     outboundproxy.Wrap(proxy.NewFallbackTransport(http.DefaultTransport)),
+	CheckRedirect: checkProbeRedirect,
+}
 
 const usageUserAgent = "9router-go"
 
@@ -235,7 +239,7 @@ func usageDoWithClient(ctx context.Context, client *http.Client, method, rawURL 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, nil, err
+		return 0, nil, nil, handlerutil.RedactURLError(err)
 	}
 	defer resp.Body.Close()
 	out, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

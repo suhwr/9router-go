@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"9router/proxy/internal/mitm/handlers"
 )
@@ -37,7 +38,10 @@ func getHandler(host string) func(http.ResponseWriter, *http.Request, []byte) {
 	return nil
 }
 
-const maxBodyBounds = 10 << 20 // 10 MiB
+const (
+	maxBodyBounds    = 10 << 20 // 10 MiB
+	mitmReadDeadline = 30 * time.Second
+)
 
 // Server is the MITM TLS proxy server.
 type Server struct {
@@ -161,6 +165,7 @@ func (s *Server) handleConn(conn net.Conn) {
 	if !ok {
 		return
 	}
+	_ = tlsConn.SetDeadline(time.Now().Add(mitmReadDeadline))
 	if err := tlsConn.Handshake(); err != nil {
 		return
 	}
@@ -187,6 +192,7 @@ func (s *Server) handleConn(conn net.Conn) {
 	if len(body) > maxBodyBounds {
 		return // body too large — drop the connection rather than proxy a truncated request
 	}
+	_ = tlsConn.SetDeadline(time.Time{})
 
 	rw := newResponseWriter(tlsConn)
 	handler(rw, req, body)

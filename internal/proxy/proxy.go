@@ -15,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 
+	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
 )
 
@@ -244,6 +245,7 @@ func send(client *http.Client, req *http.Request) (*http.Response, error) {
 		client = http.DefaultClient
 	}
 	resp, err := client.Do(req)
+	err = handlerutil.RedactURLError(err)
 	if !isDeadKeepAliveSocket(err, resp) {
 		return resp, err
 	}
@@ -264,7 +266,7 @@ func send(client *http.Client, req *http.Request) (*http.Response, error) {
 	retryReq.Body = body
 	resp, err = client.Do(retryReq)
 	if err != nil {
-		return nil, fmt.Errorf("upstream request after dead keep-alive retry: %w", err)
+		return nil, fmt.Errorf("upstream request after dead keep-alive retry: %w", handlerutil.RedactURLError(err))
 	}
 	return resp, nil
 }

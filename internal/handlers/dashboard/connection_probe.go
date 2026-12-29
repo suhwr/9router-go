@@ -46,6 +46,7 @@ func (h *DashboardHandler) HandleTestConnection(w http.ResponseWriter, r *http.R
 		raw = map[string]any{}
 	}
 	data := parseConnectionProbeData(raw)
+	r = allowLocalProbe(r, conn.Provider)
 
 	out := h.testSingleConnection(r.Context(), conn, data, raw)
 	h.persistProbeResult(r.Context(), conn, raw, out)
@@ -160,8 +161,9 @@ func (h *DashboardHandler) probeHTTPClient(provider string, data connectionProbe
 
 func newProbeProxyClient(proxyURLStr string) *http.Client {
 	return &http.Client{
-		Transport: proxy.NewSafeTransportForProxy(proxyURLStr),
-		Timeout:   connectionProbeTimeout,
+		Transport:     proxy.NewSafeTransportForProxy(proxyURLStr),
+		Timeout:       connectionProbeTimeout,
+		CheckRedirect: checkProbeRedirect,
 	}
 }
 

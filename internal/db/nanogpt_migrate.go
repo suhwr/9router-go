@@ -159,7 +159,9 @@ func migrateNanoGPTNode(db *sql.DB, oldID, now string) error {
 	if _, err := tx.Exec(`DELETE FROM providerNodes WHERE id = ?`, oldID); err != nil {
 		return fmt.Errorf("delete nanogpt node: %w", err)
 	}
-	_, _ = tx.Exec(`DELETE FROM kv WHERE key LIKE ?`, oldID+"|%")
+	if _, err := tx.Exec(`DELETE FROM kv WHERE key LIKE ? ESCAPE '\'`, escapeLike(oldID)+"|%"); err != nil {
+		return fmt.Errorf("delete nanogpt kv: %w", err)
+	}
 
 	// Keep historical analytics attached to the native provider id rather than
 	// the deleted compatible node. Doing this in the same transaction avoids a

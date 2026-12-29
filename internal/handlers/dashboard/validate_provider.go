@@ -176,7 +176,9 @@ func validateProviderKey(ctx context.Context, provider string, cfg providers.Pro
 		// A signed ListFoundationModels call. The registry's BaseURL carries a
 		// {region} placeholder, so the generic probe would dial a literal "{region}"
 		// host — this entry signs its own request against the resolved region.
-		valid, message := proxy.BedrockProbe(ctx, http.DefaultClient, apiKey, psd)
+		probeCtx, cancel := context.WithTimeout(ctx, validateProbeTimeout)
+		defer cancel()
+		valid, message := proxy.BedrockProbe(probeCtx, defaultProbeClient(), apiKey, psd)
 		return validateOutcome{valid: valid, supported: true, message: message}
 	case "nous":
 		return validateNous(ctx, apiKey)

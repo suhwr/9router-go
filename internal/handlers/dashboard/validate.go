@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -62,16 +63,40 @@ func withProbeClient(ctx context.Context, client *http.Client) context.Context {
 }
 
 var directProbeClient = &http.Client{
-	Transport: proxy.NewDirectSafeTransport(),
-	CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 5 {
-			return fmt.Errorf("too many redirects")
-		}
-		if handlerutil.IsCloudMetadataURL(req.Context(), req.URL.String()) {
-			return fmt.Errorf("redirect to cloud metadata endpoint blocked")
-		}
-		return nil
-	},
+	Transport:     proxy.NewDirectSafeTransport(),
+	CheckRedirect: checkProbeRedirect,
+}
+
+// defaultProbeClient serves a probe that brings no client of its own. The
+// target comes from a form or a saved connection, so it dials through the same
+// guard as the chat path: an internal address is refused at the socket, also
+// after a redirect, unless allowLocalProbe or the connection opted in.
+var defaultProbeClient = sync.OnceValue(func() *http.Client {
+	return &http.Client{Transport: proxy.NewSafeTransport(), CheckRedirect: checkProbeRedirect}
+})
+
+func checkProbeRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return fmt.Errorf("too many redirects")
+	}
+	if handlerutil.IsCloudMetadataURL(req.Context(), req.URL.String()) {
+		return fmt.Errorf("redirect to cloud metadata endpoint blocked")
+	}
+	return nil
+}
+
+// allowLocalProbe keeps self-hosted providers testable: a caller on this
+// machine may probe its own network, and a provider that runs locally by
+// design may be reached on loopback. Cloud metadata stays refused for both.
+func allowLocalProbe(r *http.Request, provider string) *http.Request {
+	ctx := r.Context()
+	if providers.IsLocalByDesign(provider) {
+		ctx = proxy.WithAllowLoopback(ctx)
+	}
+	if nodeRequestIsLocal(r) {
+		ctx = proxy.WithAllowPrivateNetworking(ctx)
+	}
+	return r.WithContext(ctx)
 }
 
 func isProxyFailure(err error, resp *http.Response) bool {
@@ -110,7 +135,7 @@ var validateProbeDo = func(ctx context.Context, method, rawURL string, headers m
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	client := http.DefaultClient
+	client := defaultProbeClient()
 	if c, ok := ctx.Value(probeClientKey{}).(*http.Client); ok && c != nil {
 		client = c
 	}
@@ -134,7 +159,7 @@ var validateProbeDo = func(ctx context.Context, method, rawURL string, headers m
 		}
 	}
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, handlerutil.RedactURLError(err)
 	}
 	defer resp.Body.Close()
 	out, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -183,6 +208,8 @@ func (h *DashboardHandler) HandleValidateProvider(w http.ResponseWriter, r *http
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+
+	r = allowLocalProbe(r, provider)
 
 	// Custom provider nodes (OpenAI-compatible, Anthropic-compatible, Custom Embedding)
 	if h.Repo != nil {

@@ -273,23 +273,29 @@ func (r *Repo) DeleteJailbreakPreset(id string) error {
 	if id == "" {
 		return nil
 	}
+	ctx := context.Background()
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	keys := []string{jailbreakDocPrefix + id}
 	if id == "default" {
 		keys = append(keys, jailbreakDocKey)
 	}
 	for _, k := range keys {
-		if _, err := r.db.ExecContext(context.Background(), `DELETE FROM kv WHERE scope = ? AND key = ?`, jailbreakScope, k); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM kv WHERE scope = ? AND key = ?`, jailbreakScope, k); err != nil {
 			return err
 		}
 	}
 
 	// Automatically unbind every model armed to this preset.
-	rows, err := r.db.QueryContext(context.Background(), `SELECT key, value FROM kv WHERE scope = ? AND key LIKE ?`,
+	rows, err := tx.QueryContext(ctx, `SELECT key, value FROM kv WHERE scope = ? AND key LIKE ?`,
 		jailbreakScope, jailbreakModelPrefix+"%")
 	if err != nil {
 		return err
 	}
-	defer func() { _ = rows.Close() }()
 
 	var toDelete []string
 	for rows.Next() {
@@ -309,13 +315,18 @@ func (r *Repo) DeleteJailbreakPreset(id string) error {
 			toDelete = append(toDelete, k)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return err
+	rowsErr := rows.Err()
+	_ = rows.Close()
+	if rowsErr != nil {
+		return rowsErr
 	}
 	for _, k := range toDelete {
-		if _, err := r.db.ExecContext(context.Background(), `DELETE FROM kv WHERE scope = ? AND key = ?`, jailbreakScope, k); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM kv WHERE scope = ? AND key = ?`, jailbreakScope, k); err != nil {
 			return err
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 
 	r.invalidateJailbreakRuleset()

@@ -145,6 +145,7 @@ func (h *Handler) HandleSAMLACS(w http.ResponseWriter, r *http.Request) {
 		Secure: auth.SecureCookie(r), SameSite: http.SameSiteLaxMode, MaxAge: -1,
 	})
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxSSOBodyBytes)
 	if err := r.ParseForm(); err != nil {
 		redirectToLoginError(w, r, "saml_bad_form")
 		return
@@ -331,7 +332,11 @@ func verifySAMLAssertion(raw []byte, cfg samlSettings, acsURL, expectedRequestID
 		return nil, err
 	}
 	notAfter, _ := time.Parse(time.RFC3339, strings.TrimSpace(assertion.Conditions.NotOnOrAfter))
-	if assertion.ID != "" && !claimSAMLAssertionID(assertion.ID, notAfter) {
+	// Replay protection keys on the ID, so an assertion without one is refused.
+	if assertion.ID == "" {
+		return nil, fmt.Errorf("saml: assertion carries no ID")
+	}
+	if !claimSAMLAssertionID(assertion.ID, notAfter) {
 		return nil, fmt.Errorf("saml: assertion ID replay detected")
 	}
 

@@ -7,6 +7,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -571,4 +572,79 @@ func TestVerifySAMLAssertionRejectsMissingOrMalformedConditions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The replay check keys on the assertion ID. Without one there is nothing to
+// remember, so the same signed response would open a session again and again.
+func TestVerifySAMLAssertionRejectsMissingID(t *testing.T) {
+	idp := newTestSAMLIdP(t)
+	const acs = "https://gateway.example.com/api/auth/saml/acs"
+	now := time.Now().UTC()
+	assertion := strings.Replace(
+		idp.assertionXML(t, "user@example.com", "Test User", acs, now.Add(5*time.Minute)),
+		`ID="_assert1" `, "", 1)
+	raw := idp.sign(t, `<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" `+
+		`xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" `+
+		`ID="_resp1" Version="2.0" IssueInstant="`+now.Format(time.RFC3339)+`" InResponseTo="_req1">`+
+		assertion+`</samlp:Response>`)
+
+	_, err := verifySAMLAssertion(raw, samlSettings{
+		EntryPoint: "https://idp.example.com/sso",
+		Cert:       idp.certPEM,
+	}, acs, "_req1")
+	if err == nil {
+		t.Fatal("an assertion with no ID was accepted")
+	}
+}
+
+func (i *testSAMLIdP) sign(t *testing.T, response string) []byte {
+	t.Helper()
+	doc := etree.NewDocument()
+	if err := doc.ReadFromString(response); err != nil {
+		t.Fatalf("parse fixture: %v", err)
+	}
+	ctx := dsig.NewDefaultSigningContext(&testKeyStore{key: i.key, certDER: i.cert.Raw})
+	if err := ctx.SetSignatureMethod(dsig.RSASHA256SignatureMethod); err != nil {
+		t.Fatal(err)
+	}
+	signed, err := ctx.SignEnveloped(doc.Root())
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	out := etree.NewDocument()
+	out.SetRoot(signed.Copy())
+	raw, err := out.WriteToBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// The callback is open to anyone, so it must not hold a large body in memory.
+func TestHandleSAMLACSStopsReadingAnOversizedBody(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	repo, cleanup := newTestRepo(t)
+	defer cleanup()
+	body := &countingReader{left: 8 << 20}
+	req := httptest.NewRequest(http.MethodPost, "https://gateway.example.com"+samlACSPath, body)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	NewHandler(repo).HandleSAMLACS(httptest.NewRecorder(), req)
+	if body.read > 2<<20 {
+		t.Fatalf("read %d bytes of an anonymous request", body.read)
+	}
+}
+
+type countingReader struct{ left, read int }
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	if c.left == 0 {
+		return 0, io.EOF
+	}
+	n := min(len(p), c.left)
+	for i := range p[:n] {
+		p[i] = 'a'
+	}
+	c.left -= n
+	c.read += n
+	return n, nil
 }

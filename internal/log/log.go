@@ -412,8 +412,20 @@ var secretValuePattern = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?toke
 // bearerTokenPattern matches standalone common API key / token formats.
 var bearerTokenPattern = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{35}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b`)
 
+// urlUserinfoPattern matches the login part of a URL. The second branch covers
+// a password holding / ? # or @, which url.Parse refuses and the log then quotes.
+var urlUserinfoPattern = regexp.MustCompile(`://(?:[^\s"'/?#@]*:[^\s"']*@|[^\s"'/?#]+@)`)
+
+// urlSecretParamPattern matches a credential passed as a query parameter,
+// whatever its format or length.
+var urlSecretParamPattern = regexp.MustCompile(`(?i)((?:[?&]|\\u0026)(?:key|api[_-]?key|token|access_?token|refresh_?token|id_token|secret|client_secret|password|sig|signature|code)=)[^&\s"'\\]+`)
+
 // redactSecrets keeps credential-shaped values out of an emitted log line.
 func redactSecrets(line string) string {
+	if strings.Contains(line, "://") {
+		line = urlUserinfoPattern.ReplaceAllString(line, "://***@")
+	}
+	line = urlSecretParamPattern.ReplaceAllString(line, "${1}***")
 	line = secretValuePattern.ReplaceAllString(line, "${1}***")
 	return bearerTokenPattern.ReplaceAllString(line, "[redacted]")
 }

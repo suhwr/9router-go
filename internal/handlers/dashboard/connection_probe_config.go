@@ -129,7 +129,7 @@ var connectionProbeDo = func(ctx context.Context, client *http.Client, method, r
 		req.Header.Set(k, v)
 	}
 	if client == nil {
-		client = &http.Client{Transport: outboundproxy.Wrap(nil)}
+		client = &http.Client{Transport: outboundproxy.Wrap(defaultProbeClient().Transport), CheckRedirect: checkProbeRedirect}
 	}
 	resp, err := client.Do(req)
 	if isProxyFailure(err, resp) {
@@ -151,7 +151,7 @@ var connectionProbeDo = func(ctx context.Context, client *http.Client, method, r
 		}
 	}
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, handlerutil.RedactURLError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	out, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
