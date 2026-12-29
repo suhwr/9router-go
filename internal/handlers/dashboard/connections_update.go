@@ -394,6 +394,15 @@ func (h *DashboardHandler) HandleUpdateConnection(w http.ResponseWriter, r *http
 		if (destinationChanged(before, dataMap) || db.ConnectionSecretsReplaced(before, dataMap)) && !h.requireStepUp(w, r) {
 			return
 		}
+		// Prevent duplicate API keys within the same provider on edit. Runs
+		// after requireServer/requireStepUp so an un-confirmed session cannot
+		// use 409 responses as a key-existence oracle.
+		if updatedKey, _ := dataMap["apiKey"].(string); strings.TrimSpace(updatedKey) != "" {
+			if dup, _ := h.findDuplicateAPIKeyConnection(existing.Provider, id, updatedKey); dup != nil {
+				writeDuplicateAPIKeyConflict(w, existing.Provider, dup)
+				return
+			}
+		}
 		if b, err := json.Marshal(dataMap); err == nil {
 			dataStr = string(b)
 		}

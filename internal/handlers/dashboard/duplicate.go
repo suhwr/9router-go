@@ -1,10 +1,14 @@
 package dashboard
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
 	"strings"
 
+	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
 )
@@ -154,6 +158,70 @@ func (h *DashboardHandler) findDuplicateConnection(provider string, dataMap map[
 		}
 	}
 	return nil, nil
+}
+
+func apiKeyFingerprint(raw string) []byte {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	sum := sha256.Sum256([]byte(trimmed))
+	return sum[:]
+}
+
+// findDuplicateAPIKeyConnection checks whether another connection belonging to
+// the same canonical provider already holds the same API key (trimmed,
+// compared via SHA-256 + constant-time equality). Connections of other
+// providers or custom compatible nodes are never compared against each other.
+func (h *DashboardHandler) findDuplicateAPIKeyConnection(provider, excludeID, apiKey string) (*models.ProviderConnection, map[string]any) {
+	target := apiKeyFingerprint(apiKey)
+	if len(target) == 0 || h == nil || h.Repo == nil {
+		return nil, nil
+	}
+	wantProvider := providers.ResolveAlias(provider)
+	conns, err := h.Repo.GetProviderConnections("", false)
+	if err != nil {
+		return nil, nil
+	}
+	for _, c := range conns {
+		if c == nil || c.ID == "" || c.ID == excludeID {
+			continue
+		}
+		if providers.ResolveAlias(c.Provider) != wantProvider {
+			continue
+		}
+		if strings.TrimSpace(c.Data) == "" {
+			continue
+		}
+		var existing map[string]any
+		if err := json.Unmarshal([]byte(c.Data), &existing); err != nil {
+			continue
+		}
+		existingKey, _ := existing["apiKey"].(string)
+		existingFP := apiKeyFingerprint(existingKey)
+		if len(existingFP) == 0 {
+			continue
+		}
+		if subtle.ConstantTimeCompare(target, existingFP) == 1 {
+			return c, existing
+		}
+	}
+	return nil, nil
+}
+
+func writeDuplicateAPIKeyConflict(w http.ResponseWriter, provider string, dup *models.ProviderConnection) {
+	existingName := connectionDisplayName(dup)
+	handlerutil.WriteJSON(w, http.StatusConflict, map[string]any{
+		"error":        `This API key is already connected to "` + existingName + `" for provider "` + provider + `".`,
+		"code":         "API_KEY_DUPLICATE",
+		"existingId":   dup.ID,
+		"existingName": existingName,
+		"duplicate": map[string]any{
+			"existingId":   dup.ID,
+			"existingName": existingName,
+			"identityKind": "apiKey",
+		},
+	})
 }
 
 func connectionDisplayName(c *models.ProviderConnection) string {

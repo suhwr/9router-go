@@ -177,7 +177,7 @@
 
   // Bulk state
   let bulkText = $state('')
-  let bulkResult = $state<{ success: number; failed: number } | null>(null)
+  let bulkResult = $state<{ success: number; duplicates: number; failed: number } | null>(null)
 
   let bulkPlaceholder = $derived(
     isCloudflareAi
@@ -572,8 +572,16 @@
     saving = true
     bulkResult = null
     let success = 0
+    let duplicates = 0
     let failed = 0
+    const seenKeys = new Set<string>()
     for (const entry of plan) {
+      const normalizedKey = entry.apiKey.trim()
+      if (normalizedKey && seenKeys.has(normalizedKey)) {
+        duplicates += 1
+        continue
+      }
+      if (normalizedKey) seenKeys.add(normalizedKey)
       try {
         // Validate each key so bulk-added connections get a real status too.
         const res = await api.validateProvider({
@@ -595,12 +603,17 @@
           ...(entry.providerSpecificData ? { providerSpecificData: entry.providerSpecificData } : {}),
         })
         success += 1
-      } catch {
-        failed += 1
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        if (/already connected|duplicate/i.test(msg)) {
+          duplicates += 1
+        } else {
+          failed += 1
+        }
       }
     }
     saving = false
-    bulkResult = { success, failed }
+    bulkResult = { success, duplicates, failed }
     if (success > 0) onBulkDone?.()
   }
 </script>
@@ -681,9 +694,13 @@
               bind:value={bulkText}
             ></textarea>
             {#if bulkResult}
-              <div class="flex items-center gap-1.5 text-sm font-medium {bulkResult.failed > 0 ? 'text-yellow-400' : 'text-green-400'}">
+              <div class="flex flex-wrap items-center gap-1.5 text-sm font-medium {bulkResult.failed > 0 || bulkResult.duplicates > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'}">
                 <span class="material-symbols-outlined notranslate text-[16px] text-emerald-500" translate="no">check_circle</span>
                 <span>{bulkResult.success} added</span>
+                {#if bulkResult.duplicates > 0}
+                  <span class="material-symbols-outlined notranslate text-[16px] text-amber-500 ml-1" translate="no">content_copy</span>
+                  <span>{bulkResult.duplicates} duplicate skipped</span>
+                {/if}
                 {#if bulkResult.failed > 0}
                   <span class="material-symbols-outlined notranslate text-[16px] text-rose-500 ml-1" translate="no">error</span>
                   <span>{bulkResult.failed} failed</span>

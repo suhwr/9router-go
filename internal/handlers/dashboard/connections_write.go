@@ -267,6 +267,14 @@ func (h *DashboardHandler) HandleCreateConnection(w http.ResponseWriter, r *http
 			// Overwriting rewrites the row in place, keeping its id and its
 			// place in the rotation; adding a second row with the same name would
 			// leave the account picker with two candidates it cannot tell apart.
+			// Still refuse if the incoming API key already belongs to a different
+			// row of this provider.
+			if apiKey != "" {
+				if dup, _ := h.findDuplicateAPIKeyConnection(req.Provider, existing.ID, apiKey); dup != nil {
+					writeDuplicateAPIKeyConflict(w, req.Provider, dup)
+					return
+				}
+			}
 			if err := h.Repo.ReplaceProviderConnectionPayload(r.Context(), existing.ID, name, dataStr); err != nil {
 				handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 				return
@@ -307,6 +315,39 @@ func (h *DashboardHandler) HandleCreateConnection(w http.ResponseWriter, r *http
 			}
 			// Replace in place: the old failure state described the old token,
 			// so keeping it would leave a healthy account cooling down.
+			if err := h.Repo.ClearConnectionModelLocks(r.Context(), dup.ID); err != nil {
+				handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			if err := h.Repo.ReplaceProviderConnectionPayload(r.Context(), dup.ID, connectionDisplayName(dup), dataStr); err != nil {
+				handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
+				"status":     "ok",
+				"id":         dup.ID,
+				"replaced":   true,
+				"connection": sanitizeProviderConnection(dup),
+			})
+			return
+		}
+	}
+
+	// Prevent duplicate API keys within the same provider. Checked after
+	// requireStepUp above so an un-confirmed session cannot probe key existence.
+	if apiKey != "" {
+		excludeID := ""
+		if explicitID {
+			excludeID = req.ID
+		}
+		if dup, dupData := h.findDuplicateAPIKeyConnection(req.Provider, excludeID, apiKey); dup != nil {
+			if !req.Replace {
+				writeDuplicateAPIKeyConflict(w, req.Provider, dup)
+				return
+			}
+			if keepsSecretElsewhere(dupData, dataMap) && !h.requireServer(w, r) {
+				return
+			}
 			if err := h.Repo.ClearConnectionModelLocks(r.Context(), dup.ID); err != nil {
 				handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 				return
