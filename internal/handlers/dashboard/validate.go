@@ -85,15 +85,16 @@ func checkProbeRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-// allowLocalProbe keeps self-hosted providers testable: a caller on this
-// machine may probe its own network, and a provider that runs locally by
-// design may be reached on loopback. Cloud metadata stays refused for both.
+// allowLocalProbe keeps self-hosted providers testable from the gateway's own
+// machine without turning remote validate calls into a loopback port-scanner.
+// Cloud metadata stays refused for both.
 func allowLocalProbe(r *http.Request, provider string) *http.Request {
 	ctx := r.Context()
-	if providers.IsLocalByDesign(provider) {
+	local := nodeRequestIsLocal(r)
+	if local && providers.IsLocalByDesign(provider) {
 		ctx = proxy.WithAllowLoopback(ctx)
 	}
-	if nodeRequestIsLocal(r) {
+	if local {
 		ctx = proxy.WithAllowPrivateNetworking(ctx)
 	}
 	return r.WithContext(ctx)

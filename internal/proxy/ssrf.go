@@ -316,10 +316,14 @@ func newSafeDialer(allow *proxyAllowlist, strict bool) *net.Dialer {
 			if err != nil {
 				host = address
 			}
+			// Cloud metadata (169.254.169.254, 100.100.100.200, fd00:ec2::254)
+			// is refused unconditionally — even when ALLOW_PRIVATE_NETWORKING
+			// is on or the caller supplied a proxyUrl pointing at IMDS.
+			ip := netguard.ParseIP(host)
+			if ip != nil && netguard.IsCloudMetadata(ip) {
+				return ErrSSRFBlocked
+			}
 			if !strict && (IsPrivateNetworkingAllowed() || IsPrivateNetworkingAllowedFor(ctx)) {
-				if ip := netguard.ParseIP(host); ip != nil && netguard.IsCloudMetadata(ip) {
-					return ErrSSRFBlocked
-				}
 				return nil
 			}
 			// The operator's own egress proxy is not the SSRF surface: the
@@ -335,7 +339,6 @@ func newSafeDialer(allow *proxyAllowlist, strict bool) *net.Dialer {
 			// for "::1%lo", and the nil branch below is "not an address, let
 			// it through" — so a zoned literal dialled a loopback or metadata
 			// target this hook exists to refuse.
-			ip := netguard.ParseIP(host)
 			if ip != nil {
 				if ip.IsLoopback() && IsLoopbackAllowed(ctx) {
 					return nil

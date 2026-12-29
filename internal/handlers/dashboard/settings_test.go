@@ -799,6 +799,7 @@ func TestHandleProxyTest_ValidatesTestURLAndHonorsContext(t *testing.T) {
 
 		body := `{"proxyUrl":"` + proxySrv.URL + `","testUrl":"http://example.com","timeoutMs":3000}`
 		req := httptest.NewRequest(http.MethodPost, "/api/settings/proxy-test", strings.NewReader(body)).WithContext(ctx)
+		req.RemoteAddr = "127.0.0.1:1234"
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 
@@ -812,6 +813,35 @@ func TestHandleProxyTest_ValidatesTestURLAndHonorsContext(t *testing.T) {
 		}
 		if !strings.Contains(rec.Body.String(), "context deadline exceeded") {
 			t.Fatalf("expected context deadline exceeded in body, got %s", rec.Body.String())
+		}
+	})
+
+	t.Run("blocks cloud metadata and remote private/loopback proxyUrl", func(t *testing.T) {
+		t.Setenv("ALLOW_PRIVATE_NETWORKING", "false")
+		repo, cleanup := setupSettingsTestDB(t)
+		defer cleanup()
+		h := NewDashboardHandler(repo)
+
+		cases := []struct {
+			name       string
+			remoteAddr string
+			body       string
+		}{
+			{"remote loopback proxy", "203.0.113.9:1", `{"proxyUrl":"http://127.0.0.1:2019","testUrl":"https://example.com"}`},
+			{"remote private LAN proxy", "203.0.113.9:1", `{"proxyUrl":"http://10.0.0.5:3128","testUrl":"https://example.com"}`},
+			{"remote cloud metadata proxy", "203.0.113.9:1", `{"proxyUrl":"http://169.254.169.254:80","testUrl":"https://example.com"}`},
+			{"local cloud metadata proxy", "127.0.0.1:1", `{"proxyUrl":"http://169.254.169.254:80","testUrl":"https://example.com"}`},
+			{"remote cloud metadata testUrl", "203.0.113.9:1", `{"proxyUrl":"http://93.184.216.34:3128","testUrl":"http://169.254.169.254/latest/meta-data/"}`},
+		}
+		for _, tc := range cases {
+			req := httptest.NewRequest(http.MethodPost, "/api/settings/proxy-test", strings.NewReader(tc.body))
+			req.RemoteAddr = tc.remoteAddr
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.HandleProxyTest(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("%s: status = %d, want 403 (%s)", tc.name, rec.Code, rec.Body.String())
+			}
 		}
 	})
 }

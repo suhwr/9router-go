@@ -35,6 +35,15 @@ func SecurityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+func allowsMultipartDashboardPath(path string) bool {
+	switch path {
+	case "/api/settings/logo", "/api/jailbreak/presets/upload", "/api/settings/database":
+		return true
+	default:
+		return false
+	}
+}
+
 func isStateChangingMethod(method string) bool {
 	switch method {
 	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
@@ -60,7 +69,8 @@ func isSameOriginDashboardRequest(r *http.Request) bool {
 	if semi := strings.IndexByte(ct, ';'); semi >= 0 {
 		ct = strings.TrimSpace(ct[:semi])
 	}
-	if ct == "text/plain" || ct == "application/x-www-form-urlencoded" {
+	if ct == "text/plain" || ct == "application/x-www-form-urlencoded" ||
+		(ct == "multipart/form-data" && !allowsMultipartDashboardPath(r.URL.Path)) {
 		return false
 	}
 

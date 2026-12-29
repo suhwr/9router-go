@@ -42,23 +42,20 @@ func TestEnforceBlockedIP(t *testing.T) {
 		t.Errorf("allowed IP got %d, want 200", rec2.Code)
 	}
 
-	// Dashboard route exempt even for blocked IP
-	req3 := httptest.NewRequest(http.MethodGet, "/dashboard/overview", nil)
-	req3.RemoteAddr = "198.51.100.55:12345"
-	rec3 := httptest.NewRecorder()
-	handler.ServeHTTP(rec3, req3)
-	if rec3.Code != http.StatusOK {
-		t.Errorf("dashboard route got %d, want 200", rec3.Code)
-	}
-
-	// Login stays reachable
-	for _, exemptPath := range []string{"/api/auth/login"} {
-		reqExempt := httptest.NewRequest(http.MethodPost, exemptPath, nil)
-		reqExempt.RemoteAddr = "198.51.100.55:12345"
-		recExempt := httptest.NewRecorder()
-		handler.ServeHTTP(recExempt, reqExempt)
-		if recExempt.Code != http.StatusOK {
-			t.Errorf("exempt path %s got %d, want 200", exemptPath, recExempt.Code)
+	// Unauthenticated dashboard and login requests from a blocked IP are
+	// refused with 403 so blocked brute-force attackers cannot keep hammering
+	// /api/auth/login. Authenticated operator recovery is verified below.
+	for _, blockedPath := range []string{"/dashboard/overview", "/api/auth/login"} {
+		method := http.MethodGet
+		if blockedPath == "/api/auth/login" {
+			method = http.MethodPost
+		}
+		reqBlocked := httptest.NewRequest(method, blockedPath, nil)
+		reqBlocked.RemoteAddr = "198.51.100.55:12345"
+		recBlocked := httptest.NewRecorder()
+		handler.ServeHTTP(recBlocked, reqBlocked)
+		if recBlocked.Code != http.StatusForbidden {
+			t.Errorf("unauthenticated blocked path %s got %d, want 403", blockedPath, recBlocked.Code)
 		}
 	}
 

@@ -23,18 +23,14 @@ func EnforceBlockedIP(repo *db.Repo) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			path := r.URL.Path
-			// Dashboard routes and auth login are exempt to prevent operator lockout.
-			if strings.HasPrefix(path, "/dashboard") || strings.HasPrefix(path, "/api/auth/login") {
-				next.ServeHTTP(w, r)
-				return
-			}
-			// Authenticated operator recovery is scoped to the one management
-			// route that can lift a self-ban: DELETE /api/blocked-ips. A valid
-			// session or the local CLI token proves an operator; the narrow path
-			// and method keep engine enforcement unchanged for every other
-			// request, even one carrying dashboard credentials.
-			if r.Method == http.MethodDelete && path == "/api/blocked-ips" &&
-				(auth.SessionValid(r) || auth.ValidCLIToken(r.Header.Get(auth.CLITokenHeader))) {
+			// Authenticated operator recovery: an already signed-in operator
+			// (valid session cookie or local CLI token) who accidentally banned
+			// their own remote IP can still view /dashboard and lift the ban
+			// via DELETE /api/blocked-ips. Unauthenticated requests from a
+			// blocked IP — including /api/auth/login — are refused with 403.
+			isOperator := auth.SessionValid(r) || auth.ValidCLIToken(r.Header.Get(auth.CLITokenHeader))
+			if isOperator && (strings.HasPrefix(path, "/dashboard") ||
+				(r.Method == http.MethodDelete && path == "/api/blocked-ips")) {
 				next.ServeHTTP(w, r)
 				return
 			}

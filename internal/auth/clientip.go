@@ -288,11 +288,19 @@ func ClientCountry(r *http.Request) string {
 // LoginClientKey is the bucket that counts wrong passwords for this request.
 // Visitors behind a proxy nobody configured all carry the proxy's address, so
 // they share a bucket of their own: their guesses must not lock out the owner
-// who signs in on this machine.
+// who signs in on this machine. Non-loopback IPv6 addresses are normalized to
+// their /64 prefix so rotating host bits inside a single /64 cannot evade the
+// login lockout.
 func LoginClientKey(r *http.Request) string {
 	ip := LoginClientIP(r)
 	if HidesClientBehindProxy(r, ip) {
 		return "proxy " + ip
+	}
+	if addr, err := netip.ParseAddr(ip); err == nil {
+		addr = addr.Unmap()
+		if addr.Is6() && !addr.IsLoopback() {
+			return netip.PrefixFrom(addr, 64).Masked().String()
+		}
 	}
 	return ip
 }

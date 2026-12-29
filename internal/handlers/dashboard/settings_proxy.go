@@ -48,6 +48,22 @@ func (h *DashboardHandler) HandleProxyTest(w http.ResponseWriter, r *http.Reques
 		handlerutil.WriteJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Invalid test URL: " + testURL})
 		return
 	}
+	// Never permit probing cloud metadata, and reject private/loopback proxy or
+	// test targets from remote callers unless private networking is enabled.
+	if handlerutil.IsCloudMetadataURL(r.Context(), proxyURL) || handlerutil.IsCloudMetadataURL(r.Context(), testURL) {
+		handlerutil.WriteJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Target address is not allowed"})
+		return
+	}
+	if !nodeRequestIsLocal(r) && !proxy.IsPrivateNetworkingAllowed() {
+		if err := handlerutil.AssertPublicURL(proxyURL); err != nil {
+			handlerutil.WriteJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Private or loopback proxy URLs are not allowed from remote requests"})
+			return
+		}
+		if err := handlerutil.AssertPublicURL(testURL); err != nil {
+			handlerutil.WriteJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Private or loopback test URLs are not allowed from remote requests"})
+			return
+		}
+	}
 	timeout := proxyTimeout
 	if body.TimeoutMS > 0 {
 		timeout = time.Duration(body.TimeoutMS) * time.Millisecond
