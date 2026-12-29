@@ -122,13 +122,13 @@ func (h *DashboardHandler) HandleUpdateSettings(w http.ResponseWriter, r *http.R
 		stored, _ := current["outboundProxyUrl"].(string)
 		updates["outboundProxyUrl"] = restoreURLPassword(submitted, stored)
 	}
-	if changesServerSetting(current, updates) && !h.requireServer(w, r) {
+	if (changesServerSetting(current, updates) || h.providerStrategiesNeedsServer(current, updates)) && !h.requireServer(w, r) {
 		return
 	}
 	if changesStrongSetting(current, updates) && !h.requireStrongStepUp(w, r) {
 		return
 	}
-	if changesPasswordSetting(current, updates) && !h.requireStepUp(w, r) {
+	if (changesPasswordSetting(current, updates) || changesProviderStrategies(current, updates)) && !h.requireStepUp(w, r) {
 		return
 	}
 

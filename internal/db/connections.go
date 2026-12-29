@@ -222,10 +222,10 @@ func (r *Repo) ResolveConnectionRoutingByPrefix(prefix string) (provider string,
 }
 
 func (r *Repo) ReplaceProviderConnectionPayload(ctx context.Context, id, name, dataJSON string) error {
-	// Seal first: this is the dashboard's overwrite path, so the new key must
-	// never land in `data` in the clear even for the moment between the two
-	// statements.
-	sealed, err := r.sealOnWrite(ctx, id, dataJSON)
+	// Seal first using full-replacement semantics: every slot present in
+	// dataJSON is freshly sealed and any slot omitted from dataJSON is cleared,
+	// so overwriting a row can never silently resurrect old Vault credentials.
+	sealed, err := r.replaceSealConnectionData(ctx, id, dataJSON)
 	if err != nil {
 		return err
 	}

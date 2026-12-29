@@ -151,6 +151,7 @@ var serverRoutes = regexp.MustCompile(`^/api/(?:` + strings.Join([]string{
 	`cli-tools/.+`,
 	`tunnel/(?:enable|tailscale-enable|repair-origin)`,
 	`version/(?:update|auto-update|shutdown)`,
+	`system/restart`,
 	`headroom/(?:start|restart|extras)`,
 	`proxy-pools/[a-z]+-deploy`,
 	`providers/[a-z-]+/(?:browser-login|import-chrome)`,
@@ -196,7 +197,6 @@ var openRoutes = regexp.MustCompile(`^/api/(?:` + strings.Join([]string{
 	`intelligence/(?:sync|overrides)`,
 	`provider-nodes/\{id\}/(?:limits|quota/reset)`, `provider-nodes/availability`,
 	`evals/suites`, `chaos/config`, `settings/database/vacuum`,
-	`jailbreak`, `jailbreak/(?:presets|presets/order|presets/\{id\}/duplicate|models|keys/model|excludes)`,
 }, "|") + `)$`)
 
 // openDeleteRoutes is the explicit allowlist of non-destructive daily DELETE
@@ -212,7 +212,6 @@ var openDeleteRoutes = regexp.MustCompile(`^/api/(?:` + strings.Join([]string{
 	`intelligence/(?:sync|overrides)`,
 	`evals/suites/\{id\}`,
 	`chaos/config`,
-	`jailbreak/(?:presets/\{id\}|models|keys/model)`,
 }, "|") + `)$`)
 
 // SessionIsEnough reports whether a route pattern runs without a password check
@@ -332,6 +331,57 @@ func changesStrongSetting(current, updates map[string]any) bool {
 
 func changesPasswordSetting(current, updates map[string]any) bool {
 	return changesSetting(passwordSettings, current, updates)
+}
+
+func changesProviderStrategies(current, updates map[string]any) bool {
+	return changesSetting([]string{"providerStrategies"}, current, updates)
+}
+
+// providerStrategiesNeedsServer reports whether a providerStrategies update
+// routes any provider through an edge relay pool (which sees plaintext API
+// keys and prompts).
+func (h *DashboardHandler) providerStrategiesNeedsServer(current, updates map[string]any) bool {
+	if !changesProviderStrategies(current, updates) || h == nil || h.Repo == nil {
+		return false
+	}
+	nextMap, _ := updates["providerStrategies"].(map[string]any)
+	curMap, _ := current["providerStrategies"].(map[string]any)
+	hasActiveRelay := false
+	checkedActiveRelay := false
+	anyActiveRelay := func() bool {
+		if checkedActiveRelay {
+			return hasActiveRelay
+		}
+		checkedActiveRelay = true
+		for _, id := range h.Repo.ActivePoolIDs() {
+			if h.poolIsEdgeRelay(id) {
+				hasActiveRelay = true
+				break
+			}
+		}
+		return hasActiveRelay
+	}
+	for provider, raw := range nextMap {
+		entry, _ := raw.(map[string]any)
+		if entry == nil {
+			continue
+		}
+		var prev map[string]any
+		if curMap != nil {
+			prev, _ = curMap[provider].(map[string]any)
+		}
+		poolID := strings.TrimSpace(handlerutil.GetString(entry, "proxyPoolId"))
+		prevPoolID := strings.TrimSpace(handlerutil.GetString(prev, "proxyPoolId"))
+		if poolID != "" && poolID != "__none__" && poolID != prevPoolID && h.poolIsEdgeRelay(poolID) {
+			return true
+		}
+		rot := strings.TrimSpace(handlerutil.GetString(entry, "proxyRotateStrategy"))
+		prevRot := strings.TrimSpace(handlerutil.GetString(prev, "proxyRotateStrategy"))
+		if db.IsProxyPoolRotation(rot) && rot != prevRot && anyActiveRelay() {
+			return true
+		}
+	}
+	return false
 }
 
 // changesSetting ignores values that stay the same: the settings page sends the

@@ -14,6 +14,7 @@ import (
 	"9router/proxy/internal/handlers/sso"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
+	"9router/proxy/internal/middleware"
 )
 
 // resetHint points at the only recovery path: a command on the machine itself.
@@ -321,6 +322,9 @@ func (h *DashboardHandler) upgradePasswordHash(password string, raw map[string]a
 }
 
 func (h *DashboardHandler) HandleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	if middleware.RejectCrossSiteDashboardMutation(w, r) {
+		return
+	}
 	// Audit the logout before clearing the cookie: the actor is read from the
 	// session that is about to disappear.
 	h.RecordLogout(r)

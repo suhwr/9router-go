@@ -14,6 +14,7 @@ import (
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
+	"9router/proxy/internal/proxy"
 	"9router/proxy/internal/usagetracker"
 )
 
@@ -388,6 +389,25 @@ func (h *DashboardHandler) HandleUpdateConnection(w http.ResponseWriter, r *http
 		// whoever owns the key, so changing either needs more than a session.
 		before := map[string]any{}
 		_ = json.Unmarshal([]byte(existing.Data), &before)
+		if !h.validateConnectionURLs(w, r, dataMap, before) {
+			return
+		}
+		if connectionAllowsPrivate(dataMap) && !connectionAllowsPrivate(before) && !nodeRequestIsLocal(r) && !proxy.IsPrivateNetworkingAllowed() {
+			if !h.requireServer(w, r) {
+				return
+			}
+		}
+		beforePoolID := connectionProxyPoolID(before)
+		afterPoolID := connectionProxyPoolID(dataMap)
+		if afterPoolID != beforePoolID {
+			if h.poolIsEdgeRelay(afterPoolID) {
+				if !h.requireServer(w, r) {
+					return
+				}
+			} else if !h.requireStepUp(w, r) {
+				return
+			}
+		}
 		if keepsSecretElsewhere(before, dataMap) && !h.requireServer(w, r) {
 			return
 		}

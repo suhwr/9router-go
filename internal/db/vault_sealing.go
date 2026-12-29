@@ -98,6 +98,76 @@ func (r *Repo) sealConnectionData(ctx context.Context, id, data string) (string,
 	return string(redacted), nil
 }
 
+// replaceSealConnectionData seals a full replacement payload for an existing
+// connection. Unlike sealConnectionData (which merges into existing slots for
+// partial updates), any sealed slot absent from data is explicitly cleared so
+// overwriting a connection without credentials can never silently resurrect
+// previously stored Vault secrets on the next hydrate.
+func (r *Repo) replaceSealConnectionData(ctx context.Context, id, data string) (string, error) {
+	if !r.sealingEnabled() {
+		return data, nil
+	}
+	fields, ok := decodeObject(data)
+	if !ok {
+		for _, slot := range SealedSlots {
+			if err := r.SetConnectionSealed(ctx, id, slot, "", ""); err != nil {
+				return data, err
+			}
+		}
+		return data, nil
+	}
+	sealedAny := false
+	for _, slot := range SealedSlots {
+		payload, taken := takeSlotFields(fields, slot)
+		if slot == SlotSecret {
+			if psd, ok := fields["providerSpecificData"].(map[string]any); ok {
+				for _, name := range providerSpecificSecretFields {
+					if s, ok := psd[name].(string); ok && s != "" {
+						if payload == nil {
+							payload = make(map[string]any)
+						}
+						payload["nested.providerSpecificData."+name] = s
+						delete(psd, name)
+						taken = true
+					}
+				}
+			}
+		}
+		if !taken {
+			if err := r.SetConnectionSealed(ctx, id, slot, "", ""); err != nil {
+				return data, err
+			}
+			continue
+		}
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return data, fmt.Errorf("replace seal connection %s/%s: marshal: %w", id, slot, err)
+		}
+		wrapped, ciphertext, err := r.Vault().Seal(string(encoded))
+		if err != nil {
+			return data, fmt.Errorf("replace seal connection %s/%s: %w", id, slot, err)
+		}
+		if err = r.SetConnectionSealed(ctx, id, slot, wrapped, ciphertext); err != nil {
+			return data, err
+		}
+		for name := range payload {
+			if len(name) > 28 && name[:28] == "nested.providerSpecificData." {
+				continue
+			}
+			delete(fields, name)
+		}
+		sealedAny = true
+	}
+	if !sealedAny {
+		return data, nil
+	}
+	redacted, err := json.Marshal(fields)
+	if err != nil {
+		return data, fmt.Errorf("replace seal connection %s: marshal redacted: %w", id, err)
+	}
+	return string(redacted), nil
+}
+
 // mergeExistingSlot keeps the credentials a partial write did not mention. A slot
 // is sealed as one object, so writing only the new accessToken would otherwise
 // drop the idToken beside it.

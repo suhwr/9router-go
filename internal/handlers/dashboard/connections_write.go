@@ -9,8 +9,11 @@ import (
 	"github.com/google/uuid"
 
 	"9router/proxy/internal/browsercookies"
+	"9router/proxy/internal/db"
 	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
+	"9router/proxy/internal/proxy"
 )
 
 // createConnectionRequest is the POST /api/connections body. Beyond the legacy
@@ -226,6 +229,20 @@ func (h *DashboardHandler) HandleCreateConnection(w http.ResponseWriter, r *http
 		}
 	}
 
+	if !h.validateConnectionURLs(w, r, dataMap, nil) {
+		return
+	}
+	if connectionAllowsPrivate(dataMap) && !nodeRequestIsLocal(r) && !proxy.IsPrivateNetworkingAllowed() {
+		if !h.requireServer(w, r) {
+			return
+		}
+	}
+	if h.poolIsEdgeRelay(connectionProxyPoolID(dataMap)) {
+		if !h.requireServer(w, r) {
+			return
+		}
+	}
+
 	// A new account receives prompts, whoever owns it.
 	if !h.requireStepUp(w, r) {
 		return
@@ -275,6 +292,9 @@ func (h *DashboardHandler) HandleCreateConnection(w http.ResponseWriter, r *http
 					return
 				}
 			}
+			if !h.authorizeConnectionReplacement(w, r, existing, nil, dataMap) {
+				return
+			}
 			if err := h.Repo.ReplaceProviderConnectionPayload(r.Context(), existing.ID, name, dataStr); err != nil {
 				handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 				return
@@ -313,6 +333,9 @@ func (h *DashboardHandler) HandleCreateConnection(w http.ResponseWriter, r *http
 				})
 				return
 			}
+			if !h.authorizeConnectionReplacement(w, r, dup, dupData, dataMap) {
+				return
+			}
 			// Replace in place: the old failure state described the old token,
 			// so keeping it would leave a healthy account cooling down.
 			if err := h.Repo.ClearConnectionModelLocks(r.Context(), dup.ID); err != nil {
@@ -345,7 +368,7 @@ func (h *DashboardHandler) HandleCreateConnection(w http.ResponseWriter, r *http
 				writeDuplicateAPIKeyConflict(w, req.Provider, dup)
 				return
 			}
-			if keepsSecretElsewhere(dupData, dataMap) && !h.requireServer(w, r) {
+			if !h.authorizeConnectionReplacement(w, r, dup, dupData, dataMap) {
 				return
 			}
 			if err := h.Repo.ClearConnectionModelLocks(r.Context(), dup.ID); err != nil {
@@ -400,4 +423,132 @@ func decodeConnectionData(data any) (map[string]any, string) {
 		}
 		return nil, string(encoded)
 	}
+}
+
+func connectionAllowsPrivate(data map[string]any) bool {
+	if data == nil {
+		return false
+	}
+	v, _ := data["allowPrivateNetworking"].(bool)
+	return v
+}
+
+func connectionProxyPoolID(data map[string]any) string {
+	if data == nil {
+		return ""
+	}
+	if id, _ := data["proxyPoolId"].(string); strings.TrimSpace(id) != "" && strings.TrimSpace(id) != "__none__" {
+		return strings.TrimSpace(id)
+	}
+	if psd, ok := data["providerSpecificData"].(map[string]any); ok {
+		if id, _ := psd["proxyPoolId"].(string); strings.TrimSpace(id) != "" && strings.TrimSpace(id) != "__none__" {
+			return strings.TrimSpace(id)
+		}
+	}
+	return ""
+}
+
+var connectionURLKeys = []string{"baseUrl", "base_url", "endpoint", "apiBaseUrl", "customUrl"}
+
+func connectionDestinationURLs(data map[string]any) []string {
+	if data == nil {
+		return nil
+	}
+	var out []string
+	collect := func(m map[string]any) {
+		if m == nil {
+			return
+		}
+		for _, k := range connectionURLKeys {
+			if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+	}
+	collect(data)
+	if psd, ok := data["providerSpecificData"].(map[string]any); ok {
+		collect(psd)
+	}
+	return out
+}
+
+func (h *DashboardHandler) validateConnectionURLs(w http.ResponseWriter, r *http.Request, after, before map[string]any) bool {
+	prev := map[string]bool{}
+	for _, u := range connectionDestinationURLs(before) {
+		prev[u] = true
+	}
+	allowPrivate := connectionAllowsPrivate(after) || nodeRequestIsLocal(r) || proxy.IsPrivateNetworkingAllowed()
+	for _, u := range connectionDestinationURLs(after) {
+		if prev[u] {
+			continue
+		}
+		if handlerutil.IsCloudMetadataURL(r.Context(), u) {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "Base URL is not allowed")
+			return false
+		}
+		if !allowPrivate && handlerutil.AssertPublicURL(u) != nil {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "Base URL is not allowed")
+			return false
+		}
+	}
+	return true
+}
+
+func (h *DashboardHandler) poolIsEdgeRelay(poolID string) bool {
+	if poolID == "" || h == nil || h.Repo == nil {
+		return false
+	}
+	pool, err := h.Repo.GetProxyPool(poolID)
+	return err == nil && pool != nil && pool.IsEdgeRelay()
+}
+
+func cloneConnectionMap(src map[string]any) map[string]any {
+	out := make(map[string]any, len(src))
+	for k, v := range src {
+		if k == "providerSpecificData" {
+			if psd, ok := v.(map[string]any); ok {
+				cp := make(map[string]any, len(psd))
+				for pk, pv := range psd {
+					cp[pk] = pv
+				}
+				out[k] = cp
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// authorizeConnectionReplacement requires server approval (Tier 4) whenever
+// replacing an existing connection could redirect stored credentials to a new
+// destination — including payloads that omit credentials while changing baseUrl.
+func (h *DashboardHandler) authorizeConnectionReplacement(w http.ResponseWriter, r *http.Request, existing *models.ProviderConnection, existingData, incoming map[string]any) bool {
+	if existing == nil {
+		return true
+	}
+	if existingData == nil {
+		existingData = map[string]any{}
+		if strings.TrimSpace(existing.Data) != "" {
+			_ = json.Unmarshal([]byte(existing.Data), &existingData)
+		}
+	}
+	hasSecrets := db.ConnectionSecretsKept(existingData, existingData)
+	if !hasSecrets && h.Repo != nil {
+		if sealed, err := h.Repo.ConnectionIsSealed(r.Context(), existing.ID); err == nil && sealed {
+			hasSecrets = true
+		}
+	}
+	if !hasSecrets {
+		return true
+	}
+	if keepsSecretElsewhere(existingData, incoming) {
+		return h.requireServer(w, r)
+	}
+	merged := cloneConnectionMap(incoming)
+	db.CopyConnectionSecrets(merged, existingData)
+	if keepsSecretElsewhere(existingData, merged) {
+		return h.requireServer(w, r)
+	}
+	return true
 }
