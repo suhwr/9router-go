@@ -8,13 +8,14 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createHmac } from 'node:crypto'
 import { join } from 'node:path'
 
-import { startDashboard, type Dashboard } from './harness'
+import { PASSWORD, startDashboard, type Dashboard } from './harness'
 
 const SLOW = 40_000
 const REMOTE = '203.0.113.7'
 let app: Dashboard
 let page: Dashboard['page']
 const crashes: string[] = []
+let backupCode = ''
 
 const tab = (name: string) => page.getByRole('navigation', { name: 'Security sections' }).getByRole('button', { name })
 const item = (text: string) => page.getByRole('listitem').filter({ hasText: text })
@@ -119,6 +120,7 @@ describe('security page', () => {
     await qr.waitFor()
     expect(await qr.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(50)
     const secret = await page.locator('code').first().innerText()
+    backupCode = await page.locator('span').getByText(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/).first().innerText()
 
     await page.getByLabel('Code from the app').fill('000000')
     await page.getByRole('button', { name: 'Turn on' }).click()
@@ -127,6 +129,30 @@ describe('security page', () => {
     await page.getByLabel('Code from the app').fill(totp(secret))
     await page.getByRole('button', { name: 'Turn on' }).click()
     await page.getByRole('button', { name: 'Turn off' }).waitFor()
+  }, SLOW)
+
+  test('signing in with two-factor: the code has its own step, and only a wrong code is an error', async () => {
+    const visitor = await page.context().browser()!.newPage({ viewport: { width: 390, height: 844 } })
+    await visitor.goto(`${app.baseURL}/login`)
+    await visitor.locator('#login-password').fill(PASSWORD)
+    await visitor.getByRole('button', { name: 'Login', exact: true }).click()
+    const code = visitor.getByLabel('Authenticator or backup code')
+    await code.waitFor()
+    expect(await visitor.getByRole('alert').count()).toBe(0)
+    expect(await visitor.locator('#login-password').count()).toBe(0)
+    expect(await code.evaluate((el) => el === document.activeElement)).toBe(true)
+    if (process.env.LOGIN_SHOT) await visitor.screenshot({ path: process.env.LOGIN_SHOT })
+
+    await code.fill('000000')
+    await visitor.getByRole('button', { name: 'Finish sign-in' }).click()
+    await visitor.getByRole('alert').getByText('Invalid authenticator code').waitFor()
+    await visitor.getByRole('button', { name: 'Back to password' }).click()
+    await visitor.getByRole('button', { name: 'Login', exact: true }).click()
+
+    await code.fill(backupCode)
+    await visitor.getByRole('button', { name: 'Finish sign-in' }).click()
+    await visitor.waitForURL('**/dashboard/**')
+    await visitor.close()
   }, SLOW)
 
   test('audit log: earlier steps are listed, searchable and unaltered', async () => {

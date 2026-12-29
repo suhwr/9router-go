@@ -17,8 +17,7 @@
   let errorMessage = $state('')
   let resetHint = $state('')
   let retryAfter = $state(0)
-  // Second factor: revealed when the server answers totpRequired — the
-  // password verified but the login needs a TOTP (or backup) code.
+  // The password was right; the code from the authenticator app comes next.
   let totpCode = $state('')
   let totpRequired = $state(false)
   // The SSO provider confirmed the account; only the code is missing.
@@ -193,13 +192,14 @@
   async function handleSubmit(e: SubmitEvent) {
     e.preventDefault()
     if (!password.trim() || isLoading || retryAfter > 0) return
+    if (totpRequired && !totpCode.trim()) return
 
     isLoading = true
     errorMessage = ''
     resetHint = ''
 
     try {
-      const res = await api.login(password, undefined, totpCode || undefined)
+      const res = await api.login(password, undefined, totpCode.trim() || undefined)
       if (res.success) {
         if (onSuccess) {
           onSuccess()
@@ -222,7 +222,8 @@
         if (typeof failure?.retryAfter === 'number') retryAfter = failure.retryAfter
         if (typeof failure?.resetHint === 'string') resetHint = failure.resetHint
         if (failure?.totpRequired) {
-          // The password verified; the missing piece is the second factor.
+          // Being asked for the code is not an error; a wrong code is.
+          if (!totpRequired) errorMessage = ''
           totpRequired = true
           tick().then(() => document.querySelector<HTMLElement>('#login-totp')?.focus())
         }
@@ -398,7 +399,7 @@
           <p class="text-sm text-text-muted mb-1">{appTagline}</p>
         {/if}
         <p class="text-text-muted">
-          {#if ssoCodeStep}
+          {#if ssoCodeStep || totpRequired}
             One more step to sign in
           {:else if loginSubtitle}
             {loginSubtitle}
@@ -568,25 +569,32 @@
               </p>
             </form>
           {/if}
-        {:else if ssoCodeStep}
-          <form onsubmit={handleSsoCode} class="flex flex-col gap-4">
+        {:else if ssoCodeStep || totpRequired}
+          <form onsubmit={ssoCodeStep ? handleSsoCode : handleSubmit} class="flex flex-col gap-4">
             <div class="flex flex-col gap-2">
-              <label for="sso-totp" class="text-sm font-medium text-text-main">Authenticator or backup code</label>
+              <label for="login-totp" class="text-sm font-medium text-text-main">Authenticator or backup code</label>
               <input
-                id="sso-totp"
+                id="login-totp"
                 type="text"
                 autocomplete="one-time-code"
                 bind:value={totpCode}
                 required
                 data-login-focus
-                aria-describedby="sso-totp-help"
+                aria-describedby="login-totp-help"
                 class="w-full min-h-11 px-3 text-sm text-text-main bg-surface-2 rounded-[10px] border border-border focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500"
               />
-              <p id="sso-totp-help" class="text-xs text-text-muted">
-                Your SSO account is confirmed. This gateway also asks for its own code.
+              <p id="login-totp-help" class="text-xs text-text-muted">
+                {#if ssoCodeStep}
+                  Your SSO account is confirmed. This gateway also asks for its own code.
+                {:else}
+                  Your password is correct. Enter the code from your authenticator app to finish.
+                {/if}
               </p>
               {#if errorMessage}
                 <p role="alert" class="text-sm text-red-700 dark:text-red-400">{errorMessage}</p>
+              {/if}
+              {#if resetHint}
+                <p class="text-xs text-text-muted">{resetHint}</p>
               {/if}
             </div>
             <button
@@ -600,13 +608,15 @@
               type="button"
               onclick={() => {
                 ssoCodeStep = false
+                totpRequired = false
                 errorMessage = ''
+                resetHint = ''
                 totpCode = ''
                 tick().then(focusPasswordField)
               }}
               class="min-h-11 text-sm text-text-muted hover:text-text-main transition-colors cursor-pointer"
             >
-              Use another way to sign in
+              {ssoCodeStep ? 'Use another way to sign in' : 'Back to password'}
             </button>
           </form>
         {:else if mustChange}
@@ -705,20 +715,6 @@
                       </span>
                     </button>
                   </div>
-                  {#if totpRequired}
-                    <div class="flex flex-col gap-2 pt-1">
-                      <label for="login-totp" class="text-sm font-medium text-text-main">Two-factor code</label>
-                      <input
-                        id="login-totp"
-                        type="text"
-                        inputmode="numeric"
-                        autocomplete="one-time-code"
-                        placeholder="6-digit code or backup code"
-                        bind:value={totpCode}
-                        class="w-full py-2.5 px-3 text-sm text-text-main bg-surface-2 rounded-[10px] border border-transparent placeholder-text-muted/70 focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 transition-colors"
-                      />
-                    </div>
-                  {/if}
                   {#if errorMessage}
                     <p class="text-xs text-red-500">{errorMessage}</p>
                   {/if}

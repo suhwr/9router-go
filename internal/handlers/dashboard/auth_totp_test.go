@@ -64,12 +64,35 @@ func TestHandleAuthLogin_RequiresTotpWhenEnabled(t *testing.T) {
 	if out["totpRequired"] != true {
 		t.Errorf("expected totpRequired=true, got %v", out)
 	}
-	if _, ok := out["remainingBeforeLock"]; !ok {
-		t.Error("totp failure must count toward lockout (remainingBeforeLock)")
-	}
 	if sessionCookieName(rec) {
-		t.Error("a failed second factor must not set a session cookie")
+		t.Error("a missing second factor must not set a session cookie")
 	}
+}
+
+// Asking for the code is a step of the login, not a wrong guess. A wrong code
+// is one, and the step in between must not reset the count.
+func TestHandleAuthLogin_OnlyAWrongCodeCountsAsAFailure(t *testing.T) {
+	authTestEnv(t)
+	auth.ResetLoginLimiter()
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+	storePassword(t, repo, "s3cret-pass")
+	armedTotpConfig(t, repo, rfcKey)
+	h := NewDashboardHandler(repo)
+
+	for range 20 {
+		rec := postLoginWithCode(t, h, "s3cret-pass", " ")
+		if rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "remainingBeforeLock") {
+			t.Fatalf("asking for the code = %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	for range 50 {
+		if rec := postLoginWithCode(t, h, "s3cret-pass", "wrong"); rec.Code == http.StatusTooManyRequests {
+			return
+		}
+		postLogin(t, h, "s3cret-pass")
+	}
+	t.Error("wrong codes never locked the login")
 }
 
 func TestHandleAuthLogin_TotpValidCodeSucceeds(t *testing.T) {

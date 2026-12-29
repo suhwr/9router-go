@@ -103,7 +103,19 @@ func (h *DashboardHandler) HandleAuthLogin(w http.ResponseWriter, r *http.Reques
 		// bucket or allowing a password change: otherwise a caller with only
 		// the password can brute-force TOTP indefinitely and change the admin
 		// password (revoking all sessions) without the second factor.
-		if auth.TotpEnabled(h.Repo) && !auth.TotpVerifyLogin(h.Repo, payload.TotpCode) {
+		totpOn := auth.TotpEnabled(h.Repo)
+		if totpOn && strings.TrimSpace(payload.TotpCode) == "" {
+			// The page does not know yet that a code is needed. Nothing was
+			// guessed, so the lockout count stays as it is.
+			h.RecordLogin(r, http.StatusUnauthorized, "")
+			noStore(w)
+			handlerutil.WriteJSON(w, http.StatusUnauthorized, map[string]any{
+				"error":        "Enter the code from your authenticator app, or a backup code.",
+				"totpRequired": true,
+			})
+			return
+		}
+		if totpOn && !auth.TotpVerifyLogin(h.Repo, payload.TotpCode) {
 			remaining := auth.RecordLoginFail(ip)
 			if locked, retryAfter := auth.LoginLocked(ip); locked {
 				h.RecordLogin(r, http.StatusTooManyRequests, "")
