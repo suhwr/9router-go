@@ -14,7 +14,7 @@ GitHub's private vulnerability reporting:
 2. Include the affected version, a reproduction, and the impact you observed.
 
 Private reports can be submitted from
-<https://github.com/luqman-v1/9router-go/security/advisories/new>.
+<https://github.com/suhwr/9router-go/security/advisories/new>.
 
 We aim to acknowledge a report within 3 business days and will coordinate a fix
 and disclosure with the reporter. Please avoid publishing details before a fix

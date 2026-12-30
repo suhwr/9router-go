@@ -1,159 +1,36 @@
 # 9router-go — Agent & Developer Guide
 
-> **Upstream Source of Truth**: This repository (`9router-go`) is the high-performance Go implementation of [**decolua/9router**](https://github.com/decolua/9router).
-> The upstream reference implementation is cloned locally at `/Users/luqmannul.hakim/htdocs/9router`.
-> For complete codebase mapping, Golang optimization standards, Svelte 5 frontend standards, standard Go unit testing conventions, and upstream sync protocols, **ALWAYS READ `AGENTS.md`**.
+> **Independent Hardened Edition**: This repository (`suhwr/9router-go`) is an independent, security-hardened Go + Svelte 5 LLM gateway originally derived from [`luqman-v1/9router-go`](https://github.com/luqman-v1/9router-go) and [**decolua/9router**](https://github.com/decolua/9router).
+> For full architecture mapping, Go/Svelte standards, security invariants, and testing gates, **ALWAYS READ [`AGENTS.md`](AGENTS.md)**.
 
-## graphify
+## Dual-Repo Selective Reference Mirroring
 
-This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
+This repository does **NOT** run blind `git merge upstream/main`. Instead, it mirrors improvements selectively from **two reference repositories** while keeping our local security model authoritative:
 
-Rules:
-- For codebase questions, first run `graphify query "<question>"` when graphify-out/graph.json exists. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
-- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
-- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
-- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+1. **`luqman-v1/9router-go`** (Go + Svelte reference) — tracked via read-only remote `upstream` (`push = DISABLED`).
+2. **`decolua/9router`** (Original Next.js / `open-sse` reference) — tracked via GitHub API / temporary shallow clone (`/tmp/ref-decolua`) when upstream lands a provider, OAuth, or protocol fix first.
+
+### Quick Sync Routine
+
+1. Check new merged commits from **both** reference repos since the last checkpoint in [`docs/UPSTREAM_SYNC.md`](docs/UPSTREAM_SYNC.md):
+   ```bash
+   ./scripts/upstream-check.sh
+   ```
+2. Classify each candidate change by path zone (full matrix in `AGENTS.md §1`):
+   - **Green Zone** (`internal/providers/`, `internal/translator/`, `internal/proxy/executor/`, `internal/proxy/oauth/`, `internal/pricing/`): cherry-pick or port after a security check.
+   - **Yellow Zone** (`internal/handlers/chat/`, `internal/handlers/media/`, `internal/handlers/dashboard/`, `internal/db/`, `web/src/`): port contract/behavior only after full security audit.
+   - **Red Zone** (`internal/auth/`, `internal/vault/`, `internal/middleware/`, `internal/updater/`, `internal/tunnel/`, `internal/netguard/`, `.github/workflows/`, `SECURITY.md`, `AGENTS.md`, `README.md`, `LICENSE`): **never port raw upstream code**; local security invariants always win.
+3. Pass the **7-Point Security Gate** (`AGENTS.md §1`), verify (`go test`, `go vet`, `cd web && bun run lint && bun run build`, `go build`), cite `ref: luqman-v1/9router-go#<n>` or `ref: decolua/9router#<n>`, and update [`docs/UPSTREAM_SYNC.md`](docs/UPSTREAM_SYNC.md).
+
+## Security Invariants (Non-Negotiable)
+
+Never weaken any of the following to match an upstream commit:
+- Loopback-only default (`127.0.0.1`) and strict remote password policy.
+- Encrypted vault (`ROUTER_MASTER_KEY`) with **non-extractable raw provider keys** across all API/UI routes.
+- 4-tier step-up password + 2FA confirmation for sensitive dashboard mutations.
+- Strict SSRF, TLS (`STRICT_SSL=true`, `ALLOW_PRIVATE_NETWORKING=false`), CSRF, CSP, body-size limits, and automatic IP ban.
+- Full non-LLM backend access tracking and tamper-evident audit logging.
 
 ## Sanitation Law
 
-Every PR in this repository must be **sanitary** — minimal diff, no needless comments, no speculative code, no unrequested abstractions. It combines `/pstack:poteto-mode` (laziness protocol: smallest change, subtract before add) and `/pstack:no-comments` (Comment Sicko: kill needless comments). The full rule, the enforceable `make sanitation` check, and the PR-body requirements live in `AGENTS.md §10`. Run `make sanitation` before opening a PR.
-
-<!-- rtk-instructions v2 -->
-# RTK (Rust Token Killer) - Token-Optimized Commands
-
-## Golden Rule
-
-**Always prefix commands with `rtk`**. If RTK has a dedicated filter, it uses it. If not, it passes through unchanged. This means RTK is always safe to use.
-
-**Important**: Even in command chains with `&&`, use `rtk`:
-```bash
-# ❌ Wrong
-git add . && git commit -m "msg" && git push
-
-# ✅ Correct
-rtk git add . && rtk git commit -m "msg" && rtk git push
-```
-
-## RTK Commands by Workflow
-
-### Build & Compile (80-90% savings)
-```bash
-rtk cargo build         # Cargo build output
-rtk cargo check         # Cargo check output
-rtk cargo clippy        # Clippy warnings grouped by file (80%)
-rtk tsc                 # TypeScript errors grouped by file/code (83%)
-rtk lint                # ESLint/Biome violations grouped (84%)
-rtk prettier --check    # Files needing format only (70%)
-rtk next build          # Next.js build with route metrics (87%)
-```
-
-### Test (60-99% savings)
-```bash
-rtk cargo test          # Cargo test failures only (90%)
-rtk go test             # Go test failures only (90%)
-rtk jest                # Jest failures only (99.5%)
-rtk vitest              # Vitest failures only (99.5%)
-rtk playwright test     # Playwright failures only (94%)
-rtk pytest              # Python test failures only (90%)
-rtk rake test           # Ruby test failures only (90%)
-rtk rspec               # RSpec test failures only (60%)
-rtk test <cmd>          # Generic test wrapper - failures only
-```
-
-### Git (59-80% savings)
-```bash
-rtk git status          # Compact status
-rtk git log             # Compact log (works with all git flags)
-rtk git diff            # Compact diff (80%)
-rtk git show            # Compact show (80%)
-rtk git add             # Ultra-compact confirmations (59%)
-rtk git commit          # Ultra-compact confirmations (59%)
-rtk git push            # Ultra-compact confirmations
-rtk git pull            # Ultra-compact confirmations
-rtk git branch          # Compact branch list
-rtk git fetch           # Compact fetch
-rtk git stash           # Compact stash
-rtk git worktree        # Compact worktree
-```
-
-Note: Git passthrough works for ALL subcommands, even those not explicitly listed.
-
-### GitHub (26-87% savings)
-```bash
-rtk gh pr view <num>    # Compact PR view (87%)
-rtk gh pr checks        # Compact PR checks (79%)
-rtk gh run list         # Compact workflow runs (82%)
-rtk gh issue list       # Compact issue list (80%)
-rtk gh api              # Compact API responses (26%)
-```
-
-### JavaScript/TypeScript Tooling (70-90% savings)
-```bash
-rtk pnpm list           # Compact dependency tree (70%)
-rtk pnpm outdated       # Compact outdated packages (80%)
-rtk pnpm install        # Compact install output (90%)
-rtk npm run <script>    # Compact npm script output
-rtk npx <cmd>           # Compact npx command output
-rtk prisma              # Prisma without ASCII art (88%)
-rtk uv run <cmd>        # Compact uv project command output
-```
-
-### Files & Search (60-75% savings)
-```bash
-rtk ls <path>           # Tree format, compact (65%)
-rtk read <file>         # Code reading with filtering (60%)
-rtk grep <pattern>      # Search grouped by file (75%). Format flags (-c, -l, -L, -o, -Z) run raw.
-rtk find <pattern>      # Find grouped by directory (70%)
-```
-
-### Analysis & Debug (70-90% savings)
-```bash
-rtk err <cmd>           # Filter errors only from any command
-rtk log <file>          # Deduplicated logs with counts
-rtk json <file>         # JSON structure without values
-rtk deps                # Dependency overview
-rtk env                 # Environment variables compact
-rtk summary <cmd>       # Smart summary of command output
-rtk diff                # Ultra-compact diffs
-```
-
-### Infrastructure (85% savings)
-```bash
-rtk docker ps           # Compact container list
-rtk docker images       # Compact image list
-rtk docker logs <c>     # Deduplicated logs
-rtk kubectl get         # Compact resource list
-rtk kubectl logs        # Deduplicated pod logs
-```
-
-### Network (65-70% savings)
-```bash
-rtk curl <url>          # Compact HTTP responses (70%)
-rtk wget <url>          # Compact download output (65%)
-```
-
-### Meta Commands
-```bash
-rtk gain                # View token savings statistics
-rtk gain --history      # View command history with savings
-rtk discover            # Analyze Claude Code sessions for missed RTK usage
-rtk proxy <cmd>         # Run command without filtering (for debugging)
-rtk init                # Add RTK instructions to CLAUDE.md
-rtk init --global       # Add RTK to ~/.claude/CLAUDE.md
-```
-
-## Token Savings Overview
-
-| Category | Commands | Typical Savings |
-|----------|----------|-----------------|
-| Tests | vitest, playwright, cargo test | 90-99% |
-| Build | next, tsc, lint, prettier | 70-87% |
-| Git | status, log, diff, add, commit | 59-80% |
-| GitHub | gh pr, gh run, gh issue | 26-87% |
-| Package Managers | pnpm, npm, npx | 70-90% |
-| Files | ls, read, grep, find | 60-75% |
-| Infrastructure | docker, kubectl | 85% |
-| Network | curl, wget | 65-70% |
-
-Overall average: **60-90% token reduction** on common development operations.
-<!-- /rtk-instructions -->
+Every change must be **sanitary** — minimal diff, no needless comments, no speculative code, and no unrequested abstractions. The full rule and `make sanitation` gate live in `AGENTS.md §10`.

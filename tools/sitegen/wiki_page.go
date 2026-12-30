@@ -61,7 +61,7 @@ func imageSize(path string) (int, int, bool) {
 	return 0, 0, false
 }
 
-const defaultRepo = "luqman-v1/9router-go"
+const defaultRepo = "suhwr/9router-go"
 
 const tableWrapperAttr = "data-table-scroll"
 

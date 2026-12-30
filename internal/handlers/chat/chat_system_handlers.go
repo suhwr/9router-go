@@ -47,8 +47,7 @@ func (h *ChatHandler) HandleChangelog(w http.ResponseWriter, r *http.Request) {
 	}
 
 	urls := []string{
-		"https://raw.githubusercontent.com/luqman-v1/9router-go/main/CHANGELOG.md",
-		"https://raw.githubusercontent.com/decolua/9router/refs/heads/master/CHANGELOG.md",
+		"https://raw.githubusercontent.com/suhwr/9router-go/main/CHANGELOG.md",
 	}
 	client := &http.Client{Timeout: 5 * time.Second}
 	for _, u := range urls {

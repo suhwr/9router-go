@@ -1,6 +1,6 @@
 name: Deploy site
 
-# The project page (https://luqman-v1.github.io/9router-go) is the README plus
+# The project page (https://suhwr.github.io/9router-go) is the README plus
 # a redirect stub, so it is regenerated on every push that can change either
 # one. Nothing else in this workflow is allowed to fail silently: a broken link
 # rewrite or a missing screenshot has to fail here rather than ship.
@@ -85,19 +85,18 @@ jobs:
       # Guards the one promise the redirect makes: every path a client can ask
       # for must resolve to the current invite, and the invite must appear in
       # the file that is documented as holding it.
-      - name: Assert Telegram redirect
+      - name: Assert community redirect
         run: |
           set -euo pipefail
           for f in _site/tg.html _site/tg/index.html; do
             test -f "$f" || { echo "::error::$f was not generated"; exit 1; }
-            grep -q 't\.me/' "$f" || { echo "::error::$f has no invite link"; exit 1; }
+            grep -qE 'github\.com/suhwr/9router-go|t\.me/' "$f" || { echo "::error::$f has no redirect target"; exit 1; }
             grep -q 'http-equiv="refresh"' "$f" || { echo "::error::$f has no meta refresh"; exit 1; }
           done
-          grep -q 't\.me/' site/tg.html || {
-            echo "::error::site/tg.html holds no invite link; update it when the group rotates."
+          grep -qE 'github\.com/suhwr/9router-go|t\.me/' site/tg.html || {
+            echo "::error::site/tg.html holds no redirect target."
             exit 1
           }
-          echo "redirect ok: $(grep -o 'https://t\.me/[^"]*' site/tg.html | head -1)"
 
       # GitHub Pages would serve these as text/plain or 404, so the generator
       # writes them as real paths. A rename that drops one is invisible until a

@@ -94,8 +94,8 @@ if [ -z "$entries" ]; then
   entries="$(grep -E '^[-*] ' "$NOTES_FILE" | head -"$ENTRIES" || true)"
 fi
 
-release_url="https://github.com/luqman-v1/9router-go/releases/tag/${TAG}"
-docker_image="${DOCKER_IMAGE:-luqmenul/9router-go}"
+release_url="https://github.com/suhwr/9router-go/releases/tag/${TAG}"
+docker_image="${DOCKER_IMAGE:-suhwr/9router-go}"
 
 # A prerelease must not read like a stable install: it is absent from `latest`,
 # so anyone pulling `latest` still gets the previous version.

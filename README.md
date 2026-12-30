@@ -13,12 +13,12 @@
 [![GitHub release](https://img.shields.io/github/v/release/suhwr/9router-go)](https://github.com/suhwr/9router-go/releases/latest)
 [![License](https://img.shields.io/github/license/suhwr/9router-go)](https://github.com/suhwr/9router-go/blob/main/LICENSE)
 
-[Mulai Cepat](#-mulai-cepat) • [Fitur & Keamanan](#-fitur-utama--keamanan-bawaan) • [Referensi Konfigurasi](#-referensi-konfigurasi-wajib--disarankan--opsional) • [Panduan Deployment](#-panduan-deployment-per-skenario) • [Checklist Pra-Live](#-checklist-verifikasi-pra-live) • [Docs](https://luqman-v1.github.io/9router-go/)
+[Mulai Cepat](#-mulai-cepat) • [Fitur & Keamanan](#-fitur-utama--keamanan-bawaan) • [Referensi Konfigurasi](#-referensi-konfigurasi-wajib--disarankan--opsional) • [Panduan Deployment](#-panduan-deployment-per-skenario) • [Checklist Pra-Live](#-checklist-verifikasi-pra-live) • [Security Policy](SECURITY.md)
 
 </div>
 
 > [!NOTE]
-> **Atribusi Upstream:** Repositori ini (`suhwr/9router-go`) merupakan fork dari [`luqman-v1/9router-go`](https://github.com/luqman-v1/9router-go) oleh Luqman yang mempertahankan kompatibilitas penuh dengan [9Router](https://github.com/decolua/9router) oleh Decolua.
+> **Edisi Independen & Atribusi:** Repositori ini (`suhwr/9router-go`) adalah edisi independen berfokus keamanan (*Hardened Edition*) yang awalnya berakar dari [`luqman-v1/9router-go`](https://github.com/luqman-v1/9router-go) dan [9Router](https://github.com/decolua/9router). Kedua proyek tersebut tetap dirujuk secara selektif sebagai referensi perubahan provider & protokol, sementara arsitektur keamanan, vault, autentikasi, dan kebijakan rilis dikelola secara mandiri.
 
 ---
 
@@ -314,7 +314,7 @@ Jalankan checklist ini setiap kali selesai instalasi baru di VPS:
 
 | Dokumen | Isi |
 | :--- | :--- |
-| [**9router-go Wiki**](https://luqman-v1.github.io/9router-go/) | Dokumentasi lengkap dengan pencarian (`?q=`) |
+| [`SECURITY.md`](SECURITY.md) | Kebijakan keamanan & pelaporan kerentanan |
 | [`docs/SECURITY_HARDENING.md`](docs/SECURITY_HARDENING.md) | Model ancaman, enkripsi vault, pemulihan akun, signed updates |
 | [`DATABASE.md`](DATABASE.md) | Skema SQLite/PostgreSQL & kontrak operator |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Alur routing, provider isolation, layout runtime |
@@ -323,7 +323,7 @@ Jalankan checklist ini setiap kali selesai instalasi baru di VPS:
 
 ## Credits & Lisensi
 
-- [luqman-v1/9router-go](https://github.com/luqman-v1/9router-go) — Implementasi & arsitektur Go upstream oleh Luqman
+- [luqman-v1/9router-go](https://github.com/luqman-v1/9router-go) — Basis implementasi Go & Svelte awal oleh Luqman (referensi perubahan)
 - [decolua/9router](https://github.com/decolua/9router) — Gateway & dashboard Next.js original
 - [giienew/9router-pro](https://github.com/giienew/9router-pro) — Sumber referensi per-model circuit breaker ([detail](wiki/advanced-features.html))
 - [arewedaks/9router-go](https://github.com/arewedaks/9router-go) · [mydisha/keirouter](https://github.com/mydisha/keirouter) — Referensi fitur lanjutan

@@ -119,4 +119,4 @@ Go and upstream use the same default `DATA_DIR/db/data.sqlite` path and mostly s
 - Current authentication: `internal/middleware/auth.go`, `internal/middleware/dashboard_auth.go`, `internal/auth/session.go`
 - Current SSO routes: `internal/handlers/sso/sso.go`, `internal/handlers/router.go`
 - Database contract: `DATABASE.md`
-- Historical upstream: `/Users/luqmannul.hakim/htdocs/9router/package.json` and `src/`
+- Historical upstream reference: `decolua/9router` (`package.json` and `src/`)

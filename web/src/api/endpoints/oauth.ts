@@ -392,21 +392,7 @@ const oauthEndpoints = {
         if (text && text.trim().length > 0) return text
       }
     } catch {}
-    try {
-      const res = await fetch('https://raw.githubusercontent.com/suhwr/9router-go/main/CHANGELOG.md')
-      if (res.ok) {
-        const text = await res.text()
-        if (text && text.trim().length > 0) return text
-      }
-    } catch {}
-    try {
-      const res = await fetch('https://raw.githubusercontent.com/luqman-v1/9router-go/main/CHANGELOG.md')
-      if (res.ok) {
-        const text = await res.text()
-        if (text && text.trim().length > 0) return text
-      }
-    } catch {}
-    const res = await fetch('https://raw.githubusercontent.com/decolua/9router/refs/heads/master/CHANGELOG.md')
+    const res = await fetch('https://raw.githubusercontent.com/suhwr/9router-go/main/CHANGELOG.md')
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     return await res.text()
   },

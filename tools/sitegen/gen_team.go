@@ -12,9 +12,9 @@ import (
 	"time"
 )
 
-const ownerLogin = "luqman-v1"
+const ownerLogin = "suhwr"
 
-const ownerTitle = "Backend Engineer with Positive Mental Attitude"
+const ownerTitle = "Maintainer"
 
 const teamPath = "wiki/team.md"
 

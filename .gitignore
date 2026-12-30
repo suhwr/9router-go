@@ -115,3 +115,6 @@ deploy/migrate/
 __pycache__/
 *.pyc
 basechk/
+
+# Local security audit reports (never commit to a public repo)
+/SECURITY_AUDIT.md

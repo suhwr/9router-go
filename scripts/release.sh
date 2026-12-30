@@ -156,5 +156,5 @@ git push origin "$TAG"
 
 echo ""
 echo "Done. $TAG pushed — release.yml is running."
-echo "  release:  https://github.com/luqman-v1/9router-go/releases/tag/$TAG"
-echo "  actions:  https://github.com/luqman-v1/9router-go/actions"
+echo "  release:  https://github.com/suhwr/9router-go/releases/tag/$TAG"
+echo "  actions:  https://github.com/suhwr/9router-go/actions"

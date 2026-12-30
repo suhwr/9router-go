@@ -23,7 +23,7 @@ func main() {
 	assetsDir := flag.String("assets", "site", "directory of static files copied verbatim into the site")
 	outDir := flag.String("out", "_site", "directory the site is written to")
 	wikiDir := flag.String("wiki", "wiki", "directory of wiki pages rendered next to the README")
-	repo := flag.String("repo", "luqman-v1/9router-go", "owner/name used to resolve relative repository links")
+	repo := flag.String("repo", "suhwr/9router-go", "owner/name used to resolve relative repository links")
 	version := flag.String("version", "", "release version rendered in the wiki sidebar footer; empty omits it")
 	// The release the wiki documents, as distinct from the version the binary
 	// was built from. `VERSION` carries the build being developed — an

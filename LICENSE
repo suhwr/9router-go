@@ -2,9 +2,12 @@ MIT License
 
 Copyright (c) 2024-2026 decolua and contributors
 Copyright (c) 2026 Luqmanul Hakim
+Copyright (c) 2026 suhwr
 
-9router-go is a Go + Svelte port of 9router (https://github.com/decolua/9router),
-which is MIT licensed. Its notice is retained above as required.
+9router-go (suhwr/9router-go) is an independent security-hardened Go + Svelte
+edition originally derived from luqman-v1/9router-go and 9router
+(https://github.com/decolua/9router), both MIT licensed. Their notices are
+retained above as required.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

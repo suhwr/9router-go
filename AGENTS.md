@@ -1,35 +1,52 @@
 # 9router-go — Team Engineering & AI Collaboration Guidelines
 
-This repository (`9router-go`) is the high-performance, native Golang implementation and companion of [**decolua/9router**](https://github.com/decolua/9router).
+This repository (`suhwr/9router-go`) is an **independent, security-hardened Golang + Svelte 5 LLM gateway** originally derived from [**luqman-v1/9router-go**](https://github.com/luqman-v1/9router-go) and [**decolua/9router**](https://github.com/decolua/9router).
 
 ---
 
-## 1. Upstream Source of Truth & Local Reference
+## 1. Independent Security-First Policy & Dual-Repo Reference Mirroring
 
-Whenever you implement features, fix bugs, add providers, update routing logic, or verify API parity, **always treat the upstream project as the behavioral specification**.
+This repository is maintained **independently** (detached from upstream fork syncs). Do **NOT** perform blind `git merge upstream/main` syncs and do **NOT** weaken local security hardening to match upstream behavior.
 
-- **Upstream Repository**: `https://github.com/decolua/9router`
-- **Local Clone Path**: `/Users/luqmannul.hakim/htdocs/9router`
+### Dual-Repo Selective Reference Model
+We selectively mirror verified, merged improvements from **two reference repositories** tracked in [`docs/UPSTREAM_SYNC.md`](docs/UPSTREAM_SYNC.md):
+- **Reference 1 — Go + Svelte (`https://github.com/luqman-v1/9router-go`)**:
+  - Configured as a **read-only** local git remote `upstream` (`git remote set-url --push upstream DISABLED`).
+  - Best source for Go provider executors, translators, OAuth flows, pricing/capability tables, and Svelte fixes.
+- **Reference 2 — Original JS / `open-sse` (`https://github.com/decolua/9router`)**:
+  - Inspected via `./scripts/upstream-check.sh` (GitHub API) or a temporary shallow clone (`git clone --depth 50 https://github.com/decolua/9router /tmp/ref-decolua`) — never merged into this repo's `.git` history.
+  - Best source when `decolua/9router` ships a new provider, model catalog update, or upstream protocol fix before `luqman-v1/9router-go` ports it.
 
-### Parity Protocol
-1. **Merged-Only Upstream Mandate (Strictly No Speculative Ports)**:
-   - **Port ONLY what is already merged** into upstream's default branch (`main`/`master`) or published in an upstream release tag.
+### Path Triage Matrix (3 Zones)
+Before porting any commit from either reference repo, classify every touched path:
+
+| Zone | Paths | Policy |
+| :--- | :--- | :--- |
+| **Green (Port / Cherry-Pick)** | `internal/providers/`, `internal/translator/`, `internal/proxy/executor/`, `internal/proxy/oauth/`, `internal/pricing/` | Preferred candidates. Inspect diff, verify §3 isolation + §3.E context windows + 7-Point Security Gate, then cherry-pick or port cleanly. |
+| **Yellow (Audit & Adapt)** | `internal/handlers/chat/`, `internal/handlers/media/`, `internal/handlers/dashboard/`, `internal/db/`, `web/src/` | Port the **contract/behavior**, not blind diffs. Audit every new endpoint, SQL query, and Svelte view against our auth/step-up/SSRF/vault model. |
+| **Red (Local-Only — Reject Raw Port)** | `internal/auth/`, `internal/vault/`, `internal/middleware/`, `internal/updater/`, `internal/tunnel/`, `internal/netguard/`, `.github/workflows/`, `SECURITY.md`, `AGENTS.md`, `CLAUDE.md`, `README.md`, `LICENSE` | **Never overwrite or merge raw upstream changes here.** Only port an explicit security fix after manual line-by-line review. |
+
+### Security-First & Selective Porting Rules
+1. **Security-First Wins Over Upstream Parity (Non-Negotiable)**:
+   - Local security invariants — loopback-only default (`127.0.0.1`), encrypted vault with non-extractable raw provider keys, 4-tier step-up password/2FA confirmation, SSRF/CSRF/CSP guards, automatic IP ban, and full non-LLM backend access tracking — **always supersede upstream parity**.
+   - Any upstream feature or dashboard endpoint that weakens these guarantees must be adapted to our security model or rejected (and logged in [`docs/UPSTREAM_SYNC.md`](docs/UPSTREAM_SYNC.md)).
+2. **Merged-Only Reference Mandate (Strictly No Speculative Ports)**:
+   - **Port ONLY what is already merged** into a reference repository's default branch (`main`/`master`) or published in a release tag.
    - **STRICTLY FORBIDDEN**: Never port from open pull requests, draft PRs, speculative feature proposals, or unverified discussion issues (e.g. open feature threads or experimental detection-evasion ideas).
-   - **Why**: Unmerged upstream PRs and open proposals are unproven in production, frequently rejected upstream, or carry speculative headers/payloads that trigger provider WAF bans (such as GCP 403 on Antigravity or ad-gate lockouts on Free-Pi).
-   - If an issue or contributor requests a feature citing an open upstream PR/issue, refuse or defer it until upstream formally merges, tests, and verifies the change in production.
-2. **Always Inspect Local Upstream First**:
-   - Before writing or modifying logic, inspect the corresponding code in `/Users/luqmannul.hakim/htdocs/9router`.
-   - Check upstream git history, PRs, issues, and vitest unit tests in `/Users/luqmannul.hakim/htdocs/9router/tests/` to understand edge cases, headers, and protocol nuances. Confirm that the reference commit is genuinely part of upstream `main` history (`git -C /Users/luqmannul.hakim/htdocs/9router branch --contains <commit>`).
-3. **Behavioral Compatibility (100% Contract Match)**:
-   - Request and response schemas for `/v1/*` (Chat Completions, Messages, Embeddings, Audio, Models).
-   - Dashboard endpoints `/api/*` (Connections, Combos, ProxyPools, Settings, ProviderNodes, Usage, Auth).
-   - Combo expansion, model fallback, account rotation, and strike-breaker quota handling.
-   - SQLite database compatibility (`~/.9router/db/data.sqlite`).
-4. **Changelog Tracking**:
-   - When porting features or fixes, reference the upstream merged commit/PR in
-     your `.changes/<pr-number>-<slug>.md` fragment (e.g. `upstream
-     decolua/9router#4197 parity`). **Never write it into `CHANGELOG.md`** — see
-     §7.6 for the rule and the reason behind it.
+   - **Why**: Unmerged PRs and open proposals are unproven in production, frequently rejected, or carry speculative headers/payloads that trigger provider WAF bans (such as GCP 403 on Antigravity or ad-gate lockouts on Free-Pi).
+3. **Mandatory 7-Point Security Gate (Before Every Port Commit)**:
+   1. **Zero Secret Leakage**: Raw provider API keys / OAuth secrets never returned to UI/API responses or logs.
+   2. **Auth & Step-Up Intact**: Every new or modified dashboard mutation enforces session auth + appropriate tier in the 4-tier step-up policy.
+   3. **SSRF & TLS Intact**: Outbound HTTP callers respect `STRICT_SSL=true`, `ALLOW_PRIVATE_NETWORKING=false`, and `netguard`/SSRF validators.
+   4. **SQL Query Safety**: 100% parameterized queries (no string concat), explicit columns, no N+1 queries (§4.A).
+   5. **Web & Transport Hygiene**: CSRF/Origin checks, CSP compatibility, body size limits, and request timeouts enforced.
+   6. **Zero Upstream Leakage**: No upstream org/repo/branding links (`luqman-v1`, `luqmenul`, `t.me/...`, `dispatch-org`) or personal host paths imported.
+   7. **Supply-Chain & Verification Clean**: No unexpected binary blobs, executable data files, Unicode bidi chars, or lifecycle scripts; tests + lint + build pass.
+4. **Wire & Data Compatibility**:
+   - Preserve `/v1/*` client protocol compatibility (OpenAI Chat/Responses, Claude Messages, Gemini, Ollama, Embeddings, Audio, Models) and SQLite database compatibility (`~/.9router/db/data.sqlite`) unless an explicit breaking change is approved.
+5. **Reference Attribution & Checkpoint Tracking**:
+   - Cite the merged reference in the commit message or `.changes/<slug>.md` fragment (e.g. `ref: luqman-v1/9router-go#3160` or `ref: decolua/9router#4197`). **Never edit `CHANGELOG.md` directly in feature commits** — see §7.6.
+   - Update `GO_REF_SHA` / `JS_REF_SHA` and the decision table in [`docs/UPSTREAM_SYNC.md`](docs/UPSTREAM_SYNC.md) after completing each review pass.
 
 ### Secondary Reference: OmniRoute (source of many feature requests)
 
@@ -125,7 +142,7 @@ plugin are a merged-only behavioral reference alongside `decolua/9router`:
 
 ## 2. Architecture & Codebase Mapping
 
-| Upstream Path (`/Users/luqmannul.hakim/htdocs/9router`) | 9router-go Path | Description & Role |
+| Reference Path (`decolua/9router`) | 9router-go Path | Description & Role |
 | :--- | :--- | :--- |
 | `open-sse/translator/` | `internal/translator/` | Protocol format converters (OpenAI ↔ Claude Messages ↔ Gemini ↔ Antigravity). |
 | `open-sse/executors/` | `internal/proxy/executor/`, `internal/proxy/` | Upstream provider callers, SSE stream adapters, tool ID repair, cloaking. |
@@ -663,67 +680,53 @@ Run the suite with `cd web && bun run e2e` (needs a built `9router-go` at the re
 
 ---
 
-## 7. Upstream Sync Workflow (Step-by-Step)
+## 7. Dual-Repo Reference Mirroring Workflow (Step-by-Step)
 
-When tasked with syncing a feature, bugfix, or provider from upstream:
+When checking for and porting updates from **`luqman-v1/9router-go`** and/or **`decolua/9router`**:
 
-1. **Investigate Upstream (Merged Code Only)**:
-   - Verify that the commit or feature is **already merged into upstream's main branch** (`git -C /Users/luqmannul.hakim/htdocs/9router branch --contains <commit>`). Never sync from open PRs, draft PRs, or open proposal issues (§1).
+1. **Discover New Merged Commits (Both Repos at Once)**:
+   - Run the read-only checker script, which reads the last reviewed checkpoints (`GO_REF_SHA` and `JS_REF_SHA`) from [`docs/UPSTREAM_SYNC.md`](docs/UPSTREAM_SYNC.md):
    ```bash
-   # Check recent upstream commits on main
-   git -C /Users/luqmannul.hakim/htdocs/9router log -n 5 --oneline
-   # Inspect specific upstream file or test
-   cat /Users/luqmannul.hakim/htdocs/9router/open-sse/...
+   ./scripts/upstream-check.sh
    ```
-2. **Locate Equivalent Component**:
-   - Backend: Use the **Architecture & Codebase Mapping** table in Section 2 (`internal/...`).
-   - Frontend: Identify matching page/component in `web/src/components/...`.
-3. **Design for Go & Svelte 5**:
-   - Backend: Plan Go-specific optimizations (streaming buffers, strong types, mutexes, singleflight).
-   - Frontend: Convert React logic into Svelte 5 runes (`$state`, `$derived`, `$effect`, `bind:value`).
-4. **Implement & Test**:
-   - Backend: Write code in `internal/...` and unit tests in `*_test.go` (table-driven tests using `testing.T`).
+   - Ensure `upstream` remains push-disabled (`git remote set-url --push upstream DISABLED`). Never run `git merge upstream/main`.
+   - When deeper inspection of `decolua/9router` files or tests is needed, inspect into `/tmp` so this repo stays clean:
+   ```bash
+   git clone --depth 50 https://github.com/decolua/9router /tmp/ref-decolua
+   git -C /tmp/ref-decolua log --oneline -n 20
+   ```
+2. **Triage Against the 3-Zone Matrix (§1)**:
+   - **Green Zone** (`internal/providers`, `internal/translator`, `internal/proxy`, `internal/pricing`): inspect commits with `git show <sha>` (for Go ref) or diff `open-sse/` (for JS ref); port via `git cherry-pick --no-commit <sha>` or clean manual port.
+   - **Yellow Zone** (`handlers`, `db`, `web/src`): port behavior only; check auth, step-up, SQL parameterization, and Svelte 5 runes.
+   - **Red Zone** (`auth`, `vault`, `middleware`, `updater`, `tunnel`, `netguard`, `.github/workflows`): skip by default unless porting an audited security hardening fix.
+3. **Locate Equivalent Component & Design for Go / Svelte 5**:
+   - Backend: Use the **Architecture & Codebase Mapping** table in Section 2 (`internal/...`) and idiomatic Go streaming/typing rules (§4).
+   - Frontend: Convert React logic into Svelte 5 runes (`$state`, `$derived`, `$effect`, `bind:value`) using local design tokens (§6).
+4. **Implement, Pass the 7-Point Security Gate (§1), & Test**:
+   - Backend: Write code in `internal/...` and table-driven unit tests in `*_test.go`.
    - **Provider/model add or update**: run the §3.E capability & context-window
      parity gate — verify the resolved `ContextWindow`/`MaxOutput` against the
      provider's feed / models.dev / upstream tables, sweep the catalog, and pin a
      regression test. A floor value where a real window exists is not done.
-   - Frontend: Write/update components in `web/src/`, verify `cd web && bun run build`, **and** run `make vet-svelte`.
+   - Frontend: Write/update components in `web/src/`, verify `cd web && bun run lint && bun run build`, **and** run `make vet-svelte`.
      `tsc -b` cannot read `.svelte` files, so a Svelte script block calling a function it never imported compiles, lints and bundles clean, then throws a `ReferenceError` the first time a user clicks it (issue #130). `make vet-svelte` is the only gate that sees that class of bug.
-5. **Verify**:
+5. **Verify & Record Checkpoint**:
    ```bash
-   rtk go test ./...
+   go test ./...
+   go vet ./...
+   cd web && bun run lint && bun run build && cd ..
    make build
-   # Cross-platform compilation is CI's job, not a local step (§4.I). The
-   # `cross` and `portability` CI jobs run `make cross` and the
-   # whole-module portability sweep in parallel on every PR. Do NOT run
-   # `make cross` or `make cross-check` locally as a prerequisite — it
-   # costs 20+ minutes and CI already proves it on the PR that
-   # introduces the change.
-   #
-   # The one exception: a change to go.mod / a new dependency. Then the
-   # portability answer changes what you write, so run the compile-free
-   # local check (§4.F condition 1) — seconds, not minutes:
-   #
+   # Cross-platform compilation is CI's job, not a local step (§4.I).
+   # If go.mod changed, run the compile-free portability check first:
    #   make dep-check
-   #
-   # It catches a dependency that needs cgo, or that ships files for only
-   # some platforms. A type error or an incompatible API is invisible to
-   # it — CI's `portability` job proves that, on the PR.
    make vet-svelte   # svelte-check ratchet — see §6.E
-   # A UI change also has to clear the first-paint budget (§6.G): the bundle
-   # must come from the gateway's own origin, the icon font must stay
-   # instanced, and the assets must be served compressed. `go test ./web/...`
-   # and `bun test src scripts` cover the contract; the numbers in the PR
-   # body come from a browser measurement, not from `du -sh dist`.
    go test ./web/...
-   # A CHANGELOG.md hunk in a PR is a violation of §7.6. Both forms matter:
-   # the committed range catches what was pushed, the worktree the rest.
-   { rtk git diff --name-only HEAD; rtk git diff --name-only main...HEAD; \
-     rtk git status --porcelain | cut -c4-; } | rtk grep -qx CHANGELOG.md \
+   # A CHANGELOG.md hunk in a feature PR is a violation of §7.6:
+   { git diff --name-only HEAD; git diff --name-only main...HEAD; \
+     git status --porcelain | cut -c4-; } | grep -qx CHANGELOG.md \
      && echo "VIOLATION: CHANGELOG.md must not appear in a PR diff (§7.6)"
    ```
-   That last check is the machine-checkable half of §7.6: it prints nothing on a
-   clean PR and fails loudly the moment an entry is written to the wrong file.
+   - Update `GO_REF_SHA` / `JS_REF_SHA` and log ported/adapted/skipped items in [`docs/UPSTREAM_SYNC.md`](docs/UPSTREAM_SYNC.md) so the next pass starts cleanly from the new checkpoint.
 6. **Update Changelog (a fragment file — NEVER edit `CHANGELOG.md`)**:
    - **Create `.changes/<pr-number>-<slug>.md`.** That is the whole step. Name
      it after the PR you are opening (e.g. `.changes/219-chat-402-model-scoped.md`).

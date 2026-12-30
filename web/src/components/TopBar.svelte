@@ -37,10 +37,7 @@
     hideBrandFooter?: boolean
   } = $props()
 
-  // The group invite rotates. Everything user-facing points at the redirect
-  // page instead, so a revoked link is repaired by editing site/tg.html alone
-  // and every already-installed dashboard follows the new one.
-  const TELEGRAM_GROUP_URL = 'https://luqman-v1.github.io/9router-go/tg'
+  const ISSUES_URL = 'https://github.com/suhwr/9router-go/issues'
 
   // Theme state
   let isDark = $state(true)
@@ -576,23 +573,20 @@
           </div>
         </a>
 
-        <!-- Points at the redirect page, not the invite, so a rotated or revoked
-             group link is fixed in site/tg.html without shipping a new binary to
-             everyone already running one. -->
         <a
-          href={TELEGRAM_GROUP_URL}
+          href={ISSUES_URL}
           target="_blank"
           rel="noopener noreferrer"
           class="flex items-center gap-3 p-3.5 rounded-xl border border-border-subtle bg-surface-2 hover:border-sky-600/50 dark:hover:border-sky-400/50 transition-colors group"
         >
           <div class="size-10 rounded-full flex items-center justify-center bg-sky-500/10 text-sky-600 dark:text-sky-400">
-            <span class="material-symbols-outlined text-[22px]">send</span>
+            <span class="material-symbols-outlined text-[22px]">bug_report</span>
           </div>
           <div class="min-w-0">
             <div class="text-sm font-semibold text-text-main group-hover:text-sky-700 dark:group-hover:text-sky-400 transition-colors">
-              Telegram Group
+              Issues &amp; Support
             </div>
-            <div class="text-xs text-text-muted">Release notes, questions, provider issues</div>
+            <div class="text-xs text-text-muted">Bug reports, questions, and provider issues</div>
           </div>
         </a>
       </div>
