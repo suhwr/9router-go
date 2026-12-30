@@ -113,6 +113,9 @@ func TestGetCachedInfo(t *testing.T) {
 }
 
 func TestCheckUpdate_Manifest(t *testing.T) {
+	orig := CurrentVersion
+	CurrentVersion = "1.9.0"
+	t.Cleanup(func() { CurrentVersion = orig })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		manifest := map[string]any{
 			"latestVersion": "2.0.0",
