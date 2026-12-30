@@ -9,7 +9,7 @@ The markers below are read automatically by [`scripts/upstream-check.sh`](../scr
 
 ```text
 GO_REF_REPO=luqman-v1/9router-go
-GO_REF_SHA=d82286775f58e6753c35592901f482d23d726bc9
+GO_REF_SHA=bf229cfbef21972c1fe3ffbd27817524b269374d
 JS_REF_REPO=decolua/9router
 JS_REF_SHA=e6214d74
 ```
@@ -35,4 +35,8 @@ git clone --depth 50 https://github.com/decolua/9router /tmp/ref-decolua
 | Date (UTC) | Source Repo | Ref / Commit | Action | Summary & Security Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | 2026-12-29 | `luqman-v1/9router-go` | `d8228677` (`v1.9.22`) | Baseline | Last full upstream sync (`77e1df38`) prior to declaring independent hardened edition. All post-sync security hardening (vault non-extractability, 4-tier step-up, IP auto-ban, non-LLM access tracker, SSRF/CSRF/CSP) stays authoritative. |
-| 2026-12-30 | `decolua/9router` | `e6214d74` (`v0.6.5`) | Baseline | Initial JS reference checkpoint recorded alongside independence cleanup. |
+| 2026-12-30 | `decolua/9router` | `e6214d74` (`v0.6.5`) | Audited | Baseline recorded; parity is ~95–98% (`v0.6.4` complete, ~6 recent Dec 21–22 `v0.6.5` items noted for future selective port). |
+| 2026-12-30 | `luqman-v1/9router-go` | `13e40682` (`#3122`) | Ported (skip CI) | OpenCode Go quota windows (`Rolling`/`Weekly`/`Monthly`) in dashboard; skipped Red-Zone `.github/workflows/ci.yml`. |
+| 2026-12-30 | `luqman-v1/9router-go` | `97a97e0f` (`#3170`) | Ported | Guardrails fix: restore masked placeholders in streamed tool-call arguments. |
+| 2026-12-30 | `luqman-v1/9router-go` | `2cf6c0e9`–`bf229cfb` (`#3154`, `#3159`–`#3168`) | Adapted & Hardened | Transactional bulk connection import, status-only writes, optimistic toggles, visible-only quota queue. **Local hardening added:** AAD-aware vault `OpenWithAAD` + nil-vault fail-closed in `internal/db/connections_bulk.go`, `requireStepUp` gate + whitespace-trimmed duplicate key check in `HandleBulkCreateConnections`, preserved lazy SPA view loader & rateLimit fields, skipped Red-Zone `.github/workflows/pg-smoke.yml`. |
+| 2026-12-30 | `luqman-v1/9router-go` | `3df42937` | Rejected | Upstream experimental version bump (`1.9.23-exp.1`) — skipped per independent versioning policy. |
