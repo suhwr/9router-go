@@ -348,8 +348,15 @@ func TrackBackendAccessWith(repo *db.Repo, tracker *AccessTracker) func(http.Han
 				next.ServeHTTP(w, r)
 				return
 			}
-			flag := &blockedFlag{}
-			req := r.WithContext(context.WithValue(r.Context(), blockedFlagKey{}, flag))
+			var flag *blockedFlag
+			req := r
+			if env := envelopeFromContext(r.Context()); env != nil && !env.hasBlocked {
+				env.hasBlocked = true
+				flag = &env.blockedFlag
+			} else {
+				flag = &blockedFlag{}
+				req = r.WithContext(context.WithValue(r.Context(), blockedFlagKey{}, flag))
+			}
 			ww := chiMiddleware.NewWrapResponseWriter(w, r.ProtoMajor)
 			next.ServeHTTP(ww, req)
 

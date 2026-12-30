@@ -82,19 +82,27 @@ func Inbound(store PolicyStore, audit Audit, sw Switch) func(http.Handler) http.
 			_ = original.Close()
 			r.Body = io.NopCloser(bytes.NewReader(body))
 
-			var payload map[string]any
-			if err := json.Unmarshal(body, &payload); err != nil {
+			// The model decides which policy governs, so decode only the model
+			// field first and avoid allocating a full map[string]any when no
+			// policy is active for this key/model.
+			var modelProbe struct {
+				Model string `json:"model"`
+			}
+			if err := json.Unmarshal(body, &modelProbe); err != nil {
 				// Non-JSON body (a proxy relay, a raw upload) has no text
 				// structure to walk; the handler owns it.
 				next.ServeHTTP(w, r)
 				return
 			}
 
-			// The model decides which policy governs, so it is read first.
-			model, _ := payload["model"].(string)
-			target := TargetForModel(keyID, model)
+			target := TargetForModel(keyID, modelProbe.Model)
 			engine, governing, err := ResolvePolicy(r.Context(), store, target)
 			if err != nil || !engine.Enabled() {
+				next.ServeHTTP(w, r)
+				return
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(body, &payload); err != nil {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -177,8 +185,11 @@ func withScannedBy(ctx context.Context, policy string) context.Context {
 //
 // It returns the body to send, and blocked when the policy refuses it.
 func ScanDispatch(ctx context.Context, store PolicyStore, audit Audit, sw Switch, t Target, body []byte) (_ context.Context, _ []byte, blocked bool) {
+	if !sw.Enabled(ctx) || noPolicies(ctx, store) {
+		return ctx, body, false
+	}
 	engine, governing, err := ResolvePolicy(ctx, store, t)
-	if err != nil || !engine.Enabled() || !sw.Enabled(ctx) {
+	if err != nil || !engine.Enabled() {
 		return ctx, body, false
 	}
 	if done, _ := ctx.Value(scannedByKey{}).(string); done == governing {

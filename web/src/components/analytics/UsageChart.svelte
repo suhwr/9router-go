@@ -6,7 +6,7 @@
   import { api } from '../../api/client'
   import { fmtTokens } from '../../lib/compactNumber'
   import { costIn } from '../../lib/currency.svelte'
-  import { stackedAreaPath } from './usageChartGeometry'
+  import { stackedAreaPath, rankChartFamilies, type ChartSeries as Series } from './usageChartGeometry'
 
   interface Props {
     period?: string
@@ -23,12 +23,6 @@
     tokens: number
     cost: number
     byModel: Record<string, number>
-  }
-
-  interface Series {
-    family: string
-    color: string
-    total: number
   }
 
   let {
@@ -91,42 +85,14 @@
     }
   })
 
-  // Rank families by period total based on active viewMode (costs vs tokens)
-  const families = $derived.by((): Series[] => {
-    const totals = new Map<string, number>()
-    for (const b of buckets) {
-      if (viewMode === 'costs') {
-        const bTokens = b.tokens || 0
-        const bCost = b.cost || 0
-        for (const [family, tokens] of Object.entries(b.byModel || {})) {
-          const famCost = bTokens > 0 ? ((tokens || 0) / bTokens) * bCost : 0
-          totals.set(family, (totals.get(family) || 0) + famCost)
-        }
-      } else {
-        for (const [family, tokens] of Object.entries(b.byModel || {})) {
-          totals.set(family, (totals.get(family) || 0) + (tokens || 0))
-        }
-      }
-    }
-    const ranked = [...totals.entries()].sort((a, b) => b[1] - a[1])
-    const kept = ranked.slice(0, MAX_SERIES)
-    const tail = ranked.slice(MAX_SERIES)
-    const series: Series[] = kept.map(([family, total], i) => ({
-      family,
-      total,
-      color: FAMILY_COLORS[i % FAMILY_COLORS.length],
-    }))
-    if (tail.length > 0) {
-      series.push({
-        family: 'other',
-        total: tail.reduce((sum, [, t]) => sum + t, 0),
-        color: OTHER_COLOR,
-      })
-    }
-    return series
-  })
+  // Rank families by period total based on active viewMode (costs vs tokens),
+  // folding any pre-existing server "other" bucket and tail families into one
+  // unique "other" series so Svelte keyed {#each} never sees duplicate keys.
+  const families = $derived.by((): Series[] =>
+    rankChartFamilies(buckets, viewMode, MAX_SERIES, FAMILY_COLORS, OTHER_COLOR)
+  )
 
-  const keptFamilies = $derived(families.slice(0, MAX_SERIES).map((s) => s.family))
+  const keptFamilies = $derived(families.filter((s) => s.family !== 'other').map((s) => s.family))
 
   // Per-bucket stack based on viewMode
   const stack = $derived(

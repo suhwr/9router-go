@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"bytes"
 	"strings"
 
 	json "9router/proxy/internal/fastjson"
@@ -47,7 +48,30 @@ var legacyMediaBlockTypes = map[string]bool{
 	"input_file":  true,
 }
 
+var legacyMediaNeedles = [][]byte{
+	[]byte("image"),
+	[]byte("audio"),
+	[]byte("video"),
+	[]byte("file"),
+	[]byte("document"),
+	[]byte("inlineData"),
+	[]byte("inline_data"),
+	[]byte(`\u`),
+}
+
+func bodyMayCarryLegacyMedia(body []byte) bool {
+	for _, needle := range legacyMediaNeedles {
+		if bytes.Contains(body, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 func maybeStripLegacyMediaBytes(body []byte, candidates []string, prefixToNodeFn func() map[string]string) []byte {
+	if !bodyMayCarryLegacyMedia(body) {
+		return body
+	}
 	var req map[string]any
 	if err := json.Unmarshal(body, &req); err != nil {
 		return body

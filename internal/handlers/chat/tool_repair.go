@@ -1,8 +1,10 @@
 package chat
 
 import (
-	json "9router/proxy/internal/fastjson"
+	"bytes"
 	"fmt"
+
+	json "9router/proxy/internal/fastjson"
 )
 
 // repairToolCallIDsInMap ensures every role: "tool" message has a valid tool_call_id (PR #4090).
@@ -72,7 +74,17 @@ func repairToolCallIDsInJSON(body []byte) []byte {
 	return body
 }
 
+var (
+	toolRoleNeedle  = []byte(`"tool"`)
+	toolCallsNeedle = []byte(`"tool_calls"`)
+)
+
 func toolCallIDsNeedRepair(body []byte) bool {
+	if !bytes.Contains(body, toolRoleNeedle) &&
+		!bytes.Contains(body, toolCallsNeedle) &&
+		!bytes.Contains(body, escapeSeqNeedle) {
+		return false
+	}
 	var req struct {
 		Messages []struct {
 			Role       string `json:"role"`

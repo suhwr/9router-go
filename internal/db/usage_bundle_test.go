@@ -1,6 +1,7 @@
 package db
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -234,5 +235,43 @@ func TestUsageBundleSealsPromptAndAnswer(t *testing.T) {
 	row, err := repo.GetRequestDetailByID("d1")
 	if err != nil || !strings.Contains(row, "private question") || !strings.Contains(row, "private answer") {
 		t.Errorf("the owner can no longer read the row: %v %v", row, err)
+	}
+}
+
+func TestWriteUsageBundlesMultiRowChunking(t *testing.T) {
+	repo := newUsageBundleRepo(t)
+	const n = 150 // spans 3 chunks of 64 (64 + 64 + 22)
+	bundles := make([]UsageBundleWrite, n)
+	for i := 0; i < n; i++ {
+		bundles[i] = UsageBundleWrite{
+			Provider:       "openai",
+			Model:          "gpt-batch",
+			ConnectionID:   "conn-batch",
+			APIKey:         "sk-****batch",
+			Endpoint:       "/v1/chat/completions",
+			PromptTokens:   100 + i,
+			CompletionTkns: 50,
+			Cost:           0.001,
+			Status:         "success",
+			TotalTokens:    150 + i,
+			Meta:           `{"provider":"openai"}`,
+			TokensJSON:     `{"prompt_tokens":100}`,
+			ClientKey:      "sk-****cli",
+			DetailID:       fmt.Sprintf("batch-req-%03d", i),
+			DetailData:     []byte(fmt.Sprintf(`{"id":"batch-req-%03d","model":"gpt-batch"}`, i)),
+		}
+	}
+	if err := repo.WriteUsageBundles(bundles); err != nil {
+		t.Fatalf("WriteUsageBundles(%d): %v", n, err)
+	}
+	var histCount, detCount, textCount int
+	if err := repo.db.QueryRow(`SELECT COUNT(*) FROM usageHistory WHERE model = 'gpt-batch'`).Scan(&histCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.db.QueryRow(`SELECT COUNT(*), SUM(CASE WHEN typeof(data) = 'text' THEN 1 ELSE 0 END) FROM requestDetails WHERE model = 'gpt-batch'`).Scan(&detCount, &textCount); err != nil {
+		t.Fatal(err)
+	}
+	if histCount != n || detCount != n || textCount != n {
+		t.Fatalf("got history=%d detail=%d text=%d, want all %d", histCount, detCount, textCount, n)
 	}
 }

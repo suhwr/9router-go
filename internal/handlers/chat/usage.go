@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -79,6 +80,111 @@ func cacheCreationSplitJSON(usage *translator.OpenAIUsage) string {
 	return strings.Join(parts, ",")
 }
 
+func appendJSONString(dst []byte, s string) []byte {
+	const hexDigits = "0123456789abcdef"
+	dst = append(dst, '"')
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x20 && c != '"' && c != '\\' {
+			continue
+		}
+		if start < i {
+			dst = append(dst, s[start:i]...)
+		}
+		switch c {
+		case '"':
+			dst = append(dst, '\\', '"')
+		case '\\':
+			dst = append(dst, '\\', '\\')
+		case '\b':
+			dst = append(dst, '\\', 'b')
+		case '\f':
+			dst = append(dst, '\\', 'f')
+		case '\n':
+			dst = append(dst, '\\', 'n')
+		case '\r':
+			dst = append(dst, '\\', 'r')
+		case '\t':
+			dst = append(dst, '\\', 't')
+		default:
+			dst = append(dst, '\\', 'u', '0', '0', hexDigits[c>>4], hexDigits[c&0x0f])
+		}
+		start = i + 1
+	}
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
+	}
+	return append(dst, '"')
+}
+
+func buildUsageMetaJSON(provider, model, connID string) string {
+	buf := make([]byte, 0, 48+len(provider)+len(model)+len(connID))
+	buf = append(buf, `{"connectionId":`...)
+	buf = appendJSONString(buf, connID)
+	buf = append(buf, `,"model":`...)
+	buf = appendJSONString(buf, model)
+	buf = append(buf, `,"provider":`...)
+	buf = appendJSONString(buf, provider)
+	buf = append(buf, '}')
+	return string(buf)
+}
+
+func appendUsageFieldEvidenceJSON(buf []byte, key string, f usageFieldEvidence) []byte {
+	f = f.withDefaultSource()
+	buf = append(buf, '"')
+	buf = append(buf, key...)
+	buf = append(buf, `":{"source":`...)
+	buf = appendJSONString(buf, string(f.Source))
+	if f.Method != "" {
+		buf = append(buf, `,"method":`...)
+		buf = appendJSONString(buf, f.Method)
+	}
+	return append(buf, '}')
+}
+
+func buildUsageTokensJSON(usage *translator.OpenAIUsage, totalTokens, cachedTokens, cacheCreationTokens int, latencyMs, ttftMs int64, e usageEvidence) string {
+	buf := make([]byte, 0, 320)
+	buf = append(buf, `{"prompt_tokens":`...)
+	buf = strconv.AppendInt(buf, int64(usage.PromptTokens), 10)
+	buf = append(buf, `,"completion_tokens":`...)
+	buf = strconv.AppendInt(buf, int64(usage.CompletionTokens), 10)
+	buf = append(buf, `,"total_tokens":`...)
+	buf = strconv.AppendInt(buf, int64(totalTokens), 10)
+	buf = append(buf, `,"cached_tokens":`...)
+	buf = strconv.AppendInt(buf, int64(cachedTokens), 10)
+	buf = append(buf, `,"cache_creation_input_tokens":`...)
+	buf = strconv.AppendInt(buf, int64(cacheCreationTokens), 10)
+	buf = append(buf, `,"reasoning_tokens":`...)
+	buf = strconv.AppendInt(buf, int64(usage.ReasoningTokens()), 10)
+	buf = append(buf, `,"latency_ms":`...)
+	buf = strconv.AppendInt(buf, latencyMs, 10)
+	buf = append(buf, `,"ttft_ms":`...)
+	buf = strconv.AppendInt(buf, ttftMs, 10)
+	if usage.CacheCreation5mInputTokens > 0 {
+		buf = append(buf, `,"cache_creation_5m_input_tokens":`...)
+		buf = strconv.AppendInt(buf, int64(usage.CacheCreation5mInputTokens), 10)
+	}
+	if usage.CacheCreation1hInputTokens > 0 {
+		buf = append(buf, `,"cache_creation_1h_input_tokens":`...)
+		buf = strconv.AppendInt(buf, int64(usage.CacheCreation1hInputTokens), 10)
+	}
+	buf = append(buf, `,"usage_evidence":{`...)
+	buf = appendUsageFieldEvidenceJSON(buf, "input", e.Input)
+	buf = append(buf, ',')
+	buf = appendUsageFieldEvidenceJSON(buf, "output", e.Output)
+	buf = append(buf, ',')
+	buf = appendUsageFieldEvidenceJSON(buf, "cacheRead", e.CacheRead)
+	buf = append(buf, ',')
+	buf = appendUsageFieldEvidenceJSON(buf, "cacheCreation", e.CacheCreation)
+	buf = append(buf, '}')
+	if hasEstimatedUsageEvidence(e) {
+		buf = append(buf, `,"estimated":true`...)
+	}
+	buf = append(buf, '}')
+	return string(buf)
+}
+
 func (h *ChatHandler) logUsage(ctx context.Context, info *UsageLogInfo, usage *translator.OpenAIUsage, latencyMs int64, requestBody []byte, metrics *streamMetrics) {
 	if usage == nil {
 		usage = &translator.OpenAIUsage{}
@@ -125,12 +231,7 @@ func (h *ChatHandler) logUsage(ctx context.Context, info *UsageLogInfo, usage *t
 		CacheCreation1hTokens: usage.CacheCreation1hInputTokens,
 		ReasoningTokens:       usage.ReasoningTokens(),
 	})
-	metaBytes, _ := json.Marshal(map[string]string{
-		"provider":     info.Provider,
-		"model":        info.Model,
-		"connectionId": info.ConnectionID,
-	})
-	metaJSON := string(metaBytes)
+	metaJSON := buildUsageMetaJSON(info.Provider, info.Model, info.ConnectionID)
 
 	// Built only when an Info line will actually be emitted: at LOG_LEVEL=error
 	// — the level most deployments run at — the slice, the two metric calls and
@@ -165,9 +266,7 @@ func (h *ChatHandler) logUsage(ctx context.Context, info *UsageLogInfo, usage *t
 	// reasoning_tokens belongs here for the same reason as the cache figures:
 	// the stored row is what the dashboard bills and charts from, so omitting
 	// it makes every reasoning turn look cheaper than it was.
-	tokensJSON := fmt.Sprintf(`{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d,"cached_tokens":%d,"cache_creation_input_tokens":%d,"reasoning_tokens":%d,"latency_ms":%d,"ttft_ms":%d%s}`,
-		usage.PromptTokens, usage.CompletionTokens, totalTokens, cachedTokens, cacheCreationTokens,
-		usage.ReasoningTokens(), latencyMs, ttftMs, joinJSONTail(cacheCreationSplitJSON(usage), usageEvidenceJSON(evidence)))
+	tokensJSON := buildUsageTokensJSON(usage, totalTokens, cachedTokens, cacheCreationTokens, latencyMs, ttftMs, evidence)
 	// The caller is recorded beside the upstream credential (#365). A per-key
 	// token budget is measured from what THAT client spent, and
 	// usageHistory.apiKey holds the provider credential — which attributed every
@@ -336,6 +435,8 @@ func (h *ChatHandler) logUsage(ctx context.Context, info *UsageLogInfo, usage *t
 
 	var detailRow *requestDetailRow
 	var rawReqBodyForDetail []byte
+	var attemptRec *FallbackAttemptRecorder
+	var routeDecisionInfo *UsageLogInfo
 	if logDetail {
 		// The five base keys are always stored, zero included; the rest stay zero
 		// unless the upstream or the compressor reported them, which the omitzero
@@ -397,12 +498,9 @@ func (h *ChatHandler) logUsage(ctx context.Context, info *UsageLogInfo, usage *t
 			row.Anomalies = findings
 		}
 		if rec := FallbackAttemptRecorderFrom(ctx); rec != nil {
-			if attempts := rec.Snapshot(); len(attempts) > 0 {
-				row.Attempts = attempts
-			}
-			if decision := rec.RouteDecision(info, "success", http.StatusOK, latencyMs); len(decision) > 0 {
-				row.Decision = decision
-			}
+			attemptRec = rec
+			infoCopy := *info
+			routeDecisionInfo = &infoCopy
 		}
 		detailRow = row
 	}
@@ -410,7 +508,7 @@ func (h *ChatHandler) logUsage(ctx context.Context, info *UsageLogInfo, usage *t
 	// Marshal, collapse oversized data URLs, and apply secret/PII redaction
 	// inside the batched usage worker so the client HTTP response finishes
 	// without waiting on detail-row encoding and SQLite commits are amortized
-	// across up to 128 bundles + 1 daily upsert per transaction.
+	// across up to 512 bundles + 1 daily upsert per transaction.
 	omitResp := omit.omitResponse
 	dailyDelta := &dailyUsageDelta{
 		provider:         info.Provider,
@@ -433,6 +531,14 @@ func (h *ChatHandler) logUsage(ctx context.Context, info *UsageLogInfo, usage *t
 			}
 			b := *bundle
 			if detailRow != nil {
+				if attemptRec != nil {
+					if attempts := attemptRec.Snapshot(); len(attempts) > 0 {
+						detailRow.Attempts = attempts
+					}
+					if decision := attemptRec.RouteDecision(routeDecisionInfo, "success", http.StatusOK, latencyMs); len(decision) > 0 {
+						detailRow.Decision = decision
+					}
+				}
 				if rawReqBodyForDetail != nil {
 					var openaiReq translator.OpenAIRequest
 					_ = json.Unmarshal(rawReqBodyForDetail, &openaiReq)

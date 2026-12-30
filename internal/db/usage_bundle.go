@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -138,8 +139,85 @@ func (r *Repo) WriteUsageBundle(b UsageBundleWrite) error {
 	return nil
 }
 
+// usageBundleMultiRowChunk bounds multi-row INSERT statements so bind params
+// stay below SQLite's historical 999-parameter ceiling (64 * 15 = 960 <= 999).
+const usageBundleMultiRowChunk = 64
+
+func execMultiRowUsageHistory(tx *sql.Tx, bundles []UsageBundleWrite, timestamp string) error {
+	for start := 0; start < len(bundles); start += usageBundleMultiRowChunk {
+		end := start + usageBundleMultiRowChunk
+		if end > len(bundles) {
+			end = len(bundles)
+		}
+		chunk := bundles[start:end]
+		var sb strings.Builder
+		sb.Grow(200 + len(chunk)*48)
+		sb.WriteString(`INSERT INTO usageHistory (timestamp, provider, model, connectionId, apiKey, clientKey, endpoint, promptTokens, completionTokens, cost, status, tokens, meta, tags, sessionTag) VALUES `)
+		args := make([]any, 0, len(chunk)*15)
+		for i, b := range chunk {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteString(`(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+			args = append(args,
+				timestamp, b.Provider, b.Model, b.ConnectionID, b.APIKey, b.ClientKey, b.Endpoint,
+				b.PromptTokens, b.CompletionTkns, b.Cost, b.Status, b.TokensJSON, b.Meta, b.Tags, b.SessionTag,
+			)
+		}
+		if _, err := tx.Exec(sb.String(), args...); err != nil {
+			return fmt.Errorf("batch insert usage history: %w", err)
+		}
+	}
+	return nil
+}
+
+func execMultiRowRequestDetails(tx *sql.Tx, bundles []UsageBundleWrite, details [][]byte, detailTS string) error {
+	type detailItem struct {
+		b      UsageBundleWrite
+		detail []byte
+	}
+	var items []detailItem
+	for i, b := range bundles {
+		if b.DetailID != "" {
+			if items == nil {
+				items = make([]detailItem, 0, len(bundles))
+			}
+			items = append(items, detailItem{b: b, detail: details[i]})
+		}
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	for start := 0; start < len(items); start += usageBundleMultiRowChunk {
+		end := start + usageBundleMultiRowChunk
+		if end > len(items) {
+			end = len(items)
+		}
+		chunk := items[start:end]
+		var sb strings.Builder
+		sb.Grow(160 + len(chunk)*36)
+		sb.WriteString(`INSERT INTO requestDetails (id, timestamp, provider, model, connectionId, status, data) VALUES `)
+		args := make([]any, 0, len(chunk)*7)
+		for i, it := range chunk {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			// CAST is load-bearing: keep typeof(data)='text' rather than blob.
+			sb.WriteString(`(?,?,?,?,?,?,CAST(? AS TEXT))`)
+			args = append(args, it.b.DetailID, detailTS, it.b.Provider, it.b.Model, it.b.ConnectionID, it.b.Status, it.detail)
+		}
+		sb.WriteString(` ON CONFLICT(id) DO NOTHING`)
+		if _, err := tx.Exec(sb.String(), args...); err != nil {
+			return fmt.Errorf("batch insert request details: %w", err)
+		}
+	}
+	return nil
+}
+
 // WriteUsageBundles writes a batch of usage bundles inside a single SQLite
-// transaction to amortize fsync/WAL commit overhead under high throughput.
+// transaction to amortize fsync/WAL commit overhead under high throughput,
+// using multi-row INSERTs for usageHistory and requestDetails to cut per-row
+// driver argument and VDBE step overhead.
 // If the batch transaction fails, it falls back to per-bundle writes so one
 // malformed bundle never discards healthy sibling rows.
 func (r *Repo) WriteUsageBundles(bundles []UsageBundleWrite) error {
@@ -176,18 +254,39 @@ func (r *Repo) WriteUsageBundles(bundles []UsageBundleWrite) error {
 		}
 	}()
 
-	for i, b := range bundles {
-		if err := writeUsageBundleTx(tx, b, details[i]); err != nil {
-			_ = tx.Rollback()
-			committed = true
-			var firstErr error
-			for _, item := range bundles {
-				if wErr := r.WriteUsageBundle(item); wErr != nil && firstErr == nil {
-					firstErr = wErr
-				}
+	fallback := func() error {
+		_ = tx.Rollback()
+		committed = true
+		var firstErr error
+		for _, item := range bundles {
+			if wErr := r.WriteUsageBundle(item); wErr != nil && firstErr == nil {
+				firstErr = wErr
 			}
-			return firstErr
 		}
+		return firstErr
+	}
+
+	nowUTC := time.Now().UTC()
+	timestamp := nowUTC.Format(time.RFC3339)
+	detailTS := nowUTC.Format("2006-01-02T15:04:05.000Z")
+
+	if err := execMultiRowUsageHistory(tx, bundles, timestamp); err != nil {
+		return fallback()
+	}
+	for _, b := range bundles {
+		if b.Session != nil {
+			if err := recordAgentSessionTx(context.Background(), tx, *b.Session); err != nil {
+				return fallback()
+			}
+		}
+		if b.Spam != nil {
+			if err := InsertSpamRequestTx(context.Background(), tx, *b.Spam); err != nil {
+				return fallback()
+			}
+		}
+	}
+	if err := execMultiRowRequestDetails(tx, bundles, details, detailTS); err != nil {
+		return fallback()
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit usage bundle batch: %w", err)

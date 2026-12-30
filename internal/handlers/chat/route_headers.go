@@ -35,25 +35,45 @@ func resetRouteHeadersConfigForTesting() {
 	routeHeadersEnabledOnce = sync.Once{}
 }
 
+var smallAttemptHeaderVals = [17][]string{
+	[]string{"0"}[:1:1], []string{"1"}[:1:1], []string{"2"}[:1:1], []string{"3"}[:1:1], []string{"4"}[:1:1],
+	[]string{"5"}[:1:1], []string{"6"}[:1:1], []string{"7"}[:1:1], []string{"8"}[:1:1], []string{"9"}[:1:1],
+	[]string{"10"}[:1:1], []string{"11"}[:1:1], []string{"12"}[:1:1], []string{"13"}[:1:1], []string{"14"}[:1:1],
+	[]string{"15"}[:1:1], []string{"16"}[:1:1],
+}
+
 // injectRouteHeaders sets informational response headers indicating which provider,
 // model, combo, and attempt count successfully served the request.
 func injectRouteHeaders(w http.ResponseWriter, provider, model, combo string, attempts int) {
 	if !isRouteHeadersEnabled() {
 		return
 	}
+	h := w.Header()
+	var vals [3]string
+	n := 0
 	if provider != "" {
-		w.Header().Set("x-9router-provider", provider)
+		vals[n] = provider
+		h["X-9router-Provider"] = vals[n : n+1 : n+1]
+		n++
 	}
 	if model != "" {
-		w.Header().Set("x-9router-model", model)
+		vals[n] = model
+		h["X-9router-Model"] = vals[n : n+1 : n+1]
+		n++
 	}
 	if combo != "" {
-		w.Header().Set("x-9router-combo", combo)
+		vals[n] = combo
+		h["X-9router-Combo"] = vals[n : n+1 : n+1]
+		n++
 	}
 	if attempts <= 0 {
 		attempts = 1
 	}
-	w.Header().Set("x-9router-attempts", strconv.Itoa(attempts))
+	if attempts < len(smallAttemptHeaderVals) {
+		h["X-9router-Attempts"] = smallAttemptHeaderVals[attempts]
+	} else {
+		h["X-9router-Attempts"] = []string{strconv.Itoa(attempts)}
+	}
 }
 
 // clearRouteHeaders removes route metadata headers from w. Used when a dispatch
@@ -63,10 +83,10 @@ func clearRouteHeaders(w http.ResponseWriter) {
 		return
 	}
 	h := w.Header()
-	h.Del("x-9router-provider")
-	h.Del("x-9router-model")
-	h.Del("x-9router-combo")
-	h.Del("x-9router-attempts")
+	delete(h, "X-9router-Provider")
+	delete(h, "X-9router-Model")
+	delete(h, "X-9router-Combo")
+	delete(h, "X-9router-Attempts")
 	h.Del(antiFlakyRetryHeader)
 	clearContextHeaders(w)
 }

@@ -266,7 +266,15 @@ func isModelScopedError(statusCode int, errorText string, model string, bodies .
 	return false
 }
 
+var (
+	toolsFieldNeedle = []byte(`"tools"`)
+	escapeSeqNeedle  = []byte(`\u`)
+)
+
 func sanitizeOutboundToolSchemas(body []byte, provider string) []byte {
+	if !bytes.Contains(body, toolsFieldNeedle) && !bytes.Contains(body, escapeSeqNeedle) {
+		return body
+	}
 	var bodyMap map[string]any
 	if err := json.Unmarshal(body, &bodyMap); err != nil {
 		return body

@@ -175,3 +175,47 @@ func TestDailyChartBucketsAll(t *testing.T) {
 		t.Fatalf("all-period must cover both seeded days, got %d buckets", len(buckets))
 	}
 }
+
+func TestDailyChartBucketsUsesUsageDailyByModel(t *testing.T) {
+	conn, err := db.OpenDatabase(t.TempDir() + "/daily_bymodel.sqlite")
+	if err != nil {
+		t.Fatalf("OpenDatabase: %v", err)
+	}
+	defer conn.Close()
+	if err := db.EnsureCoreSchema(conn); err != nil {
+		t.Fatalf("ensure schema: %v", err)
+	}
+	repo := db.NewRepo(conn)
+	// Seed a day older than usageHistory retention with pre-aggregated byModel.
+	oldDay := time.Now().UTC().AddDate(0, 0, -20).Format("2006-01-02")
+	payload := `{"promptTokens":300,"completionTokens":200,"cost":0.5,"byModel":{"claude-sonnet-4|anthropic":{"rawModel":"claude-sonnet-4","promptTokens":200,"completionTokens":100},"gpt-5|openai":{"promptTokens":100,"completionTokens":100}}}`
+	if err := repo.UpsertUsageDaily(oldDay, payload); err != nil {
+		t.Fatalf("seed usageDaily: %v", err)
+	}
+	buckets := dailyChartBuckets(repo, time.Now().UTC(), 30)
+	found := false
+	for _, b := range buckets {
+		if b.Tokens == 500 {
+			found = true
+			if b.ByModel["claude"] != 300 || b.ByModel["gpt"] != 200 {
+				t.Fatalf("unexpected byModel from usageDaily: %+v", b.ByModel)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected bucket with 500 tokens from %s", oldDay)
+	}
+}
+
+func TestFinalizeChartBucketsOtherDoesNotStealSlot(t *testing.T) {
+	buckets := []chartBucket{
+		{Label: "a", ByModel: map[string]int64{"other": 500, "gpt": 100, "claude": 80, "qwen": 10}},
+	}
+	finalizeChartBuckets(buckets, 2)
+	if buckets[0].ByModel["gpt"] != 100 || buckets[0].ByModel["claude"] != 80 {
+		t.Fatalf("top 2 named families must survive even when other is largest: %+v", buckets[0].ByModel)
+	}
+	if buckets[0].ByModel["other"] != 510 {
+		t.Fatalf("other must combine existing other (500) + tail qwen (10) = 510, got %+v", buckets[0].ByModel)
+	}
+}

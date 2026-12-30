@@ -121,6 +121,9 @@ func finalizeChartBuckets(buckets []chartBucket, maxFamilies int) {
 	}
 	ranked := make([]famTotal, 0, len(totals))
 	for fam, t := range totals {
+		if fam == "other" {
+			continue
+		}
 		ranked = append(ranked, famTotal{fam, t})
 	}
 	sort.Slice(ranked, func(i, j int) bool { return ranked[i].total > ranked[j].total })
@@ -212,11 +215,37 @@ func HandleUsageChart(repo *db.Repo) http.HandlerFunc {
 }
 
 func hourlyChartBuckets(repo *db.Repo, start time.Time, count int) []chartBucket {
-	buckets := make([]chartBucket, 0)
+	buckets := make([]chartBucket, 0, count)
 	for i := 0; i < count; i++ {
 		buckets = append(buckets, chartBucket{Label: start.Add(time.Duration(i) * time.Hour).Format("15:04"), ByModel: map[string]int64{}})
 	}
-	rows, err := repo.GetUsageHistoryChartSince(start.UTC().Format(time.RFC3339Nano))
+	startUTC := start.UTC()
+	// Fast path: when start falls on a whole UTC hour (the normal `today` case
+	// in whole-hour timezones), aggregate in SQLite off the covering
+	// idx_uh_analytics index instead of pulling tens of thousands of raw rows.
+	if startUTC.Minute() == 0 && startUTC.Second() == 0 && startUTC.Nanosecond() == 0 {
+		hourIdx := make(map[string]int, count)
+		for i := 0; i < count; i++ {
+			hourIdx[startUTC.Add(time.Duration(i)*time.Hour).Format("2006-01-02T15")] = i
+		}
+		grouped, err := repo.GetUsageHistoryChartHourlySince(startUTC.Format(time.RFC3339Nano))
+		if err != nil {
+			return buckets
+		}
+		for _, row := range grouped {
+			idx, ok := hourIdx[row.Bucket]
+			if !ok {
+				continue
+			}
+			tokens := row.PromptTokens + row.CompletionTokens
+			buckets[idx].Tokens += tokens
+			buckets[idx].Cost += row.Cost
+			addFamily(buckets[idx].ByModel, row.Model, tokens)
+		}
+		return buckets
+	}
+
+	rows, err := repo.GetUsageHistoryChartSince(startUTC.Format(time.RFC3339Nano))
 	if err != nil {
 		return buckets
 	}
@@ -264,8 +293,8 @@ func dailyChartBuckets(repo *db.Repo, now time.Time, count int) []chartBucket {
 	firstDay := time.Date(utcNow.Year(), utcNow.Month(), utcNow.Day(), 0, 0, 0, 0, time.UTC).
 		AddDate(0, 0, -(count - 1))
 
-	index := make(map[string]int)
-	buckets := make([]chartBucket, 0)
+	index := make(map[string]int, count)
+	buckets := make([]chartBucket, 0, count)
 	for i := 0; i < count; i++ {
 		d := firstDay.AddDate(0, 0, i)
 		key := dayKeyFor(d)
@@ -273,6 +302,8 @@ func dailyChartBuckets(repo *db.Repo, now time.Time, count int) []chartBucket {
 		buckets = append(buckets, chartBucket{Label: d.Format("Jan 2"), ByModel: map[string]int64{}})
 	}
 
+	hasDailyByModel := make([]bool, count)
+	needHistoryFallback := false
 	for _, row := range dayRows {
 		i, ok := index[row.DateKey]
 		if !ok {
@@ -282,30 +313,45 @@ func dailyChartBuckets(repo *db.Repo, now time.Time, count int) []chartBucket {
 			PromptTokens     int64   `json:"promptTokens"`
 			CompletionTokens int64   `json:"completionTokens"`
 			Cost             float64 `json:"cost"`
+			ByModel          map[string]struct {
+				RawModel         string `json:"rawModel"`
+				PromptTokens     int64  `json:"promptTokens"`
+				CompletionTokens int64  `json:"completionTokens"`
+			} `json:"byModel"`
 		}
 		if err := json.Unmarshal([]byte(row.Data), &dayData); err != nil {
 			continue
 		}
 		buckets[i].Tokens = dayData.PromptTokens + dayData.CompletionTokens
 		buckets[i].Cost = dayData.Cost
+		if len(dayData.ByModel) > 0 {
+			hasDailyByModel[i] = true
+			for key, entry := range dayData.ByModel {
+				model := entry.RawModel
+				if model == "" {
+					model, _, _ = strings.Cut(key, "|")
+				}
+				addFamily(buckets[i].ByModel, model, entry.PromptTokens+entry.CompletionTokens)
+			}
+		} else if buckets[i].Tokens > 0 {
+			needHistoryFallback = true
+		}
 	}
 
-	rangeStart := firstDay
-	rows, err := repo.GetUsageHistoryChartSince(rangeStart.UTC().Format(time.RFC3339Nano))
-	if err != nil {
-		return buckets
-	}
-	for _, row := range rows {
-		ts, err := time.Parse(time.RFC3339Nano, row.Timestamp)
+	// Only touch usageHistory when at least one populated day lacked pre-aggregated
+	// byModel (legacy rows or test fixtures), or when no usageDaily rows matched at all.
+	if needHistoryFallback || len(dayRows) == 0 {
+		grouped, err := repo.GetUsageHistoryChartDailySince(firstDay.UTC().Format(time.RFC3339Nano))
 		if err != nil {
-			continue
+			return buckets
 		}
-		i, ok := index[dayKeyFor(ts)]
-		if !ok {
-			continue
+		for _, row := range grouped {
+			i, ok := index[row.Bucket]
+			if !ok || hasDailyByModel[i] {
+				continue
+			}
+			addFamily(buckets[i].ByModel, row.Model, row.PromptTokens+row.CompletionTokens)
 		}
-		tokens := int64(row.PromptTokens) + int64(row.CompletionTokens)
-		addFamily(buckets[i].ByModel, row.Model, tokens)
 	}
 	return buckets
 }

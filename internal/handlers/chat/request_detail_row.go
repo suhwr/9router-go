@@ -6,6 +6,7 @@ import (
 
 	"9router/proxy/internal/db"
 	"9router/proxy/internal/guardrails"
+	"9router/proxy/internal/vault"
 )
 
 type requestDetailRow struct {
@@ -131,9 +132,11 @@ func encodeAndRedactDetailRow(repo *db.Repo, row *requestDetailRow) (data []byte
 			return nil, false, mErr
 		}
 		if masked, changed := redactStoredDetailBytes(secretBytes); changed {
+			vault.ZeroBytes(secretBytes)
 			secretBytes = masked
 		}
 		sealed, sErr := repo.SealDetailPayload(secretBytes)
+		vault.ZeroBytes(secretBytes)
 		if sErr != nil {
 			return nil, false, sErr
 		}

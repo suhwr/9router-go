@@ -37,11 +37,18 @@ func (v *Vault) OpenText(purpose, stored string) (string, error) {
 	if v == nil {
 		return "", ErrDisabled
 	}
-	current, previous := v.keys()
-	dek, usedAAD, err := unwrapDEKWithKeys(current, previous, wrapped, []byte(purpose))
+	curAEAD, prevAEAD, err := v.currentAndPreviousAEADs()
+	if err != nil {
+		return "", fmt.Errorf("vault.OpenText: %w", err)
+	}
+	if curAEAD == nil && prevAEAD == nil {
+		return "", ErrDisabled
+	}
+	dek, usedAAD, err := unwrapDEKWithAEADs(curAEAD, prevAEAD, wrapped, []byte(purpose))
 	if err != nil {
 		return "", err
 	}
+	defer ZeroBytes(dek)
 	raw, err := base64.StdEncoding.DecodeString(ciphertext)
 	if err != nil || len(usedAAD) == 0 {
 		return "", ErrTampered
@@ -50,7 +57,9 @@ func (v *Vault) OpenText(purpose, stored string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return string(plain), nil
+	out := string(plain)
+	ZeroBytes(plain)
+	return out, nil
 }
 
 // RewrapText moves a sealed value to newMasterKey without decrypting it.
@@ -78,6 +87,22 @@ func (v *Vault) keys() (current, previous []byte) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 	return append([]byte(nil), v.current...), append([]byte(nil), v.previous...)
+}
+
+// SealBytesText seals a raw byte slice without an extra string->[]byte copy
+// on hot paths (such as single-pass request-detail sealing).
+func (v *Vault) SealBytesText(purpose string, plaintext []byte) (string, error) {
+	wrapped, ciphertext, err := v.SealBytesWithAAD(plaintext, []byte(purpose))
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.Grow(len(textPrefix) + len(wrapped) + 1 + len(ciphertext))
+	b.WriteString(textPrefix)
+	b.WriteString(wrapped)
+	b.WriteByte(':')
+	b.WriteString(ciphertext)
+	return b.String(), nil
 }
 
 // FormHandoffPurpose is for a credential found on the gateway machine that a

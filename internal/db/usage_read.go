@@ -157,6 +157,61 @@ func (r *Repo) GetUsageHistoryChartSince(cutoff string) ([]UsageChartRow, error)
 	return res, nil
 }
 
+// UsageChartBucketRow is a SQL-grouped bucket (UTC hour prefix "YYYY-MM-DDTHH"
+// or UTC day prefix "YYYY-MM-DD") and model aggregate served directly off the
+// covering idx_uh_analytics index without scanning raw rows into Go memory.
+type UsageChartBucketRow struct {
+	Bucket           string
+	Model            string
+	PromptTokens     int64
+	CompletionTokens int64
+	Cost             float64
+}
+
+const usageChartHourlyGroupedQuery = `SELECT substr(timestamp, 1, 13), COALESCE(model, ''),
+	       COALESCE(SUM(promptTokens), 0), COALESCE(SUM(completionTokens), 0), COALESCE(SUM(cost), 0.0)
+	FROM usageHistory
+	WHERE timestamp >= ?
+	GROUP BY substr(timestamp, 1, 13), COALESCE(model, '')`
+
+const usageChartDailyGroupedQuery = `SELECT substr(timestamp, 1, 10), COALESCE(model, ''),
+	       COALESCE(SUM(promptTokens), 0), COALESCE(SUM(completionTokens), 0), COALESCE(SUM(cost), 0.0)
+	FROM usageHistory
+	WHERE timestamp >= ?
+	GROUP BY substr(timestamp, 1, 10), COALESCE(model, '')`
+
+func (r *Repo) queryUsageChartBuckets(query, cutoff, label string) ([]UsageChartBucketRow, error) {
+	rows, err := r.db.Query(query, cutoff) //nolint:noctx
+	if err != nil {
+		return nil, fmt.Errorf("query usageHistory chart %s since %s: %w", label, cutoff, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var res []UsageChartBucketRow
+	for rows.Next() {
+		var row UsageChartBucketRow
+		if err := rows.Scan(&row.Bucket, &row.Model, &row.PromptTokens, &row.CompletionTokens, &row.Cost); err != nil {
+			return nil, fmt.Errorf("scan usageHistory chart %s since %s: %w", label, cutoff, err)
+		}
+		res = append(res, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate usageHistory chart %s since %s: %w", label, cutoff, err)
+	}
+	return res, nil
+}
+
+// GetUsageHistoryChartHourlySince returns UTC hour-grouped totals for rows at
+// or after cutoff (RFC3339 UTC).
+func (r *Repo) GetUsageHistoryChartHourlySince(cutoff string) ([]UsageChartBucketRow, error) {
+	return r.queryUsageChartBuckets(usageChartHourlyGroupedQuery, cutoff, "hourly")
+}
+
+// GetUsageHistoryChartDailySince returns UTC day-grouped totals for rows at or
+// after cutoff (RFC3339 UTC).
+func (r *Repo) GetUsageHistoryChartDailySince(cutoff string) ([]UsageChartBucketRow, error) {
+	return r.queryUsageChartBuckets(usageChartDailyGroupedQuery, cutoff, "daily")
+}
+
 func (r *Repo) GetUsageHistorySince(cutoff string) ([]UsageHistoryRow, error) {
 	rows, err := r.db.QueryContext(context.Background(), usageHistorySinceQuery, cutoff)
 	if err != nil {

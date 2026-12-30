@@ -36,6 +36,12 @@ func CaptureClientIP(next http.Handler) http.Handler {
 				log.Warn("client_ip", "requests arrive through a local proxy that is not trusted, so every client is recorded as "+meta.IP+"; set TRUSTED_PROXIES to the proxy address, and TRUST_CLOUDFLARE=true when Cloudflare is in front")
 			})
 		}
+		if env := envelopeFromContext(r.Context()); env != nil && !env.hasClient {
+			env.clientMeta = meta
+			env.hasClient = true
+			next.ServeHTTP(w, r)
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(handlerutil.WithClientMeta(r.Context(), meta)))
 	})
 }

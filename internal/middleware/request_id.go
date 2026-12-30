@@ -23,6 +23,8 @@ func isSafeRequestID(id string) bool {
 
 // RequestID returns a middleware that injects a unique request ID (Correlation ID)
 // into each request context and response header (X-Request-ID).
+// It also installs the per-request envelopeContext so downstream middlewares
+// can stamp their metadata in place without repeated http.Request copies.
 func RequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqID := r.Header.Get("X-Request-ID")
@@ -30,9 +32,9 @@ func RequestID(next http.Handler) http.Handler {
 			reqID = generateRequestID()
 		}
 
-		w.Header().Set("X-Request-ID", reqID)
-		ctx := context.WithValue(r.Context(), log.RequestIDKey, reqID)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		w.Header()["X-Request-Id"] = []string{reqID}
+		env := newEnvelopeContext(r.Context(), reqID)
+		next.ServeHTTP(w, r.WithContext(env))
 	})
 }
 

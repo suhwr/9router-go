@@ -308,7 +308,7 @@ func (r *Repo) SealDetailPayload(plainSecretJSON []byte) (string, error) {
 	if !r.sealingEnabled() {
 		return "", nil
 	}
-	return r.sealText(detailPurpose, string(plainSecretJSON))
+	return r.Vault().SealBytesText(detailPurpose, plainSecretJSON)
 }
 
 // SealPoolData and OpenPoolData convert the data column of proxyPools, whose

@@ -16,6 +16,10 @@ type ClientMeta struct {
 
 type clientMetaKey struct{}
 
+// ClientMetaContextKey returns the unexported context key used for ClientMeta
+// so the consolidated request envelope can answer ctx.Value lookups in O(1).
+func ClientMetaContextKey() any { return clientMetaKey{} }
+
 // WithClientMeta returns a context carrying the request's client attribution.
 func WithClientMeta(ctx context.Context, meta ClientMeta) context.Context {
 	if ctx == nil {

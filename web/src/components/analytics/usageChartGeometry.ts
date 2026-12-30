@@ -90,3 +90,69 @@ export function stackedAreaPath(
   const bottom = `L ${fmt(bottomStart.x)},${fmt(bottomStart.y)}${bottomSegments ? ` ${bottomSegments}` : ''}`
   return `${top} ${bottom} Z`
 }
+
+export interface ChartBucketInput {
+  label: string
+  tokens: number
+  cost: number
+  byModel: Record<string, number>
+}
+
+export interface ChartSeries {
+  family: string
+  color: string
+  total: number
+}
+
+/**
+ * Ranks model families for the stacked chart, keeping at most `maxSeries`
+ * named families and folding both any pre-aggregated `"other"` bucket from the
+ * server and remaining tail families into a single `"other"` series.
+ *
+ * Separating `"other"` before slicing prevents duplicate `"other"` keys when
+ * the server already includes `"other"` among the top totals (which otherwise
+ * triggers Svelte's `each_key_duplicate` and stalls rendering).
+ */
+export function rankChartFamilies(
+  buckets: ChartBucketInput[],
+  viewMode: 'tokens' | 'costs',
+  maxSeries: number,
+  palette: readonly string[],
+  otherColor: string,
+): ChartSeries[] {
+  const totals = new Map<string, number>()
+  for (const b of buckets) {
+    if (viewMode === 'costs') {
+      const bTokens = b.tokens || 0
+      const bCost = b.cost || 0
+      for (const [family, tokens] of Object.entries(b.byModel || {})) {
+        const famCost = bTokens > 0 ? ((tokens || 0) / bTokens) * bCost : 0
+        totals.set(family, (totals.get(family) || 0) + famCost)
+      }
+    } else {
+      for (const [family, tokens] of Object.entries(b.byModel || {})) {
+        totals.set(family, (totals.get(family) || 0) + (tokens || 0))
+      }
+    }
+  }
+  const existingOther = totals.get('other') || 0
+  totals.delete('other')
+
+  const ranked = [...totals.entries()].sort((a, b) => b[1] - a[1])
+  const kept = ranked.slice(0, maxSeries)
+  const tail = ranked.slice(maxSeries)
+  const series: ChartSeries[] = kept.map(([family, total], i) => ({
+    family,
+    total,
+    color: palette[i % palette.length],
+  }))
+  const otherTotal = existingOther + tail.reduce((sum, [, t]) => sum + t, 0)
+  if (otherTotal > 0) {
+    series.push({
+      family: 'other',
+      total: otherTotal,
+      color: otherColor,
+    })
+  }
+  return series
+}

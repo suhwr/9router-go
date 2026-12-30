@@ -79,6 +79,11 @@ func RequireApiKey(repo *db.Repo) func(http.Handler) http.Handler {
 			}
 
 			// Inject API Key info into the request context for downstream handlers/logging
+			if env := envelopeFromContext(r.Context()); env != nil && env.apiKey == nil {
+				env.apiKey = apiKeyObj
+				next.ServeHTTP(w, r)
+				return
+			}
 			ctx := context.WithValue(r.Context(), ApiKeyContextKey, apiKeyObj)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

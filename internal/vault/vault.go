@@ -62,10 +62,12 @@ var (
 // Vault seals and opens credentials with envelope encryption. The zero value
 // is not usable; build one with New, Load or NewDisabled.
 type Vault struct {
-	mu       sync.RWMutex
-	current  []byte
-	previous []byte
-	keyFile  string
+	mu           sync.RWMutex
+	current      []byte
+	previous     []byte
+	currentAEAD  cipher.AEAD
+	previousAEAD cipher.AEAD
+	keyFile      string
 }
 
 // New builds an enabled vault from a 32-byte master key.
@@ -75,7 +77,12 @@ func New(masterKey []byte) (*Vault, error) {
 	}
 	key := make([]byte, KeySize)
 	copy(key, masterKey)
-	return &Vault{current: key}, nil
+	aead, err := newGCM(key)
+	if err != nil {
+		ZeroBytes(key)
+		return nil, fmt.Errorf("vault.New: %w", err)
+	}
+	return &Vault{current: key, currentAEAD: aead}, nil
 }
 
 // NewDisabled returns a vault that never seals. Reads pass through, so an
@@ -92,7 +99,12 @@ func NewDisabled() *Vault { return &Vault{} }
 func Load(dataDir string, needsExistingKey bool) (*Vault, error) {
 	key, err := masterKeyFromEnv(MasterKeyEnv)
 	if err == nil {
-		v := &Vault{current: key}
+		aead, err := newGCM(key)
+		if err != nil {
+			ZeroBytes(key)
+			return nil, fmt.Errorf("vault: %w", err)
+		}
+		v := &Vault{current: key, currentAEAD: aead}
 		loadPreviousMasterKey(v)
 		return v, nil
 	}
@@ -127,7 +139,12 @@ func Load(dataDir string, needsExistingKey bool) (*Vault, error) {
 	if _, err := rand.Read(key); err != nil {
 		return nil, fmt.Errorf("vault: generate master key: %w", err)
 	}
-	v := &Vault{current: key, keyFile: keyPath}
+	aead, err := newGCM(key)
+	if err != nil {
+		ZeroBytes(key)
+		return nil, fmt.Errorf("vault: %w", err)
+	}
+	v := &Vault{current: key, currentAEAD: aead, keyFile: keyPath}
 	if err := v.writeKeyFile(key, nil); err != nil {
 		return nil, fmt.Errorf("vault: store master key: %w", err)
 	}
@@ -149,10 +166,17 @@ func parseKeyFile(raw []byte) (*Vault, error) {
 		if err != nil {
 			return nil, err
 		}
+		aead, err := newGCM(key)
+		if err != nil {
+			ZeroBytes(key)
+			return nil, err
+		}
 		if i == 0 {
 			v.current = key
+			v.currentAEAD = aead
 		} else {
 			v.previous = key
+			v.previousAEAD = aead
 		}
 	}
 	return v, nil
@@ -170,7 +194,15 @@ func loadPreviousMasterKey(v *Vault) {
 	prev, err := masterKeyFromEnv(PreviousMasterKeyEnv)
 	switch {
 	case err == nil:
+		aead, aerr := newGCM(prev)
+		if aerr != nil {
+			ZeroBytes(prev)
+			log.Warn("vault", "previous master key unusable; rotations are not reversible",
+				"env", PreviousMasterKeyEnv, "error", aerr)
+			return
+		}
 		v.previous = prev
+		v.previousAEAD = aead
 	case !errors.Is(err, errNoMasterKey):
 		log.Warn("vault", "previous master key unusable; rotations are not reversible",
 			"env", PreviousMasterKeyEnv, "error", err)
@@ -195,34 +227,74 @@ func (v *Vault) Seal(plaintext string) (string, string, error) {
 	return v.SealWithAAD(plaintext, nil)
 }
 
+// currentAndPreviousAEADs returns the pre-built GCM AEAD instances for the
+// current and previous master keys under a read lock. cipher.AEAD from
+// crypto/cipher.NewGCM is safe for concurrent use by multiple goroutines, so
+// reusing it avoids per-call KEK copies and AES key-schedule expansion.
+func (v *Vault) currentAndPreviousAEADs() (cur, prev cipher.AEAD, err error) {
+	v.mu.RLock()
+	cur = v.currentAEAD
+	prev = v.previousAEAD
+	curMissing := cur == nil && len(v.current) == KeySize
+	prevMissing := prev == nil && len(v.previous) == KeySize
+	var curKey, prevKey []byte
+	if curMissing {
+		curKey = make([]byte, KeySize)
+		copy(curKey, v.current)
+	}
+	if prevMissing {
+		prevKey = make([]byte, KeySize)
+		copy(prevKey, v.previous)
+	}
+	v.mu.RUnlock()
+	if curMissing {
+		defer ZeroBytes(curKey)
+		if cur, err = newGCM(curKey); err != nil {
+			return nil, nil, err
+		}
+	}
+	if prevMissing {
+		defer ZeroBytes(prevKey)
+		if prev, err = newGCM(prevKey); err != nil {
+			return nil, nil, err
+		}
+	}
+	return cur, prev, nil
+}
+
 // SealWithAAD encrypts plaintext with a fresh DEK and wraps the DEK under the
 // current master key, binding both AEAD tags to aad when non-empty.
 func (v *Vault) SealWithAAD(plaintext string, aad []byte) (string, string, error) {
+	plainBytes := []byte(plaintext)
+	defer ZeroBytes(plainBytes)
+	return v.SealBytesWithAAD(plainBytes, aad)
+}
+
+// SealBytesWithAAD encrypts plaintext bytes with a fresh DEK and wraps the DEK
+// under the pre-built current master key AEAD. Callers own plaintext; this
+// method does not mutate plaintext.
+func (v *Vault) SealBytesWithAAD(plaintext, aad []byte) (string, string, error) {
 	if v == nil {
 		return "", "", ErrDisabled
 	}
-	v.mu.RLock()
-	if len(v.current) != KeySize {
-		v.mu.RUnlock()
-		return "", "", ErrDisabled
-	}
-	master := make([]byte, KeySize)
-	copy(master, v.current)
-	v.mu.RUnlock()
-	defer ZeroBytes(master)
-
-	dek := make([]byte, KeySize)
-	defer ZeroBytes(dek)
-	if _, err := rand.Read(dek); err != nil {
-		return "", "", fmt.Errorf("vault.Seal: read DEK: %w", err)
-	}
-	plainBytes := []byte(plaintext)
-	defer ZeroBytes(plainBytes)
-	sealed, err := sealWithAAD(dek, plainBytes, aad)
+	curAEAD, _, err := v.currentAndPreviousAEADs()
 	if err != nil {
 		return "", "", fmt.Errorf("vault.Seal: %w", err)
 	}
-	wrapped, err := sealWithAAD(master, dek, aad)
+	if curAEAD == nil {
+		return "", "", ErrDisabled
+	}
+
+	var dek [KeySize]byte
+	defer ZeroBytes(dek[:])
+	if _, err := rand.Read(dek[:]); err != nil {
+		return "", "", fmt.Errorf("vault.Seal: read DEK: %w", err)
+	}
+	sealed, err := sealWithAAD(dek[:], plaintext, aad)
+	if err != nil {
+		return "", "", fmt.Errorf("vault.Seal: %w", err)
+	}
+	wrapped, err := sealWithAEAD(curAEAD, dek[:], aad)
 	if err != nil {
 		return "", "", fmt.Errorf("vault.Seal: wrap DEK: %w", err)
 	}
@@ -244,27 +316,16 @@ func (v *Vault) OpenWithAAD(wrappedDEK, ciphertext string, aad []byte) (string, 
 	if v == nil {
 		return "", ErrDisabled
 	}
-	v.mu.RLock()
-	curLen, prevLen := len(v.current), len(v.previous)
-	var curCopy, prevCopy []byte
-	if curLen == KeySize {
-		curCopy = make([]byte, KeySize)
-		copy(curCopy, v.current)
-		defer ZeroBytes(curCopy)
+	curAEAD, prevAEAD, err := v.currentAndPreviousAEADs()
+	if err != nil {
+		return "", fmt.Errorf("vault.Open: %w", err)
 	}
-	if prevLen == KeySize {
-		prevCopy = make([]byte, KeySize)
-		copy(prevCopy, v.previous)
-		defer ZeroBytes(prevCopy)
-	}
-	v.mu.RUnlock()
-
 	// A vault carrying only the retired key can still read: that is the state
 	// of a process that booted before the new key was exported.
-	if len(curCopy) != KeySize && len(prevCopy) != KeySize {
+	if curAEAD == nil && prevAEAD == nil {
 		return "", ErrDisabled
 	}
-	dek, usedAAD, err := unwrapDEKWithKeys(curCopy, prevCopy, wrappedDEK, aad)
+	dek, usedAAD, err := unwrapDEKWithAEADs(curAEAD, prevAEAD, wrappedDEK, aad)
 	if err != nil {
 		return "", err
 	}
@@ -294,20 +355,29 @@ func (v *Vault) Rotate(newMasterKey []byte) error {
 	}
 	key := make([]byte, KeySize)
 	copy(key, newMasterKey)
+	newAEAD, err := newGCM(key)
+	if err != nil {
+		ZeroBytes(key)
+		return fmt.Errorf("vault.Rotate: %w", err)
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if len(v.current) != KeySize {
+		ZeroBytes(key)
 		return ErrDisabled
 	}
 	if v.keyFile != "" {
 		// Both keys go to disk: rows still under the old one stay readable if
 		// the process dies before they are moved.
 		if err := v.writeKeyFile(key, v.current); err != nil {
+			ZeroBytes(key)
 			return fmt.Errorf("vault.Rotate: persist master key: %w", err)
 		}
 	}
 	v.previous = v.current
+	v.previousAEAD = v.currentAEAD
 	v.current = key
+	v.currentAEAD = newAEAD
 	return nil
 }
 
@@ -322,23 +392,15 @@ func (v *Vault) RewrapWithAAD(wrappedDEK string, newMasterKey []byte, aad []byte
 	if len(newMasterKey) != KeySize {
 		return "", fmt.Errorf("vault.Rewrap: master key must be %d bytes, got %d", KeySize, len(newMasterKey))
 	}
-	v.mu.RLock()
-	if len(v.current) != KeySize {
-		v.mu.RUnlock()
+	curAEAD, prevAEAD, err := v.currentAndPreviousAEADs()
+	if err != nil {
+		return "", fmt.Errorf("vault.Rewrap: %w", err)
+	}
+	if curAEAD == nil {
 		return "", ErrDisabled
 	}
-	curCopy := make([]byte, KeySize)
-	copy(curCopy, v.current)
-	defer ZeroBytes(curCopy)
-	var prevCopy []byte
-	if len(v.previous) == KeySize {
-		prevCopy = make([]byte, KeySize)
-		copy(prevCopy, v.previous)
-		defer ZeroBytes(prevCopy)
-	}
-	v.mu.RUnlock()
 
-	dek, _, err := unwrapDEKWithKeys(curCopy, prevCopy, wrappedDEK, aad)
+	dek, _, err := unwrapDEKWithAEADs(curAEAD, prevAEAD, wrappedDEK, aad)
 	if err != nil {
 		return "", err
 	}
@@ -350,27 +412,27 @@ func (v *Vault) RewrapWithAAD(wrappedDEK string, newMasterKey []byte, aad []byte
 	return base64.StdEncoding.EncodeToString(wrapped), nil
 }
 
-func unwrapDEKWithKeys(current, previous []byte, wrappedDEK string, aad []byte) ([]byte, []byte, error) {
+func unwrapDEKWithAEADs(current, previous cipher.AEAD, wrappedDEK string, aad []byte) ([]byte, []byte, error) {
 	raw, err := decodeBase64(wrappedDEK)
 	if err != nil {
 		return nil, nil, fmt.Errorf("vault.unwrapDEK: %w", err)
 	}
-	if len(current) == KeySize {
-		if dek, err := openWithAAD(current, raw, aad); err == nil {
+	if current != nil {
+		if dek, err := openWithAEAD(current, raw, aad); err == nil {
 			return dek, aad, nil
 		}
 		if len(aad) > 0 {
-			if dek, err := openWithAAD(current, raw, nil); err == nil {
+			if dek, err := openWithAEAD(current, raw, nil); err == nil {
 				return dek, nil, nil
 			}
 		}
 	}
-	if len(previous) == KeySize {
-		if dek, err := openWithAAD(previous, raw, aad); err == nil {
+	if previous != nil {
+		if dek, err := openWithAEAD(previous, raw, aad); err == nil {
 			return dek, aad, nil
 		}
 		if len(aad) > 0 {
-			if dek, err := openWithAAD(previous, raw, nil); err == nil {
+			if dek, err := openWithAEAD(previous, raw, nil); err == nil {
 				return dek, nil, nil
 			}
 		}
@@ -378,16 +440,33 @@ func unwrapDEKWithKeys(current, previous []byte, wrappedDEK string, aad []byte) 
 	return nil, nil, fmt.Errorf("vault.unwrapDEK: %w", ErrTampered)
 }
 
+func sealWithAEAD(gcm cipher.AEAD, plaintext, aad []byte) ([]byte, error) {
+	ns := gcm.NonceSize()
+	buf := make([]byte, ns, ns+len(plaintext)+gcm.Overhead())
+	if _, err := rand.Read(buf[:ns]); err != nil {
+		return nil, fmt.Errorf("read nonce: %w", err)
+	}
+	return gcm.Seal(buf, buf[:ns], plaintext, aad), nil
+}
+
+func openWithAEAD(gcm cipher.AEAD, sealed, aad []byte) ([]byte, error) {
+	ns := gcm.NonceSize()
+	if len(sealed) < ns {
+		return nil, ErrTampered
+	}
+	plain, err := gcm.Open(nil, sealed[:ns], sealed[ns:], aad)
+	if err != nil {
+		return nil, ErrTampered
+	}
+	return plain, nil
+}
+
 func sealWithAAD(key, plaintext, aad []byte) ([]byte, error) {
 	gcm, err := newGCM(key)
 	if err != nil {
 		return nil, err
 	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err = rand.Read(nonce); err != nil {
-		return nil, fmt.Errorf("read nonce: %w", err)
-	}
-	return gcm.Seal(nonce, nonce, plaintext, aad), nil
+	return sealWithAEAD(gcm, plaintext, aad)
 }
 
 func openWithAAD(key, sealed, aad []byte) ([]byte, error) {
@@ -395,14 +474,7 @@ func openWithAAD(key, sealed, aad []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(sealed) < gcm.NonceSize() {
-		return nil, ErrTampered
-	}
-	plain, err := gcm.Open(nil, sealed[:gcm.NonceSize()], sealed[gcm.NonceSize():], aad)
-	if err != nil {
-		return nil, ErrTampered
-	}
-	return plain, nil
+	return openWithAEAD(gcm, sealed, aad)
 }
 
 func newGCM(key []byte) (cipher.AEAD, error) {
