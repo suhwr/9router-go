@@ -54,6 +54,15 @@ type providerLimitAttempt struct {
 
 type providerLimitState struct {
 	mu       sync.Mutex
+	// Single-provider inline fast slots avoid allocating maps on the 99% path
+	// where a request only evaluates one provider.
+	hasLimit   bool
+	limitKey   string
+	limitVal   db.ProviderLimits
+	hasVerdict bool
+	verdictKey string
+	verdictVal *providerLimitAttempt
+
 	limits   map[string]db.ProviderLimits
 	refused  map[string]providerLimitAttempt
 	attempts []providerLimitAttempt
@@ -78,12 +87,7 @@ func withProviderLimitState(ctx context.Context) context.Context {
 	if _, ok := ctx.Value(providerLimitStateKey{}).(*providerLimitState); ok {
 		return ctx
 	}
-	return context.WithValue(ctx, providerLimitStateKey{}, &providerLimitState{
-		limits:       map[string]db.ProviderLimits{},
-		refused:      map[string]providerLimitAttempt{},
-		verdicts:     map[string]*providerLimitAttempt{},
-		budgetAlerts: map[string]bool{},
-	})
+	return context.WithValue(ctx, providerLimitStateKey{}, &providerLimitState{})
 }
 
 func providerLimitStateFrom(ctx context.Context) *providerLimitState {
@@ -100,6 +104,12 @@ func (s *providerLimitState) cachedLimits(provider string) (db.ProviderLimits, b
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.hasLimit && s.limitKey == provider {
+		return s.limitVal, true
+	}
+	if s.limits == nil {
+		return db.ProviderLimits{}, false
+	}
 	limits, ok := s.limits[provider]
 	return limits, ok
 }
@@ -110,6 +120,15 @@ func (s *providerLimitState) cacheLimits(provider string, limits db.ProviderLimi
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.hasLimit || s.limitKey == provider {
+		s.hasLimit = true
+		s.limitKey = provider
+		s.limitVal = limits
+		return
+	}
+	if s.limits == nil {
+		s.limits = make(map[string]db.ProviderLimits, 4)
+	}
 	s.limits[provider] = limits
 }
 
@@ -119,6 +138,9 @@ func (s *providerLimitState) refusedAttempt(provider string) (providerLimitAttem
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.refused == nil {
+		return providerLimitAttempt{}, false
+	}
 	attempt, ok := s.refused[provider]
 	return attempt, ok
 }
@@ -129,6 +151,9 @@ func (s *providerLimitState) recordRefusal(attempt providerLimitAttempt) []provi
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.refused == nil {
+		s.refused = make(map[string]providerLimitAttempt, 2)
+	}
 	if _, seen := s.refused[attempt.Provider]; !seen {
 		s.attempts = append(s.attempts, attempt)
 	}
@@ -144,6 +169,12 @@ func (s *providerLimitState) cachedVerdict(provider string) (*providerLimitAttem
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.hasVerdict && s.verdictKey == provider {
+		return s.verdictVal, true
+	}
+	if s.verdicts == nil {
+		return nil, false
+	}
 	verdict, ok := s.verdicts[provider]
 	return verdict, ok
 }
@@ -154,6 +185,15 @@ func (s *providerLimitState) cacheVerdict(provider string, verdict *providerLimi
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.hasVerdict || s.verdictKey == provider {
+		s.hasVerdict = true
+		s.verdictKey = provider
+		s.verdictVal = verdict
+		return
+	}
+	if s.verdicts == nil {
+		s.verdicts = make(map[string]*providerLimitAttempt, 4)
+	}
 	s.verdicts[provider] = verdict
 }
 
@@ -163,6 +203,9 @@ func (s *providerLimitState) markBudgetAlert(provider string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.budgetAlerts == nil {
+		s.budgetAlerts = make(map[string]bool, 2)
+	}
 	s.budgetAlerts[provider] = true
 }
 
@@ -172,6 +215,9 @@ func (s *providerLimitState) budgetAlerting(provider string) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.budgetAlerts == nil {
+		return false
+	}
 	return s.budgetAlerts[provider]
 }
 

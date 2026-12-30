@@ -295,6 +295,22 @@ var (
 	detailSecretFields = []string{"request", "response", "attempts"}
 )
 
+// SealingEnabled reports whether an active vault is attached to this Repo.
+func (r *Repo) SealingEnabled() bool {
+	return r.sealingEnabled()
+}
+
+// SealDetailPayload seals an already-encoded JSON object containing the
+// sensitive requestDetail fields ("request", "response", "attempts") for
+// single-pass storage under the "sealed" JSON key, avoiding a second decode
+// and re-encode of the entire detail row.
+func (r *Repo) SealDetailPayload(plainSecretJSON []byte) (string, error) {
+	if !r.sealingEnabled() {
+		return "", nil
+	}
+	return r.sealText(detailPurpose, string(plainSecretJSON))
+}
+
 // SealPoolData and OpenPoolData convert the data column of proxyPools, whose
 // addresses carry the proxy password.
 func (r *Repo) SealPoolData(data string) (string, error) {

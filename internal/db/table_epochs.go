@@ -15,6 +15,7 @@ const (
 	maskModelAccess
 	maskGuardrailPolicies
 	maskKV
+	maskCombos
 )
 
 // TableEpochs tracks per-table write generations for a single *sql.DB handle.
@@ -27,6 +28,7 @@ type TableEpochs struct {
 	ModelAccess         atomic.Uint64
 	GuardrailPolicies   atomic.Uint64
 	KV                  atomic.Uint64
+	Combos              atomic.Uint64
 }
 
 func (e *TableEpochs) bump(mask tableMask) {
@@ -47,6 +49,9 @@ func (e *TableEpochs) bump(mask tableMask) {
 	}
 	if mask&maskKV != 0 {
 		e.KV.Add(1)
+	}
+	if mask&maskCombos != 0 {
+		e.Combos.Add(1)
 	}
 }
 
@@ -105,6 +110,9 @@ func classifyWriteMask(query string) tableMask {
 	}
 	if containsWordASCIIFold(q, "kv") {
 		mask |= maskKV
+	}
+	if containsWordASCIIFold(q, "combos") {
+		mask |= maskCombos
 	}
 	return mask
 }

@@ -93,12 +93,69 @@ func EnsureDefaultWebCombos(database *sql.DB) error {
 	return nil
 }
 
+func (r *Repo) loadCombosSnapshot() (*combosSnapshot, bool) {
+	if r == nil || r.epochs == nil {
+		return nil, false
+	}
+	ep := r.epochs.Combos.Load()
+	now := time.Now().UnixNano()
+	if s := r.combosSnap.Load(); s != nil && s.epoch == ep && now-s.loadedAt < epochCacheSafetyTTL {
+		return s, true
+	}
+	epBefore := r.epochs.Combos.Load()
+	rows, err := r.db.Query("SELECT " + comboColumns + " FROM combos ORDER BY createdAt ASC")
+	if err != nil {
+		return nil, false
+	}
+	var all []*models.Combo
+	for rows.Next() {
+		var combo models.Combo
+		if err := scanCombo(rows.Scan, &combo); err != nil {
+			rows.Close()
+			return nil, false
+		}
+		all = append(all, &combo)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, false
+	}
+	rows.Close()
+
+	byName := make(map[string]*models.Combo, len(all))
+	byID := make(map[string]*models.Combo, len(all))
+	for _, c := range all {
+		byName[c.Name] = c
+		byID[c.ID] = c
+	}
+	snap := &combosSnapshot{
+		epoch:    epBefore,
+		loadedAt: time.Now().UnixNano(),
+		all:      all,
+		byName:   byName,
+		byID:     byID,
+	}
+	if r.epochs.Combos.Load() == epBefore {
+		r.combosSnap.Store(snap)
+	}
+	return snap, true
+}
+
 // GetComboByName retrieves a combo configuration by its name.
 func (r *Repo) GetComboByName(name string) (*models.Combo, error) {
 	return r.GetComboByNameForRequest(context.Background(), name)
 }
 
 func (r *Repo) GetComboByNameForRequest(ctx context.Context, name string) (*models.Combo, error) {
+	if snap, ok := r.loadCombosSnapshot(); ok {
+		c, found := snap.byName[name]
+		if !found || c == nil {
+			return nil, nil
+		}
+		cp := *c
+		resolveComboStrategy(&cp, r.SettingsSharedForRequest(ctx))
+		return &cp, nil
+	}
 	var combo models.Combo
 	err := scanCombo(r.db.QueryRow(
 		"SELECT "+comboColumns+" FROM combos WHERE name = ? LIMIT 1",
@@ -120,6 +177,15 @@ func (r *Repo) GetComboById(id string) (*models.Combo, error) {
 }
 
 func (r *Repo) GetComboByIdForRequest(ctx context.Context, id string) (*models.Combo, error) {
+	if snap, ok := r.loadCombosSnapshot(); ok {
+		c, found := snap.byID[id]
+		if !found || c == nil {
+			return nil, nil
+		}
+		cp := *c
+		resolveComboStrategy(&cp, r.SettingsSharedForRequest(ctx))
+		return &cp, nil
+	}
 	var combo models.Combo
 	err := scanCombo(r.db.QueryRow(
 		"SELECT "+comboColumns+" FROM combos WHERE id = ? LIMIT 1",
@@ -137,6 +203,16 @@ func (r *Repo) GetComboByIdForRequest(ctx context.Context, id string) (*models.C
 }
 
 func (r *Repo) GetCombos() ([]*models.Combo, error) {
+	if snap, ok := r.loadCombosSnapshot(); ok {
+		settings, _ := r.GetSettings()
+		out := make([]*models.Combo, len(snap.all))
+		for i, c := range snap.all {
+			cp := *c
+			resolveComboStrategy(&cp, settings)
+			out[i] = &cp
+		}
+		return out, nil
+	}
 	rows, err := r.db.Query("SELECT " + comboColumns + " FROM combos ORDER BY createdAt ASC")
 	if err != nil {
 		return nil, err

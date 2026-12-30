@@ -4,6 +4,7 @@ import (
 	"bytes"
 	json "encoding/json/v2"
 
+	"9router/proxy/internal/db"
 	"9router/proxy/internal/guardrails"
 )
 
@@ -82,6 +83,98 @@ type requestDetailResponse struct {
 	// Content is a string, or the image reference object an oversized inline
 	// image compacts to — the same value the map-based row stored either way.
 	Content any `json:"content"`
+}
+
+type requestDetailSecretPart struct {
+	Request  requestDetailMessages `json:"request"`
+	Response requestDetailResponse `json:"response"`
+	Attempts any                   `json:"attempts,omitempty"`
+}
+
+type sealedRequestDetailRow struct {
+	ID             string               `json:"id"`
+	Provider       string               `json:"provider"`
+	Model          string               `json:"model"`
+	RequestedModel string               `json:"requestedModel"`
+	ConnectionID   string               `json:"connectionId"`
+	ConnName       string               `json:"connName"`
+	ConnEmail      string               `json:"connEmail"`
+	Account        string               `json:"account"`
+	APIKey         string               `json:"apiKey"`
+	Combo          string               `json:"combo"`
+	Protocol       string               `json:"protocol"`
+	CacheSource    string               `json:"cacheSource"`
+	Status         string               `json:"status"`
+	Timestamp      string               `json:"timestamp"`
+	StartedAt      string               `json:"startedAt"`
+	EndedAt        string               `json:"endedAt"`
+	Latency        requestDetailLatency `json:"latency"`
+	Tokens         requestDetailTokens  `json:"tokens"`
+	Cost           float64              `json:"cost"`
+	Anomalies      any                  `json:"anomalies,omitempty"`
+	Decision       any                  `json:"routeDecision,omitempty"`
+	Sealed         string               `json:"sealed"`
+}
+
+// encodeAndRedactDetailRow marshals row, redacts any pasted secrets/PII, and
+// when repo has an active Vault, seals ("request", "response", "attempts") in
+// a single pass into the "sealed" field — matching db.sealFields bit-for-bit
+// while eliminating the full JSON decode + map[string]any + re-marshal cycle.
+func encodeAndRedactDetailRow(repo *db.Repo, row *requestDetailRow) (data []byte, preSealed bool, err error) {
+	if repo != nil && repo.SealingEnabled() {
+		secretBytes, mErr := json.Marshal(requestDetailSecretPart{
+			Request:  row.Request,
+			Response: row.Response,
+			Attempts: row.Attempts,
+		})
+		if mErr != nil {
+			return nil, false, mErr
+		}
+		if masked, changed := redactStoredDetailBytes(secretBytes); changed {
+			secretBytes = masked
+		}
+		sealed, sErr := repo.SealDetailPayload(secretBytes)
+		if sErr != nil {
+			return nil, false, sErr
+		}
+		outer := sealedRequestDetailRow{
+			ID:             row.ID,
+			Provider:       row.Provider,
+			Model:          row.Model,
+			RequestedModel: row.RequestedModel,
+			ConnectionID:   row.ConnectionID,
+			ConnName:       row.ConnName,
+			ConnEmail:      row.ConnEmail,
+			Account:        row.Account,
+			APIKey:         row.APIKey,
+			Combo:          row.Combo,
+			Protocol:       row.Protocol,
+			CacheSource:    row.CacheSource,
+			Status:         row.Status,
+			Timestamp:      row.Timestamp,
+			StartedAt:      row.StartedAt,
+			EndedAt:        row.EndedAt,
+			Latency:        row.Latency,
+			Tokens:         row.Tokens,
+			Cost:           row.Cost,
+			Anomalies:      row.Anomalies,
+			Decision:       row.Decision,
+			Sealed:         sealed,
+		}
+		out, oErr := json.Marshal(outer)
+		if oErr != nil {
+			return nil, false, oErr
+		}
+		return out, true, nil
+	}
+	reqData, mErr := json.Marshal(row)
+	if mErr != nil {
+		return nil, false, mErr
+	}
+	if masked, changed := redactStoredDetailBytes(reqData); changed {
+		reqData = masked
+	}
+	return reqData, false, nil
 }
 
 var apiKeyMemberNeedle = []byte(`"apiKey":`)

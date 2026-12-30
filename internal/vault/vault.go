@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -16,6 +17,17 @@ import (
 	"9router/proxy/internal/constants"
 	"9router/proxy/internal/log"
 )
+
+// ZeroBytes overwrites b with zeros and pins liveness past the clear so
+// ephemeral cryptographic key material (DEKs, copied KEKs, plaintext buffers)
+// does not linger in heap memory after return.
+func ZeroBytes(b []byte) {
+	if len(b) == 0 {
+		return
+	}
+	clear(b)
+	runtime.KeepAlive(b)
+}
 
 // MasterKeyEnv names the base64 32-byte key-encryption key.
 // PreviousMasterKeyEnv holds the retired key so a rotation stays reversible.
@@ -197,12 +209,16 @@ func (v *Vault) SealWithAAD(plaintext string, aad []byte) (string, string, error
 	master := make([]byte, KeySize)
 	copy(master, v.current)
 	v.mu.RUnlock()
+	defer ZeroBytes(master)
 
 	dek := make([]byte, KeySize)
+	defer ZeroBytes(dek)
 	if _, err := rand.Read(dek); err != nil {
 		return "", "", fmt.Errorf("vault.Seal: read DEK: %w", err)
 	}
-	sealed, err := sealWithAAD(dek, []byte(plaintext), aad)
+	plainBytes := []byte(plaintext)
+	defer ZeroBytes(plainBytes)
+	sealed, err := sealWithAAD(dek, plainBytes, aad)
 	if err != nil {
 		return "", "", fmt.Errorf("vault.Seal: %w", err)
 	}
@@ -234,10 +250,12 @@ func (v *Vault) OpenWithAAD(wrappedDEK, ciphertext string, aad []byte) (string, 
 	if curLen == KeySize {
 		curCopy = make([]byte, KeySize)
 		copy(curCopy, v.current)
+		defer ZeroBytes(curCopy)
 	}
 	if prevLen == KeySize {
 		prevCopy = make([]byte, KeySize)
 		copy(prevCopy, v.previous)
+		defer ZeroBytes(prevCopy)
 	}
 	v.mu.RUnlock()
 
@@ -250,6 +268,7 @@ func (v *Vault) OpenWithAAD(wrappedDEK, ciphertext string, aad []byte) (string, 
 	if err != nil {
 		return "", err
 	}
+	defer ZeroBytes(dek)
 	raw, err := decodeBase64(ciphertext)
 	if err != nil {
 		return "", fmt.Errorf("vault.Open: %w", err)
@@ -261,7 +280,9 @@ func (v *Vault) OpenWithAAD(wrappedDEK, ciphertext string, aad []byte) (string, 
 	if err != nil {
 		return "", fmt.Errorf("vault.Open: %w", err)
 	}
-	return string(plain), nil
+	out := string(plain)
+	ZeroBytes(plain)
+	return out, nil
 }
 
 func (v *Vault) Rotate(newMasterKey []byte) error {
@@ -308,10 +329,12 @@ func (v *Vault) RewrapWithAAD(wrappedDEK string, newMasterKey []byte, aad []byte
 	}
 	curCopy := make([]byte, KeySize)
 	copy(curCopy, v.current)
+	defer ZeroBytes(curCopy)
 	var prevCopy []byte
 	if len(v.previous) == KeySize {
 		prevCopy = make([]byte, KeySize)
 		copy(prevCopy, v.previous)
+		defer ZeroBytes(prevCopy)
 	}
 	v.mu.RUnlock()
 
@@ -319,6 +342,7 @@ func (v *Vault) RewrapWithAAD(wrappedDEK string, newMasterKey []byte, aad []byte
 	if err != nil {
 		return "", err
 	}
+	defer ZeroBytes(dek)
 	wrapped, err := sealWithAAD(newMasterKey, dek, aad)
 	if err != nil {
 		return "", fmt.Errorf("vault.Rewrap: %w", err)

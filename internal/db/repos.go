@@ -110,6 +110,8 @@ type Repo struct {
 	settingsRawRow   atomic.Pointer[cachedSettingsRow]
 	connSnapCache    atomic.Pointer[providerConnsSnapshot]
 	deprecationsSnap atomic.Pointer[deprecationsSnapshot]
+	combosSnap       atomic.Pointer[combosSnapshot]
+	aliasesSnap      atomic.Pointer[aliasesSnapshot]
 	modelAccessMu    sync.RWMutex
 	modelAccessEp    uint64
 	modelAccessAt    int64
@@ -193,6 +195,20 @@ type deprecationsSnapshot struct {
 	loadedAt int64
 	byKey    map[string]providers.ModelDeprecation
 	badKeys  map[string]struct{}
+}
+
+type combosSnapshot struct {
+	epoch    uint64
+	loadedAt int64
+	all      []*models.Combo
+	byName   map[string]*models.Combo
+	byID     map[string]*models.Combo
+}
+
+type aliasesSnapshot struct {
+	epoch    uint64
+	loadedAt int64
+	byKey    map[string]string
 }
 
 const epochCacheSafetyTTL = int64(5 * time.Second)

@@ -139,6 +139,7 @@ func scanEvents(r io.Reader, w *idleWatch, onEvent func(SSEEvent) bool) error {
 	scanner := bufio.NewScanner(r)
 	bufp := scanBufPool.Get().(*[]byte)
 	defer func() {
+		clear(*bufp)
 		*bufp = (*bufp)[:cap(*bufp)]
 		scanBufPool.Put(bufp)
 	}()

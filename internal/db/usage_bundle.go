@@ -56,11 +56,15 @@ type UsageBundleWrite struct {
 	// The statement casts it back to text, so the column's storage type is
 	// unchanged; see TestWriteUsageBundleStoresTextNotBlob.
 	DetailData []byte
+	// DetailPreSealed indicates DetailData already has its sensitive fields
+	// ("request", "response", "attempts") sealed under the "sealed" key in
+	// single-pass encoding, so prepareBundleDetail can skip decode+re-encode.
+	DetailPreSealed bool
 }
 
 func (r *Repo) prepareBundleDetail(b UsageBundleWrite) ([]byte, error) {
 	detail := b.DetailData
-	if b.DetailID != "" && r.sealingEnabled() {
+	if b.DetailID != "" && !b.DetailPreSealed && r.sealingEnabled() {
 		sealed, err := r.sealFields(detailPurpose, string(b.DetailData), detailSecretFields)
 		if err != nil {
 			return nil, fmt.Errorf("request detail %s: %w", b.DetailID, err)

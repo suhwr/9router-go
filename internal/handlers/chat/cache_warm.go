@@ -32,17 +32,92 @@ func isCacheWarmStrategy(strategy string) bool {
 	}
 }
 
-type cacheWarmTracker struct {
-	mu   sync.Mutex
-	uses map[string][]time.Time
+const (
+	cacheWarmShards  = 64
+	cacheWarmBuckets = 64
+)
+
+type cacheWarmBucket struct {
+	sec   int64
+	count int
 }
 
-var cacheWarm = &cacheWarmTracker{uses: make(map[string][]time.Time)}
+type cacheWarmEntry struct {
+	last    time.Time
+	buckets [cacheWarmBuckets]cacheWarmBucket
+}
+
+type cacheWarmShard struct {
+	mu      sync.Mutex
+	entries map[string]*cacheWarmEntry
+}
+
+type cacheWarmTracker struct {
+	mu     sync.Mutex
+	uses   map[string][]time.Time
+	shards *[cacheWarmShards]cacheWarmShard
+}
+
+func newShardedCacheWarmTracker() *cacheWarmTracker {
+	var shards [cacheWarmShards]cacheWarmShard
+	for i := range shards {
+		shards[i].entries = make(map[string]*cacheWarmEntry, 16)
+	}
+	return &cacheWarmTracker{shards: &shards}
+}
+
+var cacheWarm = newShardedCacheWarmTracker()
 
 func cacheWarmKey(connID, model string) string { return connID + "\x00" + model }
 
+func cacheWarmShardIndex(connID, model string) uint32 {
+	// FNV-1a over connID + NUL + model without allocating a combined string.
+	var h uint32 = 2166136261
+	for i := 0; i < len(connID); i++ {
+		h ^= uint32(connID[i])
+		h *= 16777619
+	}
+	h ^= 0
+	h *= 16777619
+	for i := 0; i < len(model); i++ {
+		h ^= uint32(model[i])
+		h *= 16777619
+	}
+	return h & (cacheWarmShards - 1)
+}
+
 func (t *cacheWarmTracker) note(connID, model string, now time.Time) {
 	if connID == "" {
+		return
+	}
+	if t.shards != nil {
+		sh := &t.shards[cacheWarmShardIndex(connID, model)]
+		key := cacheWarmKey(connID, model)
+		sec := now.Unix()
+		sh.mu.Lock()
+		if len(sh.entries) >= cacheWarmMaxKeys/cacheWarmShards {
+			for k, e := range sh.entries {
+				if now.Sub(e.last) > cacheWarmWindow {
+					delete(sh.entries, k)
+				}
+			}
+		}
+		e := sh.entries[key]
+		if e == nil {
+			e = &cacheWarmEntry{}
+			sh.entries[key] = e
+		}
+		if now.After(e.last) {
+			e.last = now
+		}
+		slot := &e.buckets[sec&(cacheWarmBuckets-1)]
+		if slot.sec == sec {
+			slot.count++
+		} else {
+			slot.sec = sec
+			slot.count = 1
+		}
+		sh.mu.Unlock()
 		return
 	}
 	t.mu.Lock()
@@ -59,8 +134,6 @@ func (t *cacheWarmTracker) note(connID, model string, now time.Time) {
 	cutoff := now.Add(-time.Minute)
 	if len(u) > 0 {
 		if !now.Before(u[len(u)-1]) {
-			// Fast path: monotonic timestamps. Only binary-search when the
-			// oldest entry has actually expired (> 1 minute old).
 			if u[0].Before(cutoff) {
 				idx := sort.Search(len(u), func(i int) bool { return !u[i].Before(cutoff) })
 				u = u[idx:]
@@ -71,7 +144,6 @@ func (t *cacheWarmTracker) note(connID, model string, now time.Time) {
 				}
 			}
 		} else {
-			// Out-of-order timestamps (e.g. synthetic tests): preserve exact filter.
 			u = slices.DeleteFunc(u, func(ts time.Time) bool { return now.Sub(ts) > time.Minute })
 		}
 	}
@@ -80,6 +152,24 @@ func (t *cacheWarmTracker) note(connID, model string, now time.Time) {
 
 // state reports the key's last use for the model and its uses this minute.
 func (t *cacheWarmTracker) state(connID, model string, now time.Time) (last time.Time, perMinute int) {
+	if t.shards != nil {
+		sh := &t.shards[cacheWarmShardIndex(connID, model)]
+		key := cacheWarmKey(connID, model)
+		nowSec := now.Unix()
+		sh.mu.Lock()
+		e := sh.entries[key]
+		if e != nil {
+			last = e.last
+			for i := range e.buckets {
+				b := e.buckets[i]
+				if b.count > 0 && b.sec <= nowSec && nowSec-b.sec < 60 {
+					perMinute += b.count
+				}
+			}
+		}
+		sh.mu.Unlock()
+		return last, perMinute
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	uses := t.uses[cacheWarmKey(connID, model)]

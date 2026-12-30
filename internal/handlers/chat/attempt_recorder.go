@@ -22,20 +22,19 @@ type FallbackAttempt struct {
 }
 
 type FallbackAttemptRecorder struct {
-	mu       sync.Mutex
-	attempts []FallbackAttempt
+	mu             sync.Mutex
+	attempts       []FallbackAttempt
+	attemptsInline [2]FallbackAttempt
 	// decision holds the routing factors the dispatch path recorded for this
 	// request (see route_decision.go). It rides the same recorder as the
 	// attempts so both persist together with the request detail row.
-	decision []RouteDecisionFactor
+	decision       []RouteDecisionFactor
+	decisionInline [2]RouteDecisionFactor
 }
 
-// NewFallbackAttemptRecorder allocates no slice up front. Most requests never
-// fall back, and the eager ten-capacity slice cost 1056 bytes and two
-// allocations per request for a recorder that stayed empty. The slice is
-// allocated by the first Record, which is also the only place its capacity is
-// read; Snapshot already returns nil for an empty recorder, and both call sites
-// guard on len > 0, so an empty recorder behaves exactly as before.
+// NewFallbackAttemptRecorder allocates no slice up front. Most requests record
+// 1–2 attempts/factors and stay inside the inline backing arrays without a
+// separate heap slice allocation.
 func NewFallbackAttemptRecorder() *FallbackAttemptRecorder {
 	return &FallbackAttemptRecorder{}
 }
@@ -50,7 +49,7 @@ func (r *FallbackAttemptRecorder) Record(attempt FallbackAttempt) {
 		return
 	}
 	if r.attempts == nil {
-		r.attempts = make([]FallbackAttempt, 0, maxFallbackAttempts)
+		r.attempts = r.attemptsInline[:0]
 	}
 	r.attempts = append(r.attempts, attempt)
 }
@@ -75,6 +74,9 @@ func (r *FallbackAttemptRecorder) RecordDecisionFactor(f RouteDecisionFactor) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.decision == nil {
+		r.decision = r.decisionInline[:0]
+	}
 	r.decision = append(r.decision, f)
 }
 

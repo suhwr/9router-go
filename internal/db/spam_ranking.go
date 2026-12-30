@@ -235,6 +235,50 @@ func (r *Repo) GetRecentSpamLog(ctx context.Context, limit int) ([]SpamRecentRow
 // selectable period (30d): rows older than that can never serve a read.
 const DefaultSpamRequestRetention = 35 * 24 * time.Hour
 
+// DefaultSpamRequestMaxRows bounds total spam_requests rows so a sustained
+// traffic/DDoS burst cannot fill disk before the 35-day age cutoff fires.
+const DefaultSpamRequestMaxRows = 250_000
+
+func (r *Repo) PruneSpamRequestsCap(ctx context.Context, maxRows int) (int64, error) {
+	if ctx == nil {
+		return 0, fmt.Errorf("spam cap prune: nil context")
+	}
+	if maxRows <= 0 {
+		return 0, nil
+	}
+	var total int64
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM spam_requests`).Scan(&total); err != nil {
+		return 0, fmt.Errorf("spam cap prune count: %w", err)
+	}
+	excess := total - int64(maxRows)
+	if excess <= 0 {
+		return 0, nil
+	}
+	removed := int64(0)
+	for excess > 0 {
+		if err := ctx.Err(); err != nil {
+			return removed, fmt.Errorf("spam cap prune: %w", err)
+		}
+		chunk := min(excess, int64(retentionChunkSize))
+		res, err := r.db.ExecContext(ctx, `DELETE FROM spam_requests WHERE id IN (
+			SELECT id FROM spam_requests ORDER BY id ASC LIMIT ?
+		)`, chunk)
+		if err != nil {
+			return removed, fmt.Errorf("spam cap prune: %w", err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return removed, fmt.Errorf("spam cap prune rows: %w", err)
+		}
+		if affected == 0 {
+			break
+		}
+		removed += affected
+		excess -= affected
+	}
+	return removed, nil
+}
+
 func (r *Repo) PruneSpamRequests(ctx context.Context, cutoff time.Time) (int64, error) {
 	if ctx == nil {
 		return 0, fmt.Errorf("spam prune: nil context")

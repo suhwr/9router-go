@@ -11,7 +11,8 @@ import (
 
 const (
 	usageWriteQueueDepth  = 4096
-	usageBundleBatchMax   = 128
+	usageBundleQueueDepth = 16384
+	usageBundleBatchMax   = 512
 	usageDropLogInterval  = int64(5 * time.Second)
 )
 
@@ -60,7 +61,7 @@ func ensureUsageWorker() {
 
 func ensureUsageBundleWorker() {
 	usageBundleOnce.Do(func() {
-		usageBundleQueue = make(chan usageBundleTask, usageWriteQueueDepth)
+		usageBundleQueue = make(chan usageBundleTask, usageBundleQueueDepth)
 		go runUsageBundleWorker(usageBundleQueue)
 	})
 }

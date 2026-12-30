@@ -111,6 +111,7 @@ func ProvideServer(p ServerParams) *http.Server {
 			// From here on requests are served, and no request may start a
 			// program its owner did not allow in the service configuration.
 			childenv.Lock(os.Getenv(childenv.AllowEnv))
+			hardenProcess()
 			autoUpdate := p.CLIParams.AutoUpdate
 			if !autoUpdate && p.Repo != nil {
 				if settings, sErr := p.Repo.GetSettings(); sErr == nil && settings != nil {

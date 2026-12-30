@@ -10,12 +10,19 @@ import (
 	"9router/proxy/internal/translator"
 )
 
+var (
+	hdrSSEContentType  = []string{"text/event-stream"}[:1:1]
+	hdrSSECacheControl = []string{"no-cache"}[:1:1]
+	hdrSSEConnection   = []string{"keep-alive"}[:1:1]
+)
+
 // WriteSSEHeaders sets standard SSE headers on the response and writes HTTP 200.
 // Returns the http.Flusher if the ResponseWriter supports it.
 func WriteSSEHeaders(w http.ResponseWriter) http.Flusher {
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
+	h := w.Header()
+	h["Content-Type"] = hdrSSEContentType
+	h["Cache-Control"] = hdrSSECacheControl
+	h["Connection"] = hdrSSEConnection
 	w.WriteHeader(http.StatusOK)
 	f, _ := w.(http.Flusher)
 	if f != nil {

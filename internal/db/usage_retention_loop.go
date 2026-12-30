@@ -97,6 +97,16 @@ func runRetentionPass(ctx context.Context, repo *Repo, defaultRetention time.Dur
 				log.Printf("[RETENTION] PRAGMA optimize failed: %v", err)
 			}
 		}
+		if _, err := repo.RawDB().ExecContext(passCtx, `PRAGMA incremental_vacuum(512)`); err != nil {
+			if ctx.Err() == nil {
+				log.Printf("[RETENTION] PRAGMA incremental_vacuum failed: %v", err)
+			}
+		}
+		if _, err := repo.RawDB().ExecContext(passCtx, `PRAGMA wal_checkpoint(PASSIVE)`); err != nil {
+			if ctx.Err() == nil {
+				log.Printf("[RETENTION] PRAGMA wal_checkpoint failed: %v", err)
+			}
+		}
 	}
 }
 
@@ -152,9 +162,14 @@ func pruneSpamRequests(passCtx, ctx context.Context, repo *Repo) bool {
 		}
 		return false
 	}
-	if removed == 0 {
+	capped, capErr := repo.PruneSpamRequestsCap(passCtx, DefaultSpamRequestMaxRows)
+	if capErr != nil && ctx.Err() == nil {
+		log.Printf("[RETENTION] spam capture cap prune failed: %v", capErr)
+	}
+	total := removed + capped
+	if total == 0 {
 		return false
 	}
-	log.Printf("[RETENTION] pruned %d spam_requests rows before %s", removed, cutoff.Format(time.RFC3339))
+	log.Printf("[RETENTION] pruned %d spam_requests rows (by age: %d, by cap: %d)", total, removed, capped)
 	return true
 }

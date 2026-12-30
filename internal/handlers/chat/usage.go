@@ -443,15 +443,12 @@ func (h *ChatHandler) logUsage(ctx context.Context, info *UsageLogInfo, usage *t
 						detailRow.Response.Content = collapseOversizedDataURLForLog(s)
 					}
 				}
-				reqData, err := json.Marshal(detailRow)
+				reqData, preSealed, err := encodeAndRedactDetailRow(repo, detailRow)
 				if err != nil {
 					log.Error("usage", "marshal request detail failed", "error", err)
 					return db.UsageBundleWrite{}, false
 				}
-				if masked, changed := redactStoredDetailBytes(reqData); changed {
-					reqData = masked
-				}
-				b.DetailID, b.DetailData = reqID, reqData
+				b.DetailID, b.DetailData, b.DetailPreSealed = reqID, reqData, preSealed
 			}
 			return b, true
 		},

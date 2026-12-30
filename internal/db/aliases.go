@@ -4,7 +4,9 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"fmt"
+	"maps"
 	"strings"
+	"time"
 )
 
 type mapKey = string
@@ -20,7 +22,48 @@ func parseJSONString(raw string) string {
 	return raw
 }
 
+func (r *Repo) loadAliasesSnapshot() (*aliasesSnapshot, bool) {
+	if r == nil || r.epochs == nil {
+		return nil, false
+	}
+	ep := r.epochs.KV.Load()
+	now := time.Now().UnixNano()
+	if s := r.aliasesSnap.Load(); s != nil && s.epoch == ep && now-s.loadedAt < epochCacheSafetyTTL {
+		return s, true
+	}
+	epBefore := r.epochs.KV.Load()
+	rows, err := r.db.Query("SELECT key, value FROM kv WHERE scope = 'modelAliases'")
+	if err != nil {
+		return nil, false
+	}
+	defer rows.Close()
+
+	aliases := make(map[string]string)
+	for rows.Next() {
+		var key, rawVal string
+		if err := rows.Scan(&key, &rawVal); err != nil {
+			return nil, false
+		}
+		aliases[key] = parseJSONString(rawVal)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false
+	}
+	snap := &aliasesSnapshot{
+		epoch:    epBefore,
+		loadedAt: time.Now().UnixNano(),
+		byKey:    aliases,
+	}
+	if r.epochs.KV.Load() == epBefore {
+		r.aliasesSnap.Store(snap)
+	}
+	return snap, true
+}
+
 func (r *Repo) GetModelAlias(alias string) (string, error) {
+	if snap, ok := r.loadAliasesSnapshot(); ok {
+		return snap.byKey[alias], nil
+	}
 	var rawVal string
 	err := r.db.QueryRow(
 		"SELECT value FROM kv WHERE scope = 'modelAliases' AND key = ? LIMIT 1",
@@ -36,6 +79,11 @@ func (r *Repo) GetModelAlias(alias string) (string, error) {
 }
 
 func (r *Repo) GetModelAliases() (map[mapKey]string, error) {
+	if snap, ok := r.loadAliasesSnapshot(); ok {
+		out := make(map[mapKey]string, len(snap.byKey))
+		maps.Copy(out, snap.byKey)
+		return out, nil
+	}
 	rows, err := r.db.Query("SELECT key, value FROM kv WHERE scope = 'modelAliases'")
 	if err != nil {
 		return nil, err

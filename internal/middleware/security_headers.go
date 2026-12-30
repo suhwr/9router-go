@@ -15,21 +15,30 @@ import (
 // and Svelte runtime styling, plus HTTPS/data/blob media assets.
 const DefaultContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' ws: wss: https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 
+var (
+	hdrNosniff      = []string{"nosniff"}[:1:1]
+	hdrFrameDeny    = []string{"DENY"}[:1:1]
+	hdrReferrerNone = []string{"no-referrer"}[:1:1]
+	hdrPermissions  = []string{"camera=(), microphone=(), geolocation=(), payment=()"}[:1:1]
+	hdrDefaultCSP   = []string{DefaultContentSecurityPolicy}[:1:1]
+	hdrHSTS         = []string{"max-age=31536000; includeSubDomains"}[:1:1]
+)
+
 // SecurityHeaders sets defensive HTTP response headers on every response.
 // Callers serving specialized documents (such as the rewritten headroom
 // dashboard) may override Content-Security-Policy downstream.
 func SecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("X-Frame-Options", "DENY")
-		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
-		if h.Get("Content-Security-Policy") == "" {
-			h.Set("Content-Security-Policy", DefaultContentSecurityPolicy)
+		h["X-Content-Type-Options"] = hdrNosniff
+		h["X-Frame-Options"] = hdrFrameDeny
+		h["Referrer-Policy"] = hdrReferrerNone
+		h["Permissions-Policy"] = hdrPermissions
+		if len(h["Content-Security-Policy"]) == 0 {
+			h["Content-Security-Policy"] = hdrDefaultCSP
 		}
 		if r.TLS != nil {
-			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+			h["Strict-Transport-Security"] = hdrHSTS
 		}
 		next.ServeHTTP(w, r)
 	})

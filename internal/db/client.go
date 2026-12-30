@@ -98,6 +98,11 @@ func openSQLite(path string) (*sql.DB, error) {
 	// and its directory private to the owning user.
 	_ = os.Chmod(dbDir, 0700)
 
+	// Detect fresh database before opening so incremental auto_vacuum can be
+	// enabled on creation without rewriting existing databases.
+	_, statErr := os.Stat(path)
+	isFreshDB := errors.Is(statErr, os.ErrNotExist)
+
 	// Per-connection PRAGMAs go in the DSN, not through db.Exec: db.Exec only
 	// borrows one connection from the pool, while the driver applies every
 	// `_pragma` to each connection it opens (issue #139). The connector wraps
@@ -108,6 +113,10 @@ func openSQLite(path string) (*sql.DB, error) {
 	epochs := &TableEpochs{}
 	db := sql.OpenDB(&stmtCacheConnector{inner: &sqlite.Driver{}, dsn: sqliteDSN(path), epochs: epochs})
 	registerDBEpochs(db, epochs)
+
+	if isFreshDB {
+		_, _ = db.ExecContext(context.Background(), "PRAGMA auto_vacuum = INCREMENTAL;")
+	}
 
 	// Persistent database-level PRAGMA: journal_mode is written to the
 	// database file header.
