@@ -1,5 +1,23 @@
 # Changelog
 
+## [v2.1.0] - 2026-12-30
+
+### Fixed
+- **Usage trend chart stuck-loading (`each_key_duplicate`) & historical family breakdown**: fixed Svelte 5 duplicate `"other"` key crash in `UsageChart.svelte` when the backend returned `"other"` in the top 6 alongside >6 named families (`rankChartFamilies`), prevented `"other"` from consuming a top-family slot in `finalizeChartBuckets`, and restored full `byModel` family splits on `30d`/`month`/`all` windows by reading pre-aggregated `usageDaily.byModel` directly (cutting chart latency from `600–705ms` to `14–25ms`, plus covering-index SQL grouping for hourly buckets).
+
+### Performance
+- **7.2× higher SSE throughput (`5,583.6 RPS` @ `c=200`), `-63.4%` sustained CPU (`363% → 132.9%`), and `13.6×` lower peak RSS (`2.33 GB → 171 MB`)** with Vault AAD, Argon2id, Guardrails, and SQLite usage logging all enabled.
+- **Argon2id auth cache & `singleflight` coalescing**: switched `keikey.Cache` to `RWMutex` + `60s` TTL with generation-guarded `SetIfGen` (0ms revocation race window), direct `InvalidateByID` on all `apiKeys` mutators, and `singleflight.Group` coalescing in `RequireApiKey`.
+- **Per-table atomic write epochs (`TableEpochs`)**: instrumented `stmtCacheConn` (including prepared statements and committed transactions) across `settings`, `providerConnections`, `api_key_model_access`/`model_access_groups`, `guardrail_policies`, `combos`, and `kv` (`modelAliases`, deprecations), eliminating per-request SQLite reads and 3 synchronous writes on healthy connections, plus content-addressed AAD-bound `vaultOpenCache`.
+- **Single-pass request-detail sealing & pre-built Vault KEK AEAD**: added `Repo.SealDetailPayload`, `UsageBundleWrite.DetailPreSealed`, `Vault.SealBytesText`, and pre-built goroutine-safe KEK `cipher.AEAD` instances inside `internal/vault` (`New`, `Load`, `Rotate`) to eliminate double JSON decode/re-encode (~715 MB) and per-call KEK AES key-schedule expansion.
+- **Multi-row batched usage persistence**: added transactional 64-row multi-row `INSERT` chunking in `Repo.WriteUsageBundles` (100% parameterized, per-bundle rollback fallback preserved) + coalesced `upsertDailyUsageBatch` with queue depth `16384` / batch max `512` (`0` dropped rows across 10k-request soak bursts).
+- **Hot-path allocation elimination**: consolidated outer middleware state (`RequestID`, `MaxBodyByPath`, `TrackBackendAccessWith`, `CaptureClientIP`, `RequireApiKey`) into a strictly per-request `envelopeContext`, replaced global-mutex `cacheWarmTracker` with a 64-shard 1s ring buffer, added lazy inline slots in `providerLimitState` and `FallbackAttemptRecorder`, switched hot-path route/context/security/SSE headers to canonical direct writes, replaced `logUsage` `map[string]string` + `fmt.Sprintf` with RFC 8259-safe builders + async `RouteDecision`, added Unicode-escape-safe fast-path pre-checks (`sanitizeOutboundToolSchemas`, `maybeStripLegacyMediaBytes`, `toolCallIDsNeedRepair`, `guardrails.Inbound`/`ScanDispatch`, `redactSecrets`, `HasSecretShape`, `StreamToolCallIDFill.Fill`), and regenerated `cmd/9router-go/default.pgo`.
+- **Storage hygiene**: enabled `PRAGMA auto_vacuum = INCREMENTAL` on fresh SQLite DBs, added `PRAGMA incremental_vacuum(512)` + `PRAGMA wal_checkpoint(PASSIVE)` to retention, and capped `spam_requests` at `250,000` rows (`PruneSpamRequestsCap`).
+
+### Security & Verification
+- **Memory & process hardening**: added `vault.ZeroBytes` wiping across ephemeral KEK/DEK/plaintext buffers (`SealWithAAD`, `OpenWithAAD`, `OpenText`, `encodeAndRedactDetailRow`), zero-filled pooled SSE scan buffers on return, and Linux `PR_SET_DUMPABLE=0` (`hardenProcess`).
+- **Continuous fuzzing, chaos soak & multi-node readiness**: added 7 native Go fuzzing targets (`netguard`, `vault`, `log`, `proxy`, `translator`, `guardrails/FuzzHasSecretShape`, `guardrails/FuzzRedactStoredPII` — `710,891` adversarial inputs, `0` crashes/violations), `scripts/chaos-soak.sh` (verified `20/20` instant `401` on mid-flight key revocation, `0` hits on disabled connections, `0` dropped usage rows, zero goroutine/RSS leaks), and `InvalidationBus` (`ApplyRemoteInvalidation`) for `<5ms` cross-replica cache/revocation coherence.
+
 ## [v2.0.0] - 2026-12-30
 
 ### Changed

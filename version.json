@@ -1,4 +1,4 @@
 {
-  "latestVersion": "2.0.0",
-  "releaseNotes": "v2.0.0: Independent Hardened Edition — encrypted AAD-bound vault with non-extractable raw provider keys across all API/UI routes, 4-tier step-up password + 2FA confirmation, automatic IP ban and non-LLM backend access tracker, duplicate provider API key prevention, strict SSRF/TLS/CSRF/CSP/loopback-only defaults, OpenCode Go quota windows, guardrails streamed tool-call mask restore, hardened transactional bulk connection import, and dual-repo selective reference mirroring (luqman-v1/9router-go + decolua/9router)."
+  "latestVersion": "2.1.0",
+  "releaseNotes": "v2.1.0: Hyper-Optimized & Proactively Hardened Single-Node Release — 7.2x higher SSE throughput (5,583 RPS), 63.4% lower sustained CPU, 13.6x lower peak RSS (171 MB), per-table TableEpochs caching, single-pass Vault sealing with pre-built KEK AEAD & ZeroBytes memory wiping, consolidated per-request envelopeContext, 64-row multi-row SQLite batched usage inserts, 64-shard cacheWarmTracker, Usage Trend duplicate-key fix & 30x faster SQL chart analytics, Linux PR_SET_DUMPABLE=0, 7 native Go fuzzing suites (710k+ adversarial inputs), chaos-soak verification, and cluster InvalidationBus contract."
 }

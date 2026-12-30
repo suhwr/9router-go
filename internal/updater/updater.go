@@ -18,7 +18,7 @@ import (
 // CurrentVersion is the active 9router-go application version.
 // Can be overridden at build time via -ldflags "-X 9router/proxy/internal/updater.CurrentVersion=1.8.8"
 // Default fallback is read from version.json at init if not overridden.
-var CurrentVersion = "2.0.0"
+var CurrentVersion = "2.1.0"
 
 // Commit overrides the source revision for a build without a git checkout
 // (Docker): -ldflags "-X 9router/proxy/internal/updater.Commit=<hash>". Other
