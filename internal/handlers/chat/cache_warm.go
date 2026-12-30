@@ -2,6 +2,7 @@ package chat
 
 import (
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -48,14 +49,33 @@ func (t *cacheWarmTracker) note(connID, model string, now time.Time) {
 	defer t.mu.Unlock()
 	if len(t.uses) >= cacheWarmMaxKeys {
 		for k, u := range t.uses {
-			if now.Sub(u[len(u)-1]) > cacheWarmWindow {
+			if len(u) == 0 || now.Sub(u[len(u)-1]) > cacheWarmWindow {
 				delete(t.uses, k)
 			}
 		}
 	}
 	key := cacheWarmKey(connID, model)
-	kept := slices.DeleteFunc(t.uses[key], func(u time.Time) bool { return now.Sub(u) > time.Minute })
-	t.uses[key] = append(kept, now)
+	u := t.uses[key]
+	cutoff := now.Add(-time.Minute)
+	if len(u) > 0 {
+		if !now.Before(u[len(u)-1]) {
+			// Fast path: monotonic timestamps. Only binary-search when the
+			// oldest entry has actually expired (> 1 minute old).
+			if u[0].Before(cutoff) {
+				idx := sort.Search(len(u), func(i int) bool { return !u[i].Before(cutoff) })
+				u = u[idx:]
+				if cap(u) > 64 && len(u)*2 < cap(u) {
+					compacted := make([]time.Time, len(u), len(u)+16)
+					copy(compacted, u)
+					u = compacted
+				}
+			}
+		} else {
+			// Out-of-order timestamps (e.g. synthetic tests): preserve exact filter.
+			u = slices.DeleteFunc(u, func(ts time.Time) bool { return now.Sub(ts) > time.Minute })
+		}
+	}
+	t.uses[key] = append(u, now)
 }
 
 // state reports the key's last use for the model and its uses this minute.
@@ -63,13 +83,23 @@ func (t *cacheWarmTracker) state(connID, model string, now time.Time) (last time
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	uses := t.uses[cacheWarmKey(connID, model)]
+	n := len(uses)
+	if n == 0 {
+		return time.Time{}, 0
+	}
+	last = uses[n-1]
+	cutoff := now.Add(-time.Minute)
+	if !uses[0].Before(cutoff) {
+		return last, n
+	}
+	if n > 16 && !uses[n-1].Before(uses[0]) {
+		idx := sort.Search(n, func(i int) bool { return !uses[i].Before(cutoff) })
+		return last, n - idx
+	}
 	for _, u := range uses {
 		if now.Sub(u) <= time.Minute {
 			perMinute++
 		}
-	}
-	if len(uses) > 0 {
-		last = uses[len(uses)-1]
 	}
 	return last, perMinute
 }

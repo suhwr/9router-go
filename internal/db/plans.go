@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"9router/proxy/internal/keikey"
 )
 
 // The plan reads and writes below are ctx-less on purpose, matching the policy
@@ -160,6 +162,7 @@ func (r *Repo) SetApiKeyPlan(keyID, planID string) error {
 	if err != nil {
 		return fmt.Errorf("plans: set for key %s: %w", keyID, err)
 	}
+	keikey.DefaultAuthCache().InvalidateByID(keyID)
 	return nil
 }
 

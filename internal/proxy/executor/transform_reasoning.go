@@ -1,9 +1,43 @@
 package executor
 
 import (
+	"bytes"
 	json "encoding/json/v2"
 	"strings"
 )
+
+func bytesContainsFoldASCII(b []byte, lowerNeedle string) bool {
+	n := len(lowerNeedle)
+	if n == 0 || len(b) < n {
+		return false
+	}
+	first := lowerNeedle[0]
+	limit := len(b) - n
+	for i := 0; i <= limit; i++ {
+		c := b[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			cj := b[i+j]
+			if cj >= 'A' && cj <= 'Z' {
+				cj += 'a' - 'A'
+			}
+			if cj != lowerNeedle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
 
 // openAIMessageKeys are standard message object fields accepted by OpenAI Chat Completions
 // and compatible upstreams like OpenCode and DeepSeek. Any foreign key (such as "reasoning",
@@ -89,6 +123,13 @@ const (
 // and strips foreign/unsupported keys (such as "reasoning", "thinking", "thought") that cause
 // upstream schema validation errors (e.g. "Unrecognized request argument supplied: messages[2].reasoning.").
 func InjectReasoningContent(body []byte, provider string) []byte {
+	isOpenCode := provider == "opencode" || provider == "opencode-go" || provider == "opencode-zen"
+	if provider != "commandcode" && !isOpenCode &&
+		!bytesContainsFoldASCII(body, "deepseek") &&
+		!bytesContainsFoldASCII(body, "kimi-") &&
+		!bytes.Contains(body, []byte(`\u`)) {
+		return body
+	}
 	var reqMap map[string]any
 	if err := json.Unmarshal(body, &reqMap); err != nil {
 		return body
@@ -104,7 +145,6 @@ func InjectReasoningContent(body []byte, provider string) []byte {
 
 	scope := reasoningInjectNone
 	// Provider rule wins over model rules (upstream reasoningContentInjector.js: providerRule || modelRule, PR #5290)
-	isOpenCode := provider == "opencode" || provider == "opencode-go" || provider == "opencode-zen"
 	if provider == "commandcode" {
 		scope = reasoningInjectAll
 	} else if strings.Contains(modelLower, "deepseek") || isOpenCode {

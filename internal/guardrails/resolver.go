@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"9router/proxy/internal/providers"
 )
@@ -83,6 +85,58 @@ func (s sqlPolicyStore) ListGuardrailPolicies(scope, scopeID string) ([]policy, 
 
 // NewStore returns a PolicyStore backed directly by the database handle.
 func NewStore(db *sql.DB) PolicyStore { return sqlPolicyStore{db: db} }
+
+type cachedPoliciesSnapshot struct {
+	epoch    uint64
+	loadedAt int64
+	policies map[scopeKey][]policy
+}
+
+type cachedPolicyStore struct {
+	sqlPolicyStore
+	epochFn func() (uint64, bool)
+	snap    atomic.Pointer[cachedPoliciesSnapshot]
+}
+
+const policyCacheSafetyTTL = int64(5 * time.Second)
+
+// NewCachedStore returns a PolicyStore backed by db whose bulk policy lookup
+// is memoized across requests as long as epochFn reports an unchanged write
+// generation (within a 5s safety TTL). When epochFn reports false, it falls
+// through directly to SQLite.
+func NewCachedStore(db *sql.DB, epochFn func() (uint64, bool)) PolicyStore {
+	if epochFn == nil {
+		return sqlPolicyStore{db: db}
+	}
+	return &cachedPolicyStore{
+		sqlPolicyStore: sqlPolicyStore{db: db},
+		epochFn:        epochFn,
+	}
+}
+
+func (s *cachedPolicyStore) ListAllGuardrailPolicies(ctx context.Context) (map[scopeKey][]policy, error) {
+	ep, ok := s.epochFn()
+	if !ok {
+		return s.sqlPolicyStore.ListAllGuardrailPolicies(ctx)
+	}
+	now := time.Now().UnixNano()
+	if c := s.snap.Load(); c != nil && c.epoch == ep && now-c.loadedAt < policyCacheSafetyTTL {
+		return c.policies, nil
+	}
+	epBefore, _ := s.epochFn()
+	all, err := s.sqlPolicyStore.ListAllGuardrailPolicies(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if cur, curOK := s.epochFn(); curOK && cur == epBefore {
+		s.snap.Store(&cachedPoliciesSnapshot{
+			epoch:    epBefore,
+			loadedAt: time.Now().UnixNano(),
+			policies: all,
+		})
+	}
+	return all, nil
+}
 
 type scopeKey struct {
 	Scope   string

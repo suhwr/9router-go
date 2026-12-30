@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"9router/proxy/internal/pricing"
 )
@@ -532,14 +533,56 @@ func DefaultSettings() *SettingsData {
 	}
 }
 
-func (r *Repo) GetSettings() (*SettingsData, error) {
-	var rawData string
-	err := r.db.QueryRowContext(context.Background(), `SELECT data FROM settings WHERE id = 1`).Scan(&rawData)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return DefaultSettings(), nil
+func (r *Repo) fetchSettingsRawRow() (raw string, exists bool, err error) {
+	if r.epochs != nil {
+		ep := r.epochs.Settings.Load()
+		if c := r.settingsRawRow.Load(); c != nil && c.epoch == ep && time.Now().UnixNano()-c.loadedAt < epochCacheSafetyTTL {
+			return c.raw, c.exists, nil
 		}
+		epBefore := r.epochs.Settings.Load()
+		var rawData string
+		qErr := r.db.QueryRowContext(context.Background(), `SELECT data FROM settings WHERE id = 1`).Scan(&rawData)
+		if qErr != nil {
+			if errors.Is(qErr, sql.ErrNoRows) {
+				if r.epochs.Settings.Load() == epBefore {
+					r.settingsRawRow.Store(&cachedSettingsRow{
+						epoch:    epBefore,
+						loadedAt: time.Now().UnixNano(),
+						exists:   false,
+					})
+				}
+				return "", false, nil
+			}
+			return "", false, qErr
+		}
+		if r.epochs.Settings.Load() == epBefore {
+			r.settingsRawRow.Store(&cachedSettingsRow{
+				epoch:    epBefore,
+				loadedAt: time.Now().UnixNano(),
+				exists:   true,
+				raw:      rawData,
+			})
+		}
+		return rawData, true, nil
+	}
+	var rawData string
+	qErr := r.db.QueryRowContext(context.Background(), `SELECT data FROM settings WHERE id = 1`).Scan(&rawData)
+	if qErr != nil {
+		if errors.Is(qErr, sql.ErrNoRows) {
+			return "", false, nil
+		}
+		return "", false, qErr
+	}
+	return rawData, true, nil
+}
+
+func (r *Repo) GetSettings() (*SettingsData, error) {
+	rawData, exists, err := r.fetchSettingsRawRow()
+	if err != nil {
 		return nil, fmt.Errorf("get settings: %w", err)
+	}
+	if !exists {
+		return DefaultSettings(), nil
 	}
 	if c := r.settingsCache.Load(); c != nil && c.raw == rawData {
 		return cloneSettings(c.value), nil

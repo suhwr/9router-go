@@ -84,11 +84,13 @@ type requestDetailResponse struct {
 	Content any `json:"content"`
 }
 
+var apiKeyMemberNeedle = []byte(`"apiKey":`)
+
 func redactStoredDetailBytes(row []byte) ([]byte, bool) {
 	if redacted, changed := redactStoredPIIRow(row); changed {
 		return redacted, true
 	}
-	if !guardrails.HasSecretShape(stripJSONMember(row, "apiKey")) {
+	if !hasSecretShapeOutsideAPIKey(row) {
 		return row, false
 	}
 	var generic map[string]any
@@ -104,35 +106,50 @@ func redactStoredDetailBytes(row []byte) ([]byte, bool) {
 	return out, true
 }
 
-func stripJSONMember(b []byte, key string) []byte {
-	needle := []byte(`"` + key + `":`)
+// hasSecretShapeOutsideAPIKey checks row for secret shapes while skipping the
+// fixed masked "apiKey":"..." member without allocating a spliced copy of row.
+func hasSecretShapeOutsideAPIKey(b []byte) bool {
+	start, end, ok := findJSONStringMemberSpan(b, apiKeyMemberNeedle)
+	if !ok {
+		return guardrails.HasSecretShape(b)
+	}
+	return guardrails.HasSecretShape(b[:start]) || guardrails.HasSecretShape(b[end:])
+}
+
+func findJSONStringMemberSpan(b, needle []byte) (int, int, bool) {
 	i := bytes.Index(b, needle)
 	if i < 0 {
-		return b
+		return 0, 0, false
 	}
 	j := i + len(needle)
 	if j >= len(b) || b[j] != '"' {
-		return b
+		return 0, 0, false
 	}
 	// The value must hold no escape: a backslash would make the first quote we
 	// find the wrong one, and a mangled object is worse than no splice.
 	for k := j + 1; k < len(b); k++ {
 		switch b[k] {
 		case '\\':
-			return b
+			return 0, 0, false
 		case '"':
 			end := k + 1
-			// Swallow one adjacent comma so the object stays valid, whichever
-			// side of the member it sits on.
 			if end < len(b) && b[end] == ',' {
 				end++
 			} else if i > 0 && b[i-1] == ',' {
 				i--
 			}
-			out := make([]byte, 0, len(b)-(end-i))
-			out = append(out, b[:i]...)
-			return append(out, b[end:]...)
+			return i, end, true
 		}
 	}
-	return b
+	return 0, 0, false
+}
+
+func stripJSONMember(b []byte, key string) []byte {
+	start, end, ok := findJSONStringMemberSpan(b, []byte(`"`+key+`":`))
+	if !ok {
+		return b
+	}
+	out := make([]byte, 0, len(b)-(end-start))
+	out = append(out, b[:start]...)
+	return append(out, b[end:]...)
 }

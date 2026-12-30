@@ -8,6 +8,7 @@ import (
 
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/models"
+	"9router/proxy/internal/vault"
 )
 
 // connSlotAAD binds a wrapped DEK and GCM ciphertext to its specific
@@ -201,6 +202,32 @@ func (r *Repo) mergeExistingSlot(id, slot string, dst map[string]any) {
 	}
 }
 
+func (r *Repo) openSlotCached(v *vault.Vault, id, slot, wrapped, ciphertext string) (string, error) {
+	key := vaultSlotKey{id: id, slot: slot, wrappedDEK: wrapped, ciphertext: ciphertext}
+	r.vaultOpenMu.RLock()
+	if r.vaultOpenCache != nil {
+		if plain, ok := r.vaultOpenCache[key]; ok {
+			r.vaultOpenMu.RUnlock()
+			return plain, nil
+		}
+	}
+	r.vaultOpenMu.RUnlock()
+
+	plain, err := v.OpenWithAAD(wrapped, ciphertext, connSlotAAD(id, slot))
+	if err != nil {
+		return "", err
+	}
+	r.vaultOpenMu.Lock()
+	if r.Vault() == v {
+		if r.vaultOpenCache == nil || len(r.vaultOpenCache) >= vaultOpenCacheMaxEntries {
+			r.vaultOpenCache = make(map[vaultSlotKey]string, 64)
+		}
+		r.vaultOpenCache[key] = plain
+	}
+	r.vaultOpenMu.Unlock()
+	return plain, nil
+}
+
 func (r *Repo) openConnectionData(id, data string, sealed [6]string) string {
 	v := r.Vault()
 	if v == nil {
@@ -216,7 +243,7 @@ func (r *Repo) openConnectionData(id, data string, sealed [6]string) string {
 		if wrapped == "" || ciphertext == "" {
 			continue
 		}
-		plain, err := v.OpenWithAAD(wrapped, ciphertext, connSlotAAD(id, slot))
+		plain, err := r.openSlotCached(v, id, slot, wrapped, ciphertext)
 		if err != nil {
 			log.Warn("vault", "sealed credential could not be opened; row left untouched",
 				"conn", id, "slot", slot, "error", err)

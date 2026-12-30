@@ -366,7 +366,7 @@ func claudeBodyForNonClaudeUpstream(body []byte, upstreamSpeaksClaude bool, prov
 	// user content happens to carry: converting it again would rebuild the
 	// conversation from fields Chat does not use and drop the system turn it
 	// keeps inside messages. The two probes are exclusive by construction.
-	if upstreamSpeaksClaude || bodySpeaksOpenAIChat(body) || !bodySpeaksClaudeMessages(body) {
+	if upstreamSpeaksClaude || !bodySpeaksClaudeMessages(body) || bodySpeaksOpenAIChat(body) {
 		return body
 	}
 	var src map[string]any
@@ -401,6 +401,18 @@ func isMinimaxCodeProvider(provider string) bool {
 }
 
 func bodySpeaksClaudeMessages(body []byte) bool {
+	if !bytes.Contains(body, []byte(`"system"`)) &&
+		!bytes.Contains(body, []byte(`"input_schema"`)) &&
+		!bytes.Contains(body, []byte(`"tool_use"`)) &&
+		!bytes.Contains(body, []byte(`"thinking"`)) &&
+		!bytes.Contains(body, []byte(`"redacted_thinking"`)) &&
+		!bytes.Contains(body, []byte(`"server_tool_use"`)) &&
+		!bytes.Contains(body, []byte(`"tool_result"`)) &&
+		!bytes.Contains(body, []byte(`"web_search_tool_result"`)) &&
+		!bytes.Contains(body, []byte(`"document"`)) &&
+		!bytes.Contains(body, []byte(`\u`)) {
+		return false
+	}
 	var req map[string]any
 	if err := json.Unmarshal(body, &req); err != nil {
 		return false
@@ -458,6 +470,13 @@ func bodySpeaksClaudeMessages(body []byte) bool {
 func detectReaFormat(body []byte, claudeNative bool) string {
 	if claudeNative {
 		return "claude"
+	}
+	if !bytes.Contains(body, []byte(`"conversationState"`)) &&
+		!bytes.Contains(body, []byte(`"systemInstruction"`)) &&
+		!bytes.Contains(body, []byte(`"system_instruction"`)) &&
+		!bytes.Contains(body, []byte(`"input"`)) &&
+		!bytes.Contains(body, []byte(`\u`)) {
+		return "openai"
 	}
 	var m map[string]any
 	if err := json.Unmarshal(body, &m); err != nil {

@@ -3,15 +3,23 @@ package middleware
 import (
 	"9router/proxy/internal/log"
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"9router/proxy/internal/db"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/keikey"
 	"9router/proxy/internal/models"
 )
+
+// apiKeyVerifyFlight coalesces concurrent Argon2id verifications for the same
+// key + repo on cache miss so a burst of requests after TTL expiry runs at most
+// one 64 MiB KDF instead of N×64 MiB.
+var apiKeyVerifyFlight singleflight.Group
 
 // ContextKey is a custom type for context keys to avoid collisions.
 type ContextKey string
@@ -31,9 +39,11 @@ func RequireApiKey(repo *db.Repo) func(http.Handler) http.Handler {
 				return
 			}
 
-			// Validate via SQLite repository and retrieve details
+			// Validate via cache fast path; on miss, coalesce concurrent Argon2id
+			// verifications for the same key via singleflight so bursts cannot
+			// stampede memory or CPU.
 			lookup := keikey.LookupHash(apiKeyString)
-			apiKeyObj, fromCache, err := resolveApiKey(r.Context(), repo, lookup, apiKeyString)
+			apiKeyObj, err := authenticateApiKey(r.Context(), repo, lookup, apiKeyString)
 			if err != nil {
 				log.Error("auth", "DB lookup error", "error", err)
 				handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Internal server error")
@@ -42,19 +52,6 @@ func RequireApiKey(repo *db.Repo) func(http.Handler) http.Handler {
 			if apiKeyObj == nil {
 				handlerutil.WriteJSONError(w, http.StatusUnauthorized, "Invalid API key.")
 				return
-			}
-
-			// Only run Argon2id on cache miss; entries only enter the 5s cache
-			// after passing verifyApiKey, avoiding 64 MiB KDF per cached request.
-			if !fromCache {
-				if !verifyApiKey(apiKeyString, apiKeyObj) {
-					handlerutil.WriteJSONError(w, http.StatusUnauthorized, "Invalid API key.")
-					return
-				}
-				if lookup != "" {
-					cachedCopy := *apiKeyObj
-					keikey.DefaultAuthCache().Set(lookup, &cachedCopy)
-				}
 			}
 
 			if apiKeyObj.IsActive != 1 {
@@ -86,6 +83,59 @@ func RequireApiKey(repo *db.Repo) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+func authenticateApiKey(ctx context.Context, repo *db.Repo, lookup, plaintext string) (*models.APIKey, error) {
+	if cached, ok := keikey.DefaultAuthCache().Get(lookup); ok {
+		if k, ok := cached.(*models.APIKey); ok && k != nil {
+			cp := *k
+			return &cp, nil
+		}
+	}
+	if lookup == "" {
+		apiKeyObj, _, err := resolveApiKey(ctx, repo, lookup, plaintext)
+		if err != nil || apiKeyObj == nil {
+			return nil, err
+		}
+		if !verifyApiKey(plaintext, apiKeyObj) {
+			return nil, nil
+		}
+		return apiKeyObj, nil
+	}
+	flightKey := fmt.Sprintf("%p:%s", repo, lookup)
+	v, err, _ := apiKeyVerifyFlight.Do(flightKey, func() (any, error) {
+		if cached, ok := keikey.DefaultAuthCache().Get(lookup); ok {
+			if k, ok := cached.(*models.APIKey); ok && k != nil {
+				cp := *k
+				return &cp, nil
+			}
+		}
+		// Capture cache generation before DB lookup + Argon2id so a concurrent
+		// key revocation/edit cannot be overwritten by this in-flight verify.
+		genBefore := keikey.DefaultAuthCache().Gen()
+		// Use a detached timeout so one caller cancelling mid-KDF does not abort
+		// sibling callers coalesced on the same key.
+		lookupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		apiKeyObj, fromCache, err := resolveApiKey(lookupCtx, repo, lookup, plaintext)
+		if err != nil || apiKeyObj == nil {
+			return nil, err
+		}
+		if !fromCache {
+			if !verifyApiKey(plaintext, apiKeyObj) {
+				return nil, nil
+			}
+			cachedCopy := *apiKeyObj
+			keikey.DefaultAuthCache().SetIfGen(lookup, &cachedCopy, genBefore)
+		}
+		return apiKeyObj, nil
+	})
+	if err != nil || v == nil {
+		return nil, err
+	}
+	k := v.(*models.APIKey)
+	cp := *k
+	return &cp, nil
 }
 
 // resolveApiKey finds the row for an incoming key. Since issue #199 the

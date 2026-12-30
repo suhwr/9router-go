@@ -2,7 +2,6 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -109,17 +108,15 @@ func (r *Repo) GetProviderLimits(ctx context.Context, nodeID string) (ProviderLi
 	if r == nil || r.db == nil || nodeID == "" {
 		return ProviderLimits{}, nil
 	}
-	var limits ProviderLimits
-	err := scanProviderLimits(r.db.QueryRowContext(ctx,
-		`SELECT `+providerLimitColumns+` FROM providerNodes WHERE id = ? LIMIT 1`, nodeID,
-	).Scan, &limits)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ProviderLimits{}, nil
+	if snap := r.providerLimitsCache.Load(); snap != nil && time.Since(snap.builtAt) < providerNodesCacheTTL {
+		return snap.byID[nodeID], nil
 	}
+	byID, err := r.ListProviderLimits(ctx)
 	if err != nil {
 		return ProviderLimits{}, fmt.Errorf("get provider limits %s: %w", nodeID, err)
 	}
-	return limits, nil
+	r.providerLimitsCache.Store(&providerLimitsSnapshot{builtAt: time.Now(), byID: byID})
+	return byID[nodeID], nil
 }
 
 func (r *Repo) ListProviderLimits(ctx context.Context) (map[string]ProviderLimits, error) {
@@ -195,5 +192,6 @@ func (r *Repo) SetProviderLimits(ctx context.Context, nodeID string, limits Prov
 	if n, err := res.RowsAffected(); err == nil && n == 0 {
 		return ErrNoSuchProviderNode
 	}
+	r.invalidateProviderNodesCache()
 	return nil
 }

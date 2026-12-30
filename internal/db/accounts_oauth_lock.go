@@ -82,6 +82,9 @@ func readTimestampField(raw map[string]any, key string) (time.Time, bool) {
 // ConnectionOAuthLockUntil reads the OAuth rejection cooldown a connection
 // carries in its data blob, failing open on a missing or malformed value.
 func ConnectionOAuthLockUntil(rawData string) (time.Time, bool) {
+	if !strings.Contains(rawData, "oauthLockedUntil") {
+		return time.Time{}, false
+	}
 	raw, ok := parseConnData(rawData)
 	if !ok {
 		return time.Time{}, false
@@ -97,6 +100,9 @@ func ConnectionOAuthLockUntil(rawData string) (time.Time, bool) {
 // Missing or malformed values fail open (false) so a corrupt blob never
 // takes routing down.
 func ConnectionRequiresReauth(rawData string) bool {
+	if !strings.Contains(rawData, providers.StatusReauthRequired) {
+		return false
+	}
 	raw, ok := parseConnData(rawData)
 	if !ok {
 		return false
@@ -113,6 +119,9 @@ func ConnectionRequiresReauth(rawData string) bool {
 // account-ban lockout and a quota cache stay binding, because waiting those
 // out cannot help — the upstream answer is already known.
 func ConnectionIgnoresRateLimit(rawData string) bool {
+	if !strings.Contains(rawData, "ignoreRateLimit") {
+		return false
+	}
 	raw, ok := parseConnData(rawData)
 	if !ok {
 		return false
@@ -126,6 +135,9 @@ func ConnectionIgnoresRateLimit(rawData string) bool {
 // must bypass exactly that park asks a narrower question than
 // ConnectionBlockedUntil.
 func ConnectionAccountCooldownUntil(rawData string) (time.Time, bool) {
+	if !strings.Contains(rawData, "rateLimitedUntil") {
+		return time.Time{}, false
+	}
 	raw, ok := parseConnData(rawData)
 	if !ok {
 		return time.Time{}, false
@@ -144,6 +156,11 @@ func ConnectionAccountCooldownUntil(rawData string) (time.Time, bool) {
 // operator can flag through ignoreRateLimit), which keeps the bypass from
 // leaking into callers nobody wrote it for.
 func ConnectionBlockedUntil(rawData string) (time.Time, bool) {
+	if !strings.Contains(rawData, "rateLimitedUntil") &&
+		!strings.Contains(rawData, "oauthLockedUntil") &&
+		!strings.Contains(rawData, "accountLockedUntil") {
+		return time.Time{}, false
+	}
 	raw, ok := parseConnData(rawData)
 	if !ok {
 		return time.Time{}, false
@@ -162,6 +179,9 @@ func ConnectionBlockedUntil(rawData string) (time.Time, bool) {
 // connection carries in its data blob, failing open on a missing or malformed
 // value.
 func ConnectionAccountLockUntil(rawData string) (time.Time, bool) {
+	if !strings.Contains(rawData, "accountLockedUntil") {
+		return time.Time{}, false
+	}
 	raw, ok := parseConnData(rawData)
 	if !ok {
 		return time.Time{}, false
@@ -335,6 +355,11 @@ func (r *Repo) RecordConnectionAccountBanFailure(ctx context.Context, connID str
 func (r *Repo) ClearConnectionAccountBanLock(connID string) error {
 	if connID == "" {
 		return nil
+	}
+	if snap, ok := r.loadConnectionsSnapshot(); ok {
+		if h, found := snap.health[connID]; found && h.cleanBanLock {
+			return nil
+		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err := r.db.ExecContext(context.Background(),

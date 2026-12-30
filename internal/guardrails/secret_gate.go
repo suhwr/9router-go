@@ -31,7 +31,31 @@ var secretGateLiterals = func() [][]byte {
 // reports false on bytes the secrets detectors would match; it may report
 // true on bytes they would not.
 func HasSecretShape(raw []byte) bool {
-	lowered := bytes.ToLower(raw)
+	if len(raw) == 0 {
+		return false
+	}
+	var lowered []byte
+	var stackBuf [4096]byte
+	if len(raw) <= len(stackBuf) {
+		asciiOnly := true
+		buf := stackBuf[:len(raw)]
+		for i, c := range raw {
+			if c >= 0x80 {
+				asciiOnly = false
+				break
+			}
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			buf[i] = c
+		}
+		if asciiOnly {
+			lowered = buf
+		}
+	}
+	if lowered == nil {
+		lowered = bytes.ToLower(raw)
+	}
 	for _, literal := range secretGateLiterals {
 		if bytes.Contains(lowered, literal) {
 			return true

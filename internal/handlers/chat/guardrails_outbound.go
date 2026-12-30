@@ -17,11 +17,18 @@ import (
 	"9router/proxy/internal/translator"
 )
 
+func (h *ChatHandler) policyStore() guardrails.PolicyStore {
+	h.guardrailStoreOnce.Do(func() {
+		h.guardrailStore = guardrails.NewCachedStore(h.Repo.RawDB(), h.Repo.GuardrailPoliciesEpoch)
+	})
+	return h.guardrailStore
+}
+
 func (h *ChatHandler) resolveGuardrailEngine(ctx context.Context, target guardrails.Target) *guardrails.Engine {
 	if h == nil || h.Repo == nil {
 		return nil
 	}
-	engine, err := guardrails.ResolveForRequest(ctx, guardrails.NewStore(h.Repo.RawDB()), target)
+	engine, err := guardrails.ResolveForRequest(ctx, h.policyStore(), target)
 	if err != nil || engine == nil || !engine.Enabled() {
 		return nil
 	}
@@ -34,7 +41,7 @@ func (h *ChatHandler) scanDispatchBody(ctx context.Context, provider, model stri
 	if h == nil || h.Repo == nil {
 		return ctx, body, nil
 	}
-	ctx, body, blocked := guardrails.ScanDispatch(ctx, guardrails.NewStore(h.Repo.RawDB()),
+	ctx, body, blocked := guardrails.ScanDispatch(ctx, h.policyStore(),
 		h.guardrailAuditFor(guardrails.DirectionInbound), h.guardrailSwitch(), guardrailTarget(ctx, provider, model), body)
 	if blocked {
 		return ctx, body, guardrailBlockedError()

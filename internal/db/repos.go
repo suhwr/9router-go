@@ -5,6 +5,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"9router/proxy/internal/models"
+	"9router/proxy/internal/providers"
 )
 
 // Repo wraps the SQLite handle and groups all persistence queries.
@@ -18,7 +21,8 @@ import (
 //	combos.go         combos
 //	aliases.go        kv scopes: modelAliases, customModels
 type Repo struct {
-	db *sql.DB
+	db     *sql.DB
+	epochs *TableEpochs
 
 	// activePoolIDs caches ActivePoolIDs. It lives on the Repo rather than in
 	// package state because the answer belongs to one database: two Repos over
@@ -89,7 +93,55 @@ type Repo struct {
 	blockedIPsMu sync.Mutex
 	blockedIPs   map[string]struct{}
 	blockedIPsAt time.Time
+	// vaultOpenCache caches content-addressed AES-GCM decrypted slot payloads
+	// keyed by (connID, slot, wrappedDEK, ciphertext). Any ciphertext mutation
+	// in SQLite misses automatically and fails closed through OpenWithAAD;
+	// SetVault clears the map on key rotation or disable.
+	vaultOpenMu    sync.RWMutex
+	vaultOpenCache map[vaultSlotKey]string
+	// providerNodesCache and providerLimitsCache cache read-mostly providerNodes
+	// metadata and rate/quota limits on the request hot path. Every node write
+	// invalidates both snapshots immediately.
+	providerNodesCache  atomic.Pointer[providerNodesSnapshot]
+	providerLimitsCache atomic.Pointer[providerLimitsSnapshot]
+	// Epoch-tracked hot-path caches (active when db was opened via openSQLite
+	// with TableEpochs). Every mutation to the tracked table — including raw
+	// SQL execs and committed transactions — bumps the atomic epoch immediately.
+	settingsRawRow   atomic.Pointer[cachedSettingsRow]
+	connSnapCache    atomic.Pointer[providerConnsSnapshot]
+	deprecationsSnap atomic.Pointer[deprecationsSnapshot]
+	modelAccessMu    sync.RWMutex
+	modelAccessEp    uint64
+	modelAccessAt    int64
+	modelAccessMap   map[string][]string
 }
+
+type vaultSlotKey struct {
+	id         string
+	slot       string
+	wrappedDEK string
+	ciphertext string
+}
+
+const vaultOpenCacheMaxEntries = 512
+
+type providerNodesSnapshot struct {
+	builtAt   time.Time
+	byPrefix  map[string]providerNodeEntry
+	prefixMap map[string]string
+}
+
+type providerNodeEntry struct {
+	node models.ProviderNode
+	data *ProviderNodeData
+}
+
+type providerLimitsSnapshot struct {
+	builtAt time.Time
+	byID    map[string]ProviderLimits
+}
+
+var providerNodesCacheTTL = 5 * time.Second
 
 type keyUsageDelta struct {
 	count      int
@@ -111,9 +163,46 @@ type cachedRawSettings struct {
 
 func nowUTC() string { return time.Now().UTC().Format(time.RFC3339) }
 
+type cachedSettingsRow struct {
+	epoch    uint64
+	loadedAt int64
+	exists   bool
+	raw      string
+}
+
+type connHealthMeta struct {
+	cleanRateLimit bool
+	cleanBanLock   bool
+	hasBackoff     bool
+	modelLocks     map[string]struct{}
+}
+
+type providerConnsSnapshot struct {
+	epoch    uint64
+	loadedAt int64
+	all      []*models.ProviderConnection
+	active   []*models.ProviderConnection
+	byID     map[string]*models.ProviderConnection
+	byProv   map[string][]*models.ProviderConnection
+	activeBy map[string][]*models.ProviderConnection
+	health   map[string]connHealthMeta
+}
+
+type deprecationsSnapshot struct {
+	epoch    uint64
+	loadedAt int64
+	byKey    map[string]providers.ModelDeprecation
+	badKeys  map[string]struct{}
+}
+
+const epochCacheSafetyTTL = int64(5 * time.Second)
+
 // NewRepo creates a new repository instance using the provided SQL database connection.
 func NewRepo(db *sql.DB) *Repo {
-	return &Repo{db: db}
+	return &Repo{
+		db:     db,
+		epochs: lookupDBEpochs(db),
+	}
 }
 
 func (r *Repo) RawDB() *sql.DB {

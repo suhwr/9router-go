@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
 )
@@ -57,26 +58,19 @@ type UsageBundleWrite struct {
 	DetailData []byte
 }
 
-func (r *Repo) WriteUsageBundle(b UsageBundleWrite) error {
+func (r *Repo) prepareBundleDetail(b UsageBundleWrite) ([]byte, error) {
 	detail := b.DetailData
 	if b.DetailID != "" && r.sealingEnabled() {
 		sealed, err := r.sealFields(detailPurpose, string(b.DetailData), detailSecretFields)
 		if err != nil {
-			return fmt.Errorf("request detail %s: %w", b.DetailID, err)
+			return nil, fmt.Errorf("request detail %s: %w", b.DetailID, err)
 		}
 		detail = []byte(sealed)
 	}
-	tx, err := r.db.Begin()
-	if err != nil {
-		return fmt.Errorf("begin usage bundle: %w", err)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
+	return detail, nil
+}
 
+func writeUsageBundleTx(tx *sql.Tx, b UsageBundleWrite, detail []byte) error {
 	timestamp := time.Now().UTC().Format(time.RFC3339)
 	if _, err := tx.Exec(
 		`INSERT INTO usageHistory (timestamp, provider, model, connectionId, apiKey, clientKey, endpoint, promptTokens, completionTokens, cost, status, tokens, meta, tags, sessionTag)
@@ -111,9 +105,88 @@ func (r *Repo) WriteUsageBundle(b UsageBundleWrite) error {
 			return fmt.Errorf("insert request detail %s: %w", b.DetailID, err)
 		}
 	}
+	return nil
+}
 
+func (r *Repo) WriteUsageBundle(b UsageBundleWrite) error {
+	detail, err := r.prepareBundleDetail(b)
+	if err != nil {
+		return err
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin usage bundle: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	if err := writeUsageBundleTx(tx, b, detail); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit usage bundle: %w", err)
+	}
+	committed = true
+	return nil
+}
+
+// WriteUsageBundles writes a batch of usage bundles inside a single SQLite
+// transaction to amortize fsync/WAL commit overhead under high throughput.
+// If the batch transaction fails, it falls back to per-bundle writes so one
+// malformed bundle never discards healthy sibling rows.
+func (r *Repo) WriteUsageBundles(bundles []UsageBundleWrite) error {
+	if len(bundles) == 0 {
+		return nil
+	}
+	if len(bundles) == 1 {
+		return r.WriteUsageBundle(bundles[0])
+	}
+	details := make([][]byte, len(bundles))
+	for i, b := range bundles {
+		d, err := r.prepareBundleDetail(b)
+		if err != nil {
+			// Fall back to individual writes so valid bundles still land.
+			var firstErr error
+			for _, item := range bundles {
+				if wErr := r.WriteUsageBundle(item); wErr != nil && firstErr == nil {
+					firstErr = wErr
+				}
+			}
+			return firstErr
+		}
+		details[i] = d
+	}
+
+	tx, err := r.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin usage bundle batch: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	for i, b := range bundles {
+		if err := writeUsageBundleTx(tx, b, details[i]); err != nil {
+			_ = tx.Rollback()
+			committed = true
+			var firstErr error
+			for _, item := range bundles {
+				if wErr := r.WriteUsageBundle(item); wErr != nil && firstErr == nil {
+					firstErr = wErr
+				}
+			}
+			return firstErr
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit usage bundle batch: %w", err)
 	}
 	committed = true
 	return nil

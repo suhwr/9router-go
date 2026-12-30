@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"bytes"
 	"context"
 	crand "crypto/rand"
 	"encoding/hex"
@@ -314,129 +315,146 @@ func (h *ChatHandler) logUsage(ctx context.Context, info *UsageLogInfo, usage *t
 			_ = compressionRepo.InsertCompressionAnalytics(context.Background(), compressionRec)
 		})
 	}
-	var openaiReq translator.OpenAIRequest
-	_ = json.Unmarshal(requestBody, &openaiReq)
-	tools := detection.ExtractToolCallsFromOpenAIMessages(openaiReq.Messages)
-	findings := detection.DetectLoops(tools, "")
-	// A body the caller asked to omit is never captured into the row — the
-	// extraction is skipped, not run and redacted. The response capture above
-	// stays: deriveUsageEvidence reads it for the accounting metadata the
-	// usageHistory row stores, and only the detail row's body field drops it.
-	var reqMsgs []loggedMessage
-	if !omit.omitRequest {
-		reqMsgs = extractMessagesForLogging(openaiReq.Messages)
-	}
-	var loopWarning string
-
-	// The five base keys are always stored, zero included; the rest stay zero
-	// unless the upstream or the compressor reported them, which the omitzero
-	// tags turn into absence — the same shape the map's conditional inserts gave.
-	tokensMap := requestDetailTokens{
-		PromptTokens:          usage.PromptTokens,
-		CompletionTokens:      usage.CompletionTokens,
-		CachedTokens:          cachedTokens,
-		CacheCreationInTokens: cacheCreationTokens,
-		ReasoningTokens:       usage.ReasoningTokens(),
-	}
-	tokensMap.CacheCreation5mIn = usage.CacheCreation5mInputTokens
-	tokensMap.CacheCreation1hIn = usage.CacheCreation1hInputTokens
-	if info.SavedTokens > 0 {
-		tokensMap.OriginalInputTokens = info.OriginalInputTokens
-		tokensMap.CompressedInputTokens = info.OriginalInputTokens - info.SavedTokens
-		tokensMap.SavedTokens = info.SavedTokens
-		tokensMap.SavedPercent = info.SavedPercent
-	}
-
-	startedAtUsage := info.StartedAt
-	if startedAtUsage.IsZero() {
-		startedAtUsage = now.Add(-time.Duration(latencyMs) * time.Millisecond)
-	}
-
-	row := requestDetailRow{
-		ID:             reqID,
-		Provider:       info.Provider,
-		Model:          info.Model,
-		RequestedModel: info.RequestedModel,
-		ConnectionID:   info.ConnectionID,
-		ConnName:       info.ConnName,
-		ConnEmail:      info.ConnEmail,
-		Account:        info.AccountLabel(),
-		APIKey:         maskAPIKey(info.APIKey),
-		Combo:          info.ComboName,
-		Protocol:       info.Protocol,
-		CacheSource:    info.CacheSource,
-		Status:         "success",
-		Timestamp:      now.Format("2006-01-02T15:04:05.000Z"),
-		StartedAt:      startedAtUsage.Format("2006-01-02T15:04:05.000Z"),
-		EndedAt:        now.Format("2006-01-02T15:04:05.000Z"),
-		Latency:        requestDetailLatency{Ttft: ttftMs, Total: latencyMs},
-		Tokens:         tokensMap,
-		Cost:           cost,
-		Response:       requestDetailResponse{Content: collapseOversizedDataURLForLog(respContent)},
-	}
-	row.Request.Messages = reqMsgs
-	// The header may only narrow the operator's mode — shouldLogRequestDetail
-	// still decides whether this row exists — so the row keeps its accounting
-	// fields and each omitted body is replaced by the marker the dashboard's
-	// payload view shows.
-	if omit.omitRequest {
-		row.Request.Messages = []loggedMessage{{Content: omitMarker}}
-	}
-	if omit.omitResponse {
-		row.Response.Content = omitMarker
-	}
-	if len(findings) > 0 {
-		row.Anomalies = findings
-		loopWarning = findings[0].Message
-	}
-	if rec := FallbackAttemptRecorderFrom(ctx); rec != nil {
-		if attempts := rec.Snapshot(); len(attempts) > 0 {
-			row.Attempts = attempts
-		}
-		if decision := rec.RouteDecision(info, "success", http.StatusOK, latencyMs); len(decision) > 0 {
-			row.Decision = decision
-		}
-	}
-	// The settings read decides the row's fate: the mask runs only when a row
-	// will actually be written, so "off"/"errors_only" on a success pays no
-	// scan for a payload that is never stored. Tail sampling narrows the same
-	// decision on a success: a fast trace survives only by the sample rate.
-	// The row goes to disk, so a credential the client pasted is masked out
-	// of it before the write.
 	logDetail := h.shouldLogRequestDetail(ctx, false) && h.keepSampledTrace(ctx, latencyMs)
-	reqData, err := json.Marshal(row)
-	if err != nil {
-		log.Error("usage", "marshal request detail failed", "error", err)
-		return
-	}
-	if logDetail {
-		if masked, changed := redactStoredDetailBytes(reqData); changed {
-			reqData = masked
+	mayHaveTools := bytes.Contains(requestBody, []byte(`"tool_calls"`)) ||
+		bytes.Contains(requestBody, []byte(`"tool_use"`)) ||
+		bytes.Contains(requestBody, []byte(`"tool_result"`))
+
+	var findings []detection.LoopFinding
+	var loopWarning string
+	var parsedReq *translator.OpenAIRequest
+	if mayHaveTools {
+		var openaiReq translator.OpenAIRequest
+		_ = json.Unmarshal(requestBody, &openaiReq)
+		parsedReq = &openaiReq
+		tools := detection.ExtractToolCallsFromOpenAIMessages(openaiReq.Messages)
+		findings = detection.DetectLoops(tools, "")
+		if len(findings) > 0 {
+			loopWarning = findings[0].Message
 		}
-	}
-	// Only the write leaves.
-	if logDetail {
-		bundle.DetailID, bundle.DetailData = reqID, reqData
 	}
 
-	// Enqueued here, after the detail fields are set: the async worker runs a
-	// job inline when the writer is in synchronous mode (tests, and the
-	// deploy-time switch), so a bundle enqueued earlier would land without the
-	// detail row beside it.
-	enqueueUsageWrite(func() {
-		if repo == nil {
-			return
+	var detailRow *requestDetailRow
+	var rawReqBodyForDetail []byte
+	if logDetail {
+		// The five base keys are always stored, zero included; the rest stay zero
+		// unless the upstream or the compressor reported them, which the omitzero
+		// tags turn into absence — the same shape the map's conditional inserts gave.
+		tokensMap := requestDetailTokens{
+			PromptTokens:          usage.PromptTokens,
+			CompletionTokens:      usage.CompletionTokens,
+			CachedTokens:          cachedTokens,
+			CacheCreationInTokens: cacheCreationTokens,
+			ReasoningTokens:       usage.ReasoningTokens(),
 		}
-		if err := repo.WriteUsageBundle(*bundle); err != nil {
-			log.Error("usage", "insert failed", "error", err)
+		tokensMap.CacheCreation5mIn = usage.CacheCreation5mInputTokens
+		tokensMap.CacheCreation1hIn = usage.CacheCreation1hInputTokens
+		if info.SavedTokens > 0 {
+			tokensMap.OriginalInputTokens = info.OriginalInputTokens
+			tokensMap.CompressedInputTokens = info.OriginalInputTokens - info.SavedTokens
+			tokensMap.SavedTokens = info.SavedTokens
+			tokensMap.SavedPercent = info.SavedPercent
 		}
-	})
 
-	dailyProvider, dailyModel, dailyEndpoint := info.Provider, info.Model, info.Endpoint
-	dailyConn, dailyAPIKey := info.ConnectionID, info.APIKey
-	dailyPrompt, dailyCompletion, dailyCached := usage.PromptTokens, usage.CompletionTokens, cachedTokens
-	enqueueUsageWrite(func() {
-		h.upsertDailyUsage(dailyProvider, dailyModel, dailyEndpoint, dailyConn, dailyAPIKey, dailyPrompt, dailyCompletion, dailyCached, cost)
+		startedAtUsage := info.StartedAt
+		if startedAtUsage.IsZero() {
+			startedAtUsage = now.Add(-time.Duration(latencyMs) * time.Millisecond)
+		}
+
+		row := &requestDetailRow{
+			ID:             reqID,
+			Provider:       info.Provider,
+			Model:          info.Model,
+			RequestedModel: info.RequestedModel,
+			ConnectionID:   info.ConnectionID,
+			ConnName:       info.ConnName,
+			ConnEmail:      info.ConnEmail,
+			Account:        info.AccountLabel(),
+			APIKey:         maskAPIKey(info.APIKey),
+			Combo:          info.ComboName,
+			Protocol:       info.Protocol,
+			CacheSource:    info.CacheSource,
+			Status:         "success",
+			Timestamp:      now.Format("2006-01-02T15:04:05.000Z"),
+			StartedAt:      startedAtUsage.Format("2006-01-02T15:04:05.000Z"),
+			EndedAt:        now.Format("2006-01-02T15:04:05.000Z"),
+			Latency:        requestDetailLatency{Ttft: ttftMs, Total: latencyMs},
+			Tokens:         tokensMap,
+			Cost:           cost,
+			Response:       requestDetailResponse{Content: respContent},
+		}
+		if omit.omitRequest {
+			row.Request.Messages = []loggedMessage{{Content: omitMarker}}
+		} else if parsedReq != nil {
+			row.Request.Messages = extractMessagesForLogging(parsedReq.Messages)
+		} else {
+			rawReqBodyForDetail = requestBody
+		}
+		if omit.omitResponse {
+			row.Response.Content = omitMarker
+		}
+		if len(findings) > 0 {
+			row.Anomalies = findings
+		}
+		if rec := FallbackAttemptRecorderFrom(ctx); rec != nil {
+			if attempts := rec.Snapshot(); len(attempts) > 0 {
+				row.Attempts = attempts
+			}
+			if decision := rec.RouteDecision(info, "success", http.StatusOK, latencyMs); len(decision) > 0 {
+				row.Decision = decision
+			}
+		}
+		detailRow = row
+	}
+
+	// Marshal, collapse oversized data URLs, and apply secret/PII redaction
+	// inside the batched usage worker so the client HTTP response finishes
+	// without waiting on detail-row encoding and SQLite commits are amortized
+	// across up to 128 bundles + 1 daily upsert per transaction.
+	omitResp := omit.omitResponse
+	dailyDelta := &dailyUsageDelta{
+		provider:         info.Provider,
+		model:            info.Model,
+		endpoint:         info.Endpoint,
+		connectionID:     info.ConnectionID,
+		apiKey:           info.APIKey,
+		promptTokens:     usage.PromptTokens,
+		completionTokens: usage.CompletionTokens,
+		cachedTokens:     cachedTokens,
+		cost:             cost,
+	}
+	enqueueUsageBundle(usageBundleTask{
+		repo:    repo,
+		handler: h,
+		daily:   dailyDelta,
+		build: func() (db.UsageBundleWrite, bool) {
+			if repo == nil {
+				return db.UsageBundleWrite{}, false
+			}
+			b := *bundle
+			if detailRow != nil {
+				if rawReqBodyForDetail != nil {
+					var openaiReq translator.OpenAIRequest
+					_ = json.Unmarshal(rawReqBodyForDetail, &openaiReq)
+					detailRow.Request.Messages = extractMessagesForLogging(openaiReq.Messages)
+				}
+				if !omitResp {
+					if s, ok := detailRow.Response.Content.(string); ok {
+						detailRow.Response.Content = collapseOversizedDataURLForLog(s)
+					}
+				}
+				reqData, err := json.Marshal(detailRow)
+				if err != nil {
+					log.Error("usage", "marshal request detail failed", "error", err)
+					return db.UsageBundleWrite{}, false
+				}
+				if masked, changed := redactStoredDetailBytes(reqData); changed {
+					reqData = masked
+				}
+				b.DetailID, b.DetailData = reqID, reqData
+			}
+			return b, true
+		},
 	})
 
 	usagetracker.GetTracker().PushRecent(usagetracker.RecentRequest{

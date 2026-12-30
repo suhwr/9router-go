@@ -382,7 +382,7 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 		}
 		return middleware.Limits{RPM: d.RPM, TPM: d.TPM, Concurrency: d.Concurrency}
 	}
-	guardrailStore := guardrails.NewStore(repo.RawDB())
+	guardrailStore := guardrails.NewCachedStore(repo.RawDB(), repo.GuardrailPoliciesEpoch)
 	// One switch for both taps. It reads the settings row through the request's
 	// holder — one read per request shared with every other settings reader —
 	// and buys an operator an off switch that does not require deleting their

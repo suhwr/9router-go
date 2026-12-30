@@ -102,8 +102,12 @@ func openSQLite(path string) (*sql.DB, error) {
 	// borrows one connection from the pool, while the driver applies every
 	// `_pragma` to each connection it opens (issue #139). The connector wraps
 	// the modernc driver with the per-connection prepared-statement cache
-	// (stmt_cache.go) so repeat statements are not re-parsed per call.
-	db := sql.OpenDB(&stmtCacheConnector{inner: &sqlite.Driver{}, dsn: sqliteDSN(path)})
+	// (stmt_cache.go) so repeat statements are not re-parsed per call, and
+	// tracks per-table write epochs so read-mostly caches stay consistent even
+	// across direct SQL mutations.
+	epochs := &TableEpochs{}
+	db := sql.OpenDB(&stmtCacheConnector{inner: &sqlite.Driver{}, dsn: sqliteDSN(path), epochs: epochs})
+	registerDBEpochs(db, epochs)
 
 	// Persistent database-level PRAGMA: journal_mode is written to the
 	// database file header.

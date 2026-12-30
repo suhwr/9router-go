@@ -2,6 +2,7 @@ package keikey
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"9router/proxy/internal/models"
@@ -12,8 +13,10 @@ import (
 const (
 	// CacheCapacity bounds the number of cached verifications.
 	CacheCapacity = 256
-	// CacheTTL is how long a verification stays valid.
-	CacheTTL = 5 * time.Second
+	// CacheTTL is how long a verification stays valid. Mutations (delete,
+	// toggle, rotate, update) clear the cache immediately via Clear(), and
+	// expiry is still checked on every request.
+	CacheTTL = 60 * time.Second
 )
 
 type entry struct {
@@ -22,14 +25,26 @@ type entry struct {
 }
 
 // Cache is a bounded, TTL'd verification cache keyed by LookupHash.
-// It is safe for concurrent use.
+// It is safe for concurrent use; reads take a shared RLock on the fast path.
 type Cache struct {
-	mu      sync.Mutex
+	mu      sync.RWMutex
+	gen     atomic.Uint64
 	entries map[string]entry
 	ttl     time.Duration
 	max     int
 	// order preserves insertion order so eviction drops the oldest entry.
 	order []string
+}
+
+// Gen returns the monotonic invalidation generation of this cache. Callers
+// that run an expensive KDF (Argon2id) before populating the cache capture
+// Gen() beforehand and use SetIfGen so a concurrent revoke/delete/update can
+// never be overwritten by an in-flight verification.
+func (c *Cache) Gen() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.gen.Load()
 }
 
 // NewCache returns a cache with the given TTL and capacity. Non-positive
@@ -53,14 +68,19 @@ func (c *Cache) Get(lookupHash string) (any, bool) {
 	if c == nil || lookupHash == "" {
 		return nil, false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	now := time.Now()
+	c.mu.RLock()
 	e, ok := c.entries[lookupHash]
+	c.mu.RUnlock()
 	if !ok {
 		return nil, false
 	}
-	if time.Now().After(e.expires) {
-		c.removeLocked(lookupHash)
+	if now.After(e.expires) {
+		c.mu.Lock()
+		if cur, still := c.entries[lookupHash]; still && time.Now().After(cur.expires) {
+			c.removeLocked(lookupHash)
+		}
+		c.mu.Unlock()
 		return nil, false
 	}
 	return e.key, true
@@ -79,12 +99,31 @@ func (c *Cache) Set(lookupHash string, key any) {
 	c.evictLocked()
 }
 
+// SetIfGen stores key only when no Clear or InvalidateByID occurred since
+// expectedGen was sampled.
+func (c *Cache) SetIfGen(lookupHash string, key any, expectedGen uint64) bool {
+	if c == nil || lookupHash == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gen.Load() != expectedGen {
+		return false
+	}
+	if _, exists := c.entries[lookupHash]; !exists {
+		c.order = append(c.order, lookupHash)
+	}
+	c.entries[lookupHash] = entry{key: key, expires: time.Now().Add(c.ttl)}
+	c.evictLocked()
+	return true
+}
+
 func (c *Cache) Len() int {
 	if c == nil {
 		return 0
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	return len(c.entries)
 }
 
@@ -96,6 +135,7 @@ func (c *Cache) Clear() {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.gen.Add(1)
 	clear(c.entries)
 	c.order = c.order[:0]
 }
@@ -143,6 +183,7 @@ func (c *Cache) InvalidateByID(apiKeyID string) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.gen.Add(1)
 	for lookup, e := range c.entries {
 		row, ok := e.key.(*models.APIKey)
 		if ok && row.ID == apiKeyID {

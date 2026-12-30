@@ -142,7 +142,36 @@ func dropDailyUsageMemo() {
 	dailyUsageMemoAt = time.Time{}
 }
 
+type dailyUsageDelta struct {
+	provider         string
+	model            string
+	endpoint         string
+	connectionID     string
+	apiKey           string
+	promptTokens     int
+	completionTokens int
+	cachedTokens     int
+	cost             float64
+}
+
 func (h *ChatHandler) upsertDailyUsage(provider, model, endpoint, connectionID, apiKey string, promptTokens, completionTokens, cachedTokens int, cost float64) {
+	h.upsertDailyUsageBatch([]dailyUsageDelta{{
+		provider:         provider,
+		model:            model,
+		endpoint:         endpoint,
+		connectionID:     connectionID,
+		apiKey:           apiKey,
+		promptTokens:     promptTokens,
+		completionTokens: completionTokens,
+		cachedTokens:     cachedTokens,
+		cost:             cost,
+	}})
+}
+
+func (h *ChatHandler) upsertDailyUsageBatch(items []dailyUsageDelta) {
+	if len(items) == 0 {
+		return
+	}
 	dailyUsageMu.Lock()
 	defer dailyUsageMu.Unlock()
 
@@ -152,126 +181,138 @@ func (h *ChatHandler) upsertDailyUsage(provider, model, endpoint, connectionID, 
 		return
 	}
 
-	data.Requests++ // byApiKey
-	data.PromptTokens += promptTokens
-	data.CompletionTokens += completionTokens
-	data.CachedTokens += cachedTokens
-	data.Cost += cost
+	for _, it := range items {
+		provider := it.provider
+		model := it.model
+		endpoint := it.endpoint
+		connectionID := it.connectionID
+		apiKey := it.apiKey
+		promptTokens := it.promptTokens
+		completionTokens := it.completionTokens
+		cachedTokens := it.cachedTokens
+		cost := it.cost
 
-	data.TotalPromptTokens += promptTokens
-	data.TotalCompletionToken += completionTokens
-	data.TotalRequests++
+		data.Requests++ // byApiKey
+		data.PromptTokens += promptTokens
+		data.CompletionTokens += completionTokens
+		data.CachedTokens += cachedTokens
+		data.Cost += cost
 
-	// byProvider
-	if data.ByProvider == nil {
-		data.ByProvider = make(map[string]dailyUsageBucket)
-	}
-	pp := data.ByProvider[provider]
-	pp.Requests++ // byApiKey
-	pp.PromptTokens += promptTokens
-	pp.CompletionTokens += completionTokens
-	pp.CachedTokens += cachedTokens
-	pp.Cost += cost
-	data.ByProvider[provider] = pp
+		data.TotalPromptTokens += promptTokens
+		data.TotalCompletionToken += completionTokens
+		data.TotalRequests++
 
-	// byModel
-	modelKey := model + "|" + provider
-	if data.ByModel == nil {
-		data.ByModel = make(map[string]dailyUsageModelBucket)
-	}
-	mm := data.ByModel[modelKey]
-	mm.Requests++ // byApiKey
-	mm.PromptTokens += promptTokens
-	mm.CompletionTokens += completionTokens
-	mm.CachedTokens += cachedTokens
-	mm.Cost += cost
-	if mm.RawModel == "" {
-		mm.RawModel = model
-	}
-	if mm.Provider == "" {
-		mm.Provider = provider
-	}
-	data.ByModel[modelKey] = mm
-
-	// byApiKey
-	apiKeyVal := maskAPIKey(apiKey)
-	if apiKeyVal == "" {
-		apiKeyVal = "local-no-key"
-	}
-	akKey := apiKeyVal + "|" + model + "|" + provider
-	if data.ByApiKey == nil {
-		data.ByApiKey = make(map[string]dailyUsageApiKeyBucket)
-	}
-	ak := data.ByApiKey[akKey]
-	ak.Requests++ // byApiKey
-	ak.PromptTokens += promptTokens
-	ak.CompletionTokens += completionTokens
-	ak.CachedTokens += cachedTokens
-	ak.Cost += cost
-	ak.RawModel = model
-	ak.Provider = provider
-	ak.APIKey = apiKeyVal
-	data.ByApiKey[akKey] = ak
-
-	// byEndpoint
-	epKey := endpoint + "|" + model + "|" + provider
-	if data.ByEndpoint == nil {
-		data.ByEndpoint = make(map[string]dailyUsageBucket)
-	}
-	ep := data.ByEndpoint[epKey]
-	ep.Requests++ // byApiKey
-	ep.PromptTokens += promptTokens
-	ep.CompletionTokens += completionTokens
-	ep.CachedTokens += cachedTokens
-	ep.Cost += cost
-	if ep.Endpoint == "" {
-		ep.Endpoint = endpoint
-	}
-	if ep.RawModel == "" {
-		ep.RawModel = model
-	}
-	if ep.Provider == "" {
-		ep.Provider = provider
-	}
-	data.ByEndpoint[epKey] = ep
-
-	// byAccount
-	if connectionID != "" {
-		if data.ByAccount == nil {
-			data.ByAccount = make(map[string]dailyUsageBucket)
+		// byProvider
+		if data.ByProvider == nil {
+			data.ByProvider = make(map[string]dailyUsageBucket)
 		}
-		acc := data.ByAccount[connectionID]
-		acc.Requests++ // byApiKey
-		acc.PromptTokens += promptTokens
-		acc.CompletionTokens += completionTokens
-		acc.CachedTokens += cachedTokens
-		acc.Cost += cost
-		if acc.RawModel == "" {
-			acc.RawModel = model
-		}
-		if acc.Provider == "" {
-			acc.Provider = provider
-		}
-		data.ByAccount[connectionID] = acc
-	}
+		pp := data.ByProvider[provider]
+		pp.Requests++ // byApiKey
+		pp.PromptTokens += promptTokens
+		pp.CompletionTokens += completionTokens
+		pp.CachedTokens += cachedTokens
+		pp.Cost += cost
+		data.ByProvider[provider] = pp
 
-	// providers (legacy nested format)
-	if data.Providers == nil {
-		data.Providers = make(map[string]dailyUsageProviderBlock)
+		// byModel
+		modelKey := model + "|" + provider
+		if data.ByModel == nil {
+			data.ByModel = make(map[string]dailyUsageModelBucket)
+		}
+		mm := data.ByModel[modelKey]
+		mm.Requests++ // byApiKey
+		mm.PromptTokens += promptTokens
+		mm.CompletionTokens += completionTokens
+		mm.CachedTokens += cachedTokens
+		mm.Cost += cost
+		if mm.RawModel == "" {
+			mm.RawModel = model
+		}
+		if mm.Provider == "" {
+			mm.Provider = provider
+		}
+		data.ByModel[modelKey] = mm
+
+		// byApiKey
+		apiKeyVal := maskAPIKey(apiKey)
+		if apiKeyVal == "" {
+			apiKeyVal = "local-no-key"
+		}
+		akKey := apiKeyVal + "|" + model + "|" + provider
+		if data.ByApiKey == nil {
+			data.ByApiKey = make(map[string]dailyUsageApiKeyBucket)
+		}
+		ak := data.ByApiKey[akKey]
+		ak.Requests++ // byApiKey
+		ak.PromptTokens += promptTokens
+		ak.CompletionTokens += completionTokens
+		ak.CachedTokens += cachedTokens
+		ak.Cost += cost
+		ak.RawModel = model
+		ak.Provider = provider
+		ak.APIKey = apiKeyVal
+		data.ByApiKey[akKey] = ak
+
+		// byEndpoint
+		epKey := endpoint + "|" + model + "|" + provider
+		if data.ByEndpoint == nil {
+			data.ByEndpoint = make(map[string]dailyUsageBucket)
+		}
+		ep := data.ByEndpoint[epKey]
+		ep.Requests++ // byApiKey
+		ep.PromptTokens += promptTokens
+		ep.CompletionTokens += completionTokens
+		ep.CachedTokens += cachedTokens
+		ep.Cost += cost
+		if ep.Endpoint == "" {
+			ep.Endpoint = endpoint
+		}
+		if ep.RawModel == "" {
+			ep.RawModel = model
+		}
+		if ep.Provider == "" {
+			ep.Provider = provider
+		}
+		data.ByEndpoint[epKey] = ep
+
+		// byAccount
+		if connectionID != "" {
+			if data.ByAccount == nil {
+				data.ByAccount = make(map[string]dailyUsageBucket)
+			}
+			acc := data.ByAccount[connectionID]
+			acc.Requests++ // byApiKey
+			acc.PromptTokens += promptTokens
+			acc.CompletionTokens += completionTokens
+			acc.CachedTokens += cachedTokens
+			acc.Cost += cost
+			if acc.RawModel == "" {
+				acc.RawModel = model
+			}
+			if acc.Provider == "" {
+				acc.Provider = provider
+			}
+			data.ByAccount[connectionID] = acc
+		}
+
+		// providers (legacy nested format)
+		if data.Providers == nil {
+			data.Providers = make(map[string]dailyUsageProviderBlock)
+		}
+		pd := data.Providers[provider]
+		pd.PromptTokens += promptTokens
+		pd.CompletionTokens += completionTokens
+		pd.Requests++
+		if pd.Models == nil {
+			pd.Models = make(map[string]dailyUsageModel)
+		}
+		md := pd.Models[model]
+		md.PromptTokens += promptTokens
+		md.CompletionTokens += completionTokens
+		md.Requests++
+		pd.Models[model] = md
+		data.Providers[provider] = pd
 	}
-	pd := data.Providers[provider]
-	pd.PromptTokens += promptTokens
-	pd.CompletionTokens += completionTokens
-	pd.Requests++
-	if pd.Models == nil {
-		pd.Models = make(map[string]dailyUsageModel)
-	}
-	md := pd.Models[model]
-	md.PromptTokens += promptTokens
-	md.CompletionTokens += completionTokens
-	md.Requests++
-	pd.Models[model] = md
-	data.Providers[provider] = pd
 
 	h.writeDailyUsageForUpdate(dateKey, data)
 }

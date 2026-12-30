@@ -421,11 +421,69 @@ var urlUserinfoPattern = regexp.MustCompile(`://(?:[^\s"'/?#@]*:[^\s"']*@|[^\s"'
 var urlSecretParamPattern = regexp.MustCompile(`(?i)((?:[?&]|\\u0026)(?:key|api[_-]?key|token|access_?token|refresh_?token|id_token|secret|client_secret|password|sig|signature|code)=)[^&\s"'\\]+`)
 
 // redactSecrets keeps credential-shaped values out of an emitted log line.
+// Pre-checks are exact necessary conditions for each regex so normal log lines
+// avoid backtracking regex work with zero false negatives.
 func redactSecrets(line string) string {
 	if strings.Contains(line, "://") {
 		line = urlUserinfoPattern.ReplaceAllString(line, "://***@")
 	}
-	line = urlSecretParamPattern.ReplaceAllString(line, "${1}***")
-	line = secretValuePattern.ReplaceAllString(line, "${1}***")
-	return bearerTokenPattern.ReplaceAllString(line, "[redacted]")
+	if strings.Contains(line, "=") && (strings.ContainsAny(line, "?&") || strings.Contains(line, `\u0026`)) {
+		line = urlSecretParamPattern.ReplaceAllString(line, "${1}***")
+	}
+	if strings.ContainsAny(line, ":=") && mayContainSecretKey(line) {
+		line = secretValuePattern.ReplaceAllString(line, "${1}***")
+	}
+	if strings.Contains(line, "sk-") ||
+		strings.Contains(line, "AIza") ||
+		strings.Contains(line, "ghp_") ||
+		strings.Contains(line, "gho_") ||
+		strings.Contains(line, "xox") {
+		return bearerTokenPattern.ReplaceAllString(line, "[redacted]")
+	}
+	return line
+}
+
+// mayContainSecretKey reports whether line contains (case-insensitively) any
+// keyword root that secretValuePattern requires to match.
+func mayContainSecretKey(line string) bool {
+	return containsFoldASCII(line, "key") ||
+		containsFoldASCII(line, "token") ||
+		containsFoldASCII(line, "secret") ||
+		containsFoldASCII(line, "password") ||
+		containsFoldASCII(line, "authorization") ||
+		containsFoldASCII(line, "cookie") ||
+		containsFoldASCII(line, "totp")
+}
+
+func containsFoldASCII(s, lowerNeedle string) bool {
+	n := len(lowerNeedle)
+	if n == 0 || len(s) < n {
+		return false
+	}
+	first := lowerNeedle[0]
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			cj := s[i+j]
+			if cj >= 'A' && cj <= 'Z' {
+				cj += 'a' - 'A'
+			}
+			if cj != lowerNeedle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }

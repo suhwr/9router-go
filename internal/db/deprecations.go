@@ -64,11 +64,72 @@ func (r *Repo) RecordModelCooldown(provider, model string) error {
 	return r.RecordModelDeprecation(dep)
 }
 
+func (r *Repo) loadDeprecationsSnapshot() (*deprecationsSnapshot, bool) {
+	if r == nil || r.epochs == nil {
+		return nil, false
+	}
+	ep := r.epochs.KV.Load()
+	now := time.Now().UnixNano()
+	if s := r.deprecationsSnap.Load(); s != nil && s.epoch == ep && now-s.loadedAt < epochCacheSafetyTTL {
+		return s, true
+	}
+	epBefore := r.epochs.KV.Load()
+	rows, err := r.db.Query(
+		"SELECT key, value FROM kv WHERE scope = ? ORDER BY key", deprecationScope,
+	)
+	if err != nil {
+		return nil, false
+	}
+	defer rows.Close()
+
+	byKey := make(map[string]providers.ModelDeprecation)
+	var badKeys map[string]struct{}
+	for rows.Next() {
+		var key, raw string
+		if err := rows.Scan(&key, &raw); err != nil {
+			return nil, false
+		}
+		var dep providers.ModelDeprecation
+		if err := json.Unmarshal([]byte(raw), &dep); err != nil {
+			if badKeys == nil {
+				badKeys = make(map[string]struct{})
+			}
+			badKeys[key] = struct{}{}
+			continue
+		}
+		byKey[key] = dep
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false
+	}
+	snap := &deprecationsSnapshot{
+		epoch:    epBefore,
+		loadedAt: time.Now().UnixNano(),
+		byKey:    byKey,
+		badKeys:  badKeys,
+	}
+	if r.epochs.KV.Load() == epBefore {
+		r.deprecationsSnap.Store(snap)
+	}
+	return snap, true
+}
+
 func (r *Repo) GetModelDeprecation(provider, model string) (*providers.ModelDeprecation, error) {
+	key := providers.DeprecationKey(provider, model)
+	if snap, ok := r.loadDeprecationsSnapshot(); ok {
+		if _, bad := snap.badKeys[key]; !bad {
+			dep, found := snap.byKey[key]
+			if !found {
+				return nil, ErrModelNotDeprecated
+			}
+			cp := dep
+			return &cp, nil
+		}
+	}
 	var raw string
 	err := r.db.QueryRow(
 		"SELECT value FROM kv WHERE scope = ? AND key = ? LIMIT 1",
-		deprecationScope, providers.DeprecationKey(provider, model),
+		deprecationScope, key,
 	).Scan(&raw)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

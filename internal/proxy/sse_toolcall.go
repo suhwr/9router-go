@@ -104,12 +104,14 @@ func isNonEmptyToolCallDelta(tc map[string]any) bool {
 // the held arguments in front of its own.
 func (f *StreamToolCallIDFill) Fill(payload []byte) ([]byte, bool) {
 	hasCalls := bytes.Contains(payload, []byte(`"tool_calls"`))
-	// A terminal chunk without tool calls still closes the hold window: a
-	// fragment parked for an index whose name never arrived can never be
-	// emitted after finish_reason without aborting the client.
-	hasFinish := bytes.Contains(payload, []byte(`"finish_reason"`))
-	if !hasCalls && !hasFinish {
-		return payload, false
+	// A terminal chunk without tool calls only matters when a name-less
+	// tool-call fragment is currently parked in f.held; otherwise every normal
+	// text delta (which carries "finish_reason":null) stays on the zero-copy
+	// fast path without unmarshaling JSON.
+	if !hasCalls {
+		if len(f.held) == 0 || !bytes.Contains(payload, []byte(`"finish_reason"`)) {
+			return payload, false
+		}
 	}
 	var chunk map[string]any
 	if err := json.Unmarshal(payload, &chunk); err != nil {

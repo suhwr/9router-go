@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"9router/proxy/internal/models"
 )
@@ -24,6 +25,38 @@ func scanConnection(scan func(dest ...any) error, conn *models.ProviderConnectio
 		&conn.Priority, &isActive, &conn.Data, &conn.LastUsedAt, &conn.ConsecutiveUseCount,
 		&conn.CreatedAt, &conn.UpdatedAt,
 		&expiresAtVal, &expiryTypeVal, &alertDaysVal, &lastCheckedVal, &noteVal,
+	)
+	if err != nil {
+		return err
+	}
+	switch v := isActive.(type) {
+	case bool:
+		if v {
+			conn.IsActive = 1
+		} else {
+			conn.IsActive = 0
+		}
+	case int64:
+		conn.IsActive = int(v)
+	case float64:
+		conn.IsActive = int(v)
+	case nil:
+		conn.IsActive = 0
+	}
+	applyConnectionExpiryScan(conn, expiresAtVal, expiryTypeVal, alertDaysVal, lastCheckedVal, noteVal)
+	return nil
+}
+
+func scanConnectionWithSealed(scan func(dest ...any) error, conn *models.ProviderConnection, sealed *[6]string) error {
+	var isActive any
+	var expiresAtVal, expiryTypeVal, lastCheckedVal, noteVal sql.NullString
+	var alertDaysVal sql.NullInt64
+	err := scan(
+		&conn.ID, &conn.Provider, &conn.AuthType, &conn.Name, &conn.Email,
+		&conn.Priority, &isActive, &conn.Data, &conn.LastUsedAt, &conn.ConsecutiveUseCount,
+		&conn.CreatedAt, &conn.UpdatedAt,
+		&expiresAtVal, &expiryTypeVal, &alertDaysVal, &lastCheckedVal, &noteVal,
+		&sealed[0], &sealed[1], &sealed[2], &sealed[3], &sealed[4], &sealed[5],
 	)
 	if err != nil {
 		return err
@@ -147,7 +180,32 @@ func (r *Repo) GetProviderConnectionByName(provider, authType, name string) (*mo
 	if name == "" {
 		return nil, nil
 	}
+	if snap, ok := r.loadConnectionsSnapshot(); ok {
+		for _, c := range snap.byProv[provider] {
+			if c.AuthType == authType && c.Name != nil && *c.Name == name {
+				cp := *c
+				return &cp, nil
+			}
+		}
+		return nil, nil
+	}
 	var conn models.ProviderConnection
+	if r.sealingEnabled() {
+		var sealed [6]string
+		err := scanConnectionWithSealed(r.db.QueryRowContext(context.Background(),
+			`SELECT `+providerConnectionColumns+`, `+sealedColumnsCoalesced+` FROM providerConnections
+			 WHERE provider = ? AND authType = ? AND name = ? LIMIT 1`,
+			provider, authType, name,
+		).Scan, &conn, &sealed)
+		if isNoRows(err) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("get provider connection by name for %s: %w", provider, err)
+		}
+		conn.Data = r.openConnectionData(conn.ID, conn.Data, sealed)
+		return &conn, nil
+	}
 	err := scanConnection(r.db.QueryRowContext(context.Background(),
 		`SELECT `+providerConnectionColumns+` FROM providerConnections
 		 WHERE provider = ? AND authType = ? AND name = ? LIMIT 1`,
@@ -159,12 +217,34 @@ func (r *Repo) GetProviderConnectionByName(provider, authType, name string) (*mo
 	if err != nil {
 		return nil, fmt.Errorf("get provider connection by name for %s: %w", provider, err)
 	}
-	r.hydrate(&conn)
 	return &conn, nil
 }
 
 func (r *Repo) GetProviderConnectionByID(id string) (*models.ProviderConnection, error) {
+	if snap, ok := r.loadConnectionsSnapshot(); ok {
+		c, found := snap.byID[id]
+		if !found || c == nil {
+			return nil, nil
+		}
+		cp := *c
+		return &cp, nil
+	}
 	var conn models.ProviderConnection
+	if r.sealingEnabled() {
+		var sealed [6]string
+		err := scanConnectionWithSealed(r.db.QueryRow(
+			`SELECT `+providerConnectionColumns+`, `+sealedColumnsCoalesced+` FROM providerConnections WHERE id = ? LIMIT 1`,
+			id,
+		).Scan, &conn, &sealed)
+		if isNoRows(err) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		conn.Data = r.openConnectionData(conn.ID, conn.Data, sealed)
+		return &conn, nil
+	}
 	err := scanConnection(r.db.QueryRow(
 		`SELECT `+providerConnectionColumns+` FROM providerConnections WHERE id = ? LIMIT 1`,
 		id,
@@ -175,7 +255,6 @@ func (r *Repo) GetProviderConnectionByID(id string) (*models.ProviderConnection,
 	if err != nil {
 		return nil, err
 	}
-	r.hydrate(&conn)
 	return &conn, nil
 }
 
@@ -303,7 +382,28 @@ func (r *Repo) GetConnectedProviders(ctx context.Context) (map[string]struct{}, 
 }
 
 func (r *Repo) GetProviderConnections(provider string, activeOnly bool) ([]*models.ProviderConnection, error) {
-	query := "SELECT " + providerConnectionColumns + " FROM providerConnections "
+	if snap, ok := r.loadConnectionsSnapshot(); ok {
+		switch {
+		case provider != "" && activeOnly:
+			return cloneConnections(snap.activeBy[provider]), nil
+		case provider != "":
+			return cloneConnections(snap.byProv[provider]), nil
+		case activeOnly:
+			return cloneConnections(snap.active), nil
+		default:
+			return cloneConnections(snap.all), nil
+		}
+	}
+	return r.queryProviderConnections(provider, activeOnly)
+}
+
+func (r *Repo) queryProviderConnections(provider string, activeOnly bool) ([]*models.ProviderConnection, error) {
+	cols := providerConnectionColumns
+	withSealed := r.sealingEnabled()
+	if withSealed {
+		cols = providerConnectionColumns + ", " + sealedColumnsCoalesced
+	}
+	query := "SELECT " + cols + " FROM providerConnections "
 	var args []any
 
 	switch {
@@ -318,25 +418,120 @@ func (r *Repo) GetProviderConnections(provider string, activeOnly bool) ([]*mode
 	}
 	query += connectionSortOrder
 
-	connections, err := r.listProviderConnections(query, args)
+	if !withSealed {
+		return r.listProviderConnections(query, args)
+	}
+	return r.listProviderConnectionsSealed(query, args)
+}
+
+func (r *Repo) loadConnectionsSnapshot() (*providerConnsSnapshot, bool) {
+	if r == nil || r.epochs == nil {
+		return nil, false
+	}
+	ep := r.epochs.ProviderConnections.Load()
+	now := time.Now().UnixNano()
+	if s := r.connSnapCache.Load(); s != nil && s.epoch == ep && now-s.loadedAt < epochCacheSafetyTTL {
+		return s, true
+	}
+	epBefore := r.epochs.ProviderConnections.Load()
+	all, err := r.queryProviderConnections("", false)
+	if err != nil {
+		return nil, false
+	}
+	snap := buildConnectionsSnapshot(epBefore, time.Now().UnixNano(), all)
+	if r.epochs.ProviderConnections.Load() == epBefore {
+		r.connSnapCache.Store(snap)
+	}
+	return snap, true
+}
+
+func buildConnectionsSnapshot(epoch uint64, loadedAt int64, all []*models.ProviderConnection) *providerConnsSnapshot {
+	snap := &providerConnsSnapshot{
+		epoch:    epoch,
+		loadedAt: loadedAt,
+		all:      all,
+		active:   make([]*models.ProviderConnection, 0, len(all)),
+		byID:     make(map[string]*models.ProviderConnection, len(all)),
+		byProv:   make(map[string][]*models.ProviderConnection, 16),
+		activeBy: make(map[string][]*models.ProviderConnection, 16),
+		health:   make(map[string]connHealthMeta, len(all)),
+	}
+	for _, c := range all {
+		if c == nil {
+			continue
+		}
+		snap.byID[c.ID] = c
+		snap.byProv[c.Provider] = append(snap.byProv[c.Provider], c)
+		if c.IsActive != 0 {
+			snap.active = append(snap.active, c)
+			snap.activeBy[c.Provider] = append(snap.activeBy[c.Provider], c)
+		}
+		snap.health[c.ID] = parseConnHealthMeta(c.Data)
+	}
+	return snap
+}
+
+func isJSONEmptyValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s) == ""
+	}
+	return false
+}
+
+func parseConnHealthMeta(rawData string) connHealthMeta {
+	raw, ok := parseConnData(rawData)
+	if !ok {
+		return connHealthMeta{hasBackoff: true}
+	}
+	status, _ := raw["status"].(string)
+	backoff, _ := raw["backoffLevel"].(float64)
+	banCount, _ := raw["accountBanFailureCount"].(float64)
+	meta := connHealthMeta{
+		cleanRateLimit: status == "active" && isJSONEmptyValue(raw["rateLimitedUntil"]) && raw["lastError"] == nil && backoff == 0,
+		cleanBanLock:   isJSONEmptyValue(raw["accountLockedUntil"]) && banCount == 0,
+		hasBackoff:     backoff != 0,
+	}
+	for k, v := range raw {
+		if strings.HasPrefix(k, modelLockPrefix) && !isJSONEmptyValue(v) {
+			if meta.modelLocks == nil {
+				meta.modelLocks = make(map[string]struct{}, 4)
+			}
+			meta.modelLocks[strings.TrimPrefix(k, modelLockPrefix)] = struct{}{}
+		} else if strings.HasPrefix(k, modelBackoffPrefix) {
+			if f, ok := v.(float64); ok && f != 0 {
+				if meta.modelLocks == nil {
+					meta.modelLocks = make(map[string]struct{}, 4)
+				}
+				meta.modelLocks[strings.TrimPrefix(k, modelBackoffPrefix)] = struct{}{}
+			}
+		}
+	}
+	return meta
+}
+
+func (r *Repo) listProviderConnectionsSealed(query string, args []any) ([]*models.ProviderConnection, error) {
+	rows, err := r.db.QueryContext(context.Background(), query, args...)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = rows.Close() }()
 
-	// A sealed credential is not in the data column, so each row is
-	// hydrated here the way the single-row readers do it. Without this
-	// the list carried a data blob with no apiKey, and every caller that
-	// reads the credential from it — the chat path, the dashboard's
-	// credential check, the Gemini Web rotation loop — saw an empty
-	// credential while the row itself was perfectly usable.
-	// Hydration runs only after listProviderConnections has closed its
-	// rows: hydrate performs nested queries (sealedPairFor) that need
-	// their own pool connection, and doing that while the result set is
-	// still open can deadlock the pool.
-	for _, conn := range connections {
-		r.hydrate(conn)
+	var connections []*models.ProviderConnection
+	for rows.Next() {
+		var conn models.ProviderConnection
+		var sealed [6]string
+		if err := scanConnectionWithSealed(rows.Scan, &conn, &sealed); err != nil {
+			return nil, err
+		}
+		conn.Data = r.openConnectionData(conn.ID, conn.Data, sealed)
+		connections = append(connections, &conn)
 	}
-
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return connections, nil
 }
 

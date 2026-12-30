@@ -183,6 +183,7 @@ func (r *Repo) DeleteApiKey(id string) error {
 	if err != nil {
 		return fmt.Errorf("delete api key %s: %w", id, err)
 	}
+	keikey.DefaultAuthCache().InvalidateByID(id)
 	return nil
 }
 
@@ -194,6 +195,7 @@ func (r *Repo) SetApiKeyStatus(id string, isActive bool) error {
 	if err != nil {
 		return fmt.Errorf("set api key status %s: %w", id, err)
 	}
+	keikey.DefaultAuthCache().InvalidateByID(id)
 	return nil
 }
 
@@ -282,6 +284,7 @@ func (r *Repo) SetApiKeyRateWindows(keyID string, rpm, tpm, rph, rpd, concurrenc
 	if err != nil {
 		return fmt.Errorf("set api key rate limit %s: %w", keyID, err)
 	}
+	keikey.DefaultAuthCache().InvalidateByID(keyID)
 	return nil
 }
 
@@ -293,6 +296,7 @@ func (r *Repo) SetApiKeyBudget(keyID string, tokenQuota, queueTimeoutMs int) err
 	if err != nil {
 		return fmt.Errorf("set api key budget %s: %w", keyID, err)
 	}
+	keikey.DefaultAuthCache().InvalidateByID(keyID)
 	return nil
 }
 
@@ -304,6 +308,7 @@ func (r *Repo) SetApiKeyPeriodBudget(keyID string, limitMicros, limitTokens int6
 	if err != nil {
 		return fmt.Errorf("set api key period budget %s: %w", keyID, err)
 	}
+	keikey.DefaultAuthCache().InvalidateByID(keyID)
 	return nil
 }
 
@@ -315,6 +320,7 @@ func (r *Repo) SetApiKeyDefaultTag(keyID, tag string) error {
 	if err != nil {
 		return fmt.Errorf("set api key default tag %s: %w", keyID, err)
 	}
+	keikey.DefaultAuthCache().InvalidateByID(keyID)
 	return nil
 }
 
@@ -326,6 +332,7 @@ func (r *Repo) SetApiKeySessionCaps(keyID string, maxBudgetPerSession int64, max
 	if err != nil {
 		return fmt.Errorf("set api key session caps %s: %w", keyID, err)
 	}
+	keikey.DefaultAuthCache().InvalidateByID(keyID)
 	return nil
 }
 
@@ -337,6 +344,7 @@ func (r *Repo) SetApiKeyTempBudget(keyID string, raiseMicros int64, expiry strin
 	if err != nil {
 		return fmt.Errorf("set api key temp budget %s: %w", keyID, err)
 	}
+	keikey.DefaultAuthCache().InvalidateByID(keyID)
 	return nil
 }
 
@@ -348,6 +356,7 @@ func (r *Repo) SetApiKeyContextLimit(ctx context.Context, keyID string, contextL
 	if err != nil {
 		return fmt.Errorf("set api key context limit %s: %w", keyID, err)
 	}
+	keikey.DefaultAuthCache().InvalidateByID(keyID)
 	return nil
 }
 
@@ -382,6 +391,7 @@ func (r *Repo) SetApiKeyExpiry(keyID, expiresAt string) error {
 	if err != nil {
 		return fmt.Errorf("set api key expiry %s: %w", keyID, err)
 	}
+	keikey.DefaultAuthCache().InvalidateByID(keyID)
 	return nil
 }
 

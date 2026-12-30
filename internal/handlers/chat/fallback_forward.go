@@ -93,6 +93,26 @@ func redactStructuredTOSError(provider string, err error) error {
 	return &safe
 }
 
+// connMayNeedOAuthRefresh reports whether connData can hold an OAuth grant
+// that might need refreshing. Pure API-key connections carry none of these
+// fields and skip the refreshOAuthTokenIfExpired DB/vault round-trip.
+func connMayNeedOAuthRefresh(connData *ConnectionData) bool {
+	if connData == nil {
+		return true
+	}
+	if strings.EqualFold(connData.AuthType, "oauth") || connData.AccessToken != "" || connData.RefreshToken != "" || connData.ExpiresAt != "" {
+		return true
+	}
+	if psd := connData.ProviderSpecificData; len(psd) > 0 {
+		for _, k := range []string{"refreshToken", "accessToken", "expiresAt", "expiry_date", "expiryDate"} {
+			if v, ok := psd[k]; ok && v != nil && v != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (h *ChatHandler) tryForwardWithConnection(f forwardRequestParams) error {
 	ctx, w := f.Ctx, f.W
 	provider, model := f.Provider, f.Model
@@ -208,7 +228,7 @@ func (h *ChatHandler) tryForwardWithConnection(f forwardRequestParams) error {
 		}
 	}
 
-	if connectionID != "" && !customJSON {
+	if connectionID != "" && !customJSON && connMayNeedOAuthRefresh(connData) {
 		rekey, _, err := h.refreshOAuthTokenIfExpired(connectionID, apiKey)
 		if err == nil {
 			apiKey = rekey

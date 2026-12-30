@@ -137,8 +137,8 @@ func (h *ChatHandler) shouldActivateWebTools(r *http.Request, body []byte, model
 	if h.Repo == nil || modelName == "" {
 		return false
 	}
-	settings, err := h.Repo.GetSettings()
-	if err != nil || settings == nil || len(settings.ComboStrategies) == 0 {
+	settings := h.Repo.SettingsSharedForRequest(r.Context())
+	if settings == nil || len(settings.ComboStrategies) == 0 {
 		return false
 	}
 	if cfg, ok := settings.ComboStrategies[modelName]; ok && cfg.WebToolsEnabled {

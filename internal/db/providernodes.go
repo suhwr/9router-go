@@ -88,52 +88,75 @@ func (r *Repo) GetProviderNodeByID(id string) (*models.ProviderNode, *ProviderNo
 	return &node, nodeData, nil
 }
 
+func (r *Repo) invalidateProviderNodesCache() {
+	r.providerNodesCache.Store(nil)
+	r.providerLimitsCache.Store(nil)
+}
+
+func (r *Repo) loadProviderNodesSnapshot() (*providerNodesSnapshot, error) {
+	if snap := r.providerNodesCache.Load(); snap != nil && time.Since(snap.builtAt) < providerNodesCacheTTL {
+		return snap, nil
+	}
+	rows, err := r.db.Query("SELECT " + providerNodeColumns + " FROM providerNodes")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	snap := &providerNodesSnapshot{
+		builtAt:   time.Now(),
+		byPrefix:  make(map[string]providerNodeEntry),
+		prefixMap: make(map[string]string),
+	}
+	for rows.Next() {
+		var node models.ProviderNode
+		if err := scanProviderNode(rows.Scan, &node); err != nil {
+			return nil, err
+		}
+		nodeData := parseProviderNodeData(node.Data)
+		if nodeData != nil && nodeData.Prefix != "" {
+			if _, exists := snap.byPrefix[nodeData.Prefix]; !exists {
+				snap.byPrefix[nodeData.Prefix] = providerNodeEntry{node: node, data: nodeData}
+			}
+			snap.prefixMap[node.ID] = nodeData.Prefix
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	r.providerNodesCache.Store(snap)
+	return snap, nil
+}
+
 func (r *Repo) GetProviderNodeByPrefix(prefix string) (*models.ProviderNode, *ProviderNodeData, error) {
 	if prefix == "" {
 		return nil, nil, nil
 	}
-	rows, err := r.db.Query("SELECT " + providerNodeColumns + " FROM providerNodes")
+	snap, err := r.loadProviderNodesSnapshot()
 	if err != nil {
 		return nil, nil, err
 	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var node models.ProviderNode
-		if err := scanProviderNode(rows.Scan, &node); err != nil {
-			return nil, nil, err
-		}
-		nodeData := parseProviderNodeData(node.Data)
-		if nodeData != nil && nodeData.Prefix == prefix {
-			return &node, nodeData, nil
-		}
+	entry, ok := snap.byPrefix[prefix]
+	if !ok {
+		return nil, nil, nil
 	}
-	if err = rows.Err(); err != nil {
-		return nil, nil, err
+	nodeCopy := entry.node
+	var dataCopy *ProviderNodeData
+	if entry.data != nil {
+		d := *entry.data
+		dataCopy = &d
 	}
-
-	return nil, nil, nil
+	return &nodeCopy, dataCopy, nil
 }
 
 func (r *Repo) GetProviderNodePrefixMap() (map[string]string, error) {
-	rows, err := r.db.Query("SELECT id, data FROM providerNodes")
+	snap, err := r.loadProviderNodesSnapshot()
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	prefixMap := make(map[string]string)
-	for rows.Next() {
-		var id, data string
-		if err := rows.Scan(&id, &data); err != nil {
-			return nil, err
-		}
-		if nd := parseProviderNodeData(data); nd != nil && nd.Prefix != "" {
-			prefixMap[id] = nd.Prefix
-		}
-	}
-	if err = rows.Err(); err != nil {
-		return nil, err
+	prefixMap := make(map[string]string, len(snap.prefixMap))
+	for k, v := range snap.prefixMap {
+		prefixMap[k] = v
 	}
 	return prefixMap, nil
 }
@@ -178,6 +201,7 @@ func (r *Repo) CreateProviderNode(id, nodeType, name, data string) (*models.Prov
 	if err != nil {
 		return nil, fmt.Errorf("create provider node: %w", err)
 	}
+	r.invalidateProviderNodesCache()
 	t := nodeType
 	n := name
 	return &models.ProviderNode{
@@ -205,6 +229,7 @@ func (r *Repo) UpdateProviderNode(id, name, data string) (*models.ProviderNode, 
 	); err != nil {
 		return nil, fmt.Errorf("update provider node %s: %w", id, err)
 	}
+	r.invalidateProviderNodesCache()
 	var node models.ProviderNode
 	if err := scanProviderNode(r.db.QueryRow(
 		"SELECT "+providerNodeColumns+" FROM providerNodes WHERE id = ? LIMIT 1",
@@ -258,6 +283,7 @@ func (r *Repo) DeleteProviderNode(ctx context.Context, id string) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("delete provider node %s: commit: %w", id, err)
 	}
+	r.invalidateProviderNodesCache()
 	r.InvalidateCustomModelExtraBody()
 	return nil
 }

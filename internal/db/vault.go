@@ -78,11 +78,18 @@ var SealedSlots = []string{SlotSecret, SlotToken, SlotRefresh}
 
 const sealedColumns = `secretWrappedDEK, secretCiphertext, tokenWrappedDEK, tokenCiphertext, refreshWrappedDEK, refreshCiphertext`
 
+const sealedColumnsCoalesced = `COALESCE(secretWrappedDEK, ''), COALESCE(secretCiphertext, ''), COALESCE(tokenWrappedDEK, ''), COALESCE(tokenCiphertext, ''), COALESCE(refreshWrappedDEK, ''), COALESCE(refreshCiphertext, '')`
+
 // SetVault installs the vault and drops settings parsed without it.
 func (r *Repo) SetVault(v *vault.Vault) {
 	r.vault.Store(v)
 	r.settingsCache.Store(nil)
 	r.rawSettingsCache.Store(nil)
+	r.settingsRawRow.Store(nil)
+	r.connSnapCache.Store(nil)
+	r.vaultOpenMu.Lock()
+	r.vaultOpenCache = nil
+	r.vaultOpenMu.Unlock()
 }
 
 func (r *Repo) Vault() *vault.Vault {

@@ -2,7 +2,6 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"sync"
@@ -46,15 +45,14 @@ func (r *Repo) loadRawStrLocked(holder *requestSettingsHolder) {
 	if holder.loaded || holder.failed {
 		return
 	}
-	var rawData string
-	err := r.db.QueryRowContext(context.Background(), `SELECT data FROM settings WHERE id = 1`).Scan(&rawData)
+	rawData, exists, err := r.fetchSettingsRawRow()
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			holder.rawStr = ""
-			holder.loaded = true
-			return
-		}
 		holder.failed = true
+		return
+	}
+	if !exists {
+		holder.rawStr = ""
+		holder.loaded = true
 		return
 	}
 	holder.rawStr = rawData
@@ -145,14 +143,13 @@ func (r *Repo) settingsRawShared(ctx context.Context) (map[string]any, error) {
 }
 
 func (r *Repo) readSettingsRow() (*SettingsData, error) {
-	var rawData string
-	err := r.db.QueryRowContext(context.Background(), `SELECT data FROM settings WHERE id = 1`).Scan(&rawData)
+	rawData, exists, err := r.fetchSettingsRawRow()
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			// A row that does not exist yet is a fresh install, not a failure.
-			return DefaultSettings(), nil
-		}
 		return nil, fmt.Errorf("get settings: %w", err)
+	}
+	if !exists {
+		// A row that does not exist yet is a fresh install, not a failure.
+		return DefaultSettings(), nil
 	}
 	if c := r.settingsCache.Load(); c != nil && c.raw == rawData {
 		return cloneSettings(c.value), nil

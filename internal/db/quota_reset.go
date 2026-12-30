@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/keikey"
 	"9router/proxy/internal/models"
 )
 
@@ -51,6 +52,7 @@ func (r *Repo) ResetApiKeyQuota(ctx context.Context, keyID string) (int, error) 
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("reset api key quota %s: commit: %w", keyID, err)
 	}
+	keikey.DefaultAuthCache().InvalidateByID(keyID)
 	return int(watermark), nil
 }
 

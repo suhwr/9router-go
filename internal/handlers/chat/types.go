@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"9router/proxy/internal/db"
+	"9router/proxy/internal/guardrails"
 	"9router/proxy/internal/handlers/shared"
 	"9router/proxy/internal/middleware"
 	"9router/proxy/internal/models"
@@ -118,6 +119,10 @@ type ChatHandler struct {
 	// period ends. See benchTimedOutModel.
 	timeoutBenchMu sync.Mutex
 	timeoutBench   map[string]time.Time
+	// guardrailStoreOnce caches the epoch-tracked guardrail PolicyStore for
+	// outbound and dispatch taps so they avoid per-request SQLite reads.
+	guardrailStoreOnce sync.Once
+	guardrailStore     guardrails.PolicyStore
 	// comboBudgetMu guards comboBudget, the per-combo call counter behind the
 	// BudgetCalls admission gate. See comboBudgetExhausted.
 	comboBudgetMu sync.Mutex

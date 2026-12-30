@@ -13,8 +13,10 @@ const (
 	modelBackoffPrefix = "modelBackoff_"
 )
 
+var jsonPathSegmentEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
 func escapeJSONPathSegment(s string) string {
-	return strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s)
+	return jsonPathSegmentEscaper.Replace(s)
 }
 
 func modelLockDataKey(model string) string {
@@ -240,6 +242,11 @@ func (r *Repo) LockConnectionRateLimit(ctx context.Context, connID string, until
 // locks are deliberately left alone: a success on one model must not unlock a
 // model that is still in cooldown.
 func (r *Repo) ClearConnectionRateLimit(ctx context.Context, connID string) error {
+	if snap, ok := r.loadConnectionsSnapshot(); ok {
+		if h, found := snap.health[connID]; found && h.cleanRateLimit {
+			return nil
+		}
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err := r.db.ExecContext(ctx,
 		`UPDATE providerConnections
@@ -316,6 +323,13 @@ func (r *Repo) IsConnectionModelLocked(ctx context.Context, connID, model string
 }
 
 func (r *Repo) UnlockConnectionModel(ctx context.Context, connID, model string) error {
+	if snap, ok := r.loadConnectionsSnapshot(); ok {
+		if h, found := snap.health[connID]; found && !h.hasBackoff {
+			if _, locked := h.modelLocks[model]; !locked {
+				return nil
+			}
+		}
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err := r.db.ExecContext(ctx,
 		`UPDATE providerConnections SET data = json_set(data, ?, json('null'), ?, 0, '$.backoffLevel', 0), updatedAt = ? WHERE id = ?`,
@@ -384,11 +398,11 @@ func (r *Repo) GetConnectionBackoffLevel(ctx context.Context, connID string) int
 // expiry timestamp. Semantics mirror IsConnectionModelLocked: missing, empty,
 // unparseable, or expired values return (time.Time{}, false).
 func ConnectionModelLockUntilData(rawData, model string) (time.Time, bool) {
-	if model == "" {
+	if model == "" || !strings.Contains(rawData, modelLockPrefix) {
 		return time.Time{}, false
 	}
-	var raw map[string]any
-	if err := json.Unmarshal([]byte(rawData), &raw); err != nil {
+	raw, ok := parseConnData(rawData)
+	if !ok {
 		return time.Time{}, false // malformed data - treat as unlocked
 	}
 	str, ok := raw[modelLockPrefix+model].(string)
@@ -420,6 +434,21 @@ func ConnectionModelLockedData(rawData, model string) bool {
 func (r *Repo) IsProviderAvailable(ctx context.Context, provider, model string) bool {
 	if provider == "" {
 		return true
+	}
+	if snap, ok := r.loadConnectionsSnapshot(); ok {
+		conns := snap.activeBy[provider]
+		if len(conns) == 0 {
+			return true
+		}
+		for _, c := range conns {
+			if c == nil {
+				continue
+			}
+			if ConnectionIgnoresRateLimit(c.Data) || !ConnectionModelLockedData(c.Data, model) {
+				return true
+			}
+		}
+		return false
 	}
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT data FROM providerConnections WHERE provider = ? AND isActive = TRUE`,

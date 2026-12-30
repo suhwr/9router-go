@@ -21,6 +21,25 @@ func (r *Repo) GetAllowedModelsContext(ctx context.Context, apiKeyID string) ([]
 	if r == nil || r.db == nil || apiKeyID == "" {
 		return []string{}, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var epBefore uint64
+	if r.epochs != nil {
+		ep := r.epochs.ModelAccess.Load()
+		now := time.Now().UnixNano()
+		r.modelAccessMu.RLock()
+		if r.modelAccessMap != nil && r.modelAccessEp == ep && now-r.modelAccessAt < epochCacheSafetyTTL {
+			if cached, ok := r.modelAccessMap[apiKeyID]; ok {
+				out := make([]string, len(cached))
+				copy(out, cached)
+				r.modelAccessMu.RUnlock()
+				return out, nil
+			}
+		}
+		r.modelAccessMu.RUnlock()
+		epBefore = r.epochs.ModelAccess.Load()
+	}
 	rows, err := r.db.QueryContext(
 		ctx,
 		`SELECT model FROM `+modelAccessTable+` WHERE api_key_id = ? ORDER BY model`,
@@ -51,6 +70,19 @@ func (r *Repo) GetAllowedModelsContext(ctx context.Context, apiKeyID string) ([]
 	expanded, err := r.expandGroupRefs(ctx, out)
 	if err != nil {
 		return nil, fmt.Errorf("get allowed models %s: expand: %w", apiKeyID, err)
+	}
+	if r.epochs != nil && r.epochs.ModelAccess.Load() == epBefore {
+		stored := make([]string, len(expanded))
+		copy(stored, expanded)
+		now := time.Now().UnixNano()
+		r.modelAccessMu.Lock()
+		if r.modelAccessMap == nil || r.modelAccessEp != epBefore || now-r.modelAccessAt >= epochCacheSafetyTTL || len(r.modelAccessMap) >= 2048 {
+			r.modelAccessMap = make(map[string][]string, 32)
+			r.modelAccessEp = epBefore
+			r.modelAccessAt = now
+		}
+		r.modelAccessMap[apiKeyID] = stored
+		r.modelAccessMu.Unlock()
 	}
 	return expanded, nil
 }
