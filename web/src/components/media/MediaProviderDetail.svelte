@@ -404,7 +404,9 @@
 
   // Example inputs & runner
   let activeApiKey = $state('')
+  let selectedKeyId = $state('')
   let selectedConnId = $state('')
+  let activeApiKeys = $derived((apiKeys || []).filter((k) => k.isActive !== 0))
   let exampleInput = $state('')
   let exampleQuestion = $state('Does this request require urgent attention?')
   let searchType = $state('web')
@@ -540,8 +542,14 @@
       const defaultModel = selectedModelId || mediaModels[0]?.id || ''
       const qualifiedModel = resolveQualifiedModel(defaultModel)
 
-      const headers: Record<string, string> = {}
-      if (activeApiKey) headers['Authorization'] = `Bearer ${activeApiKey}`
+      const headers: Record<string, string> = {
+        'X-9Router-Dashboard': '1',
+      }
+      if (selectedKeyId) {
+        headers['X-9Router-Key-Id'] = selectedKeyId
+      } else if (activeApiKey && !activeApiKey.includes('•') && !activeApiKey.includes('*')) {
+        headers['Authorization'] = `Bearer ${activeApiKey}`
+      }
       if (selectedConnId) {
         headers['x-connection-id'] = selectedConnId
         headers['x-provider-connection-id'] = selectedConnId
@@ -552,6 +560,7 @@
         headers['Content-Type'] = 'application/json'
         res = await fetch('/v1/videos/generations', {
           method: 'POST',
+          credentials: 'same-origin',
           headers,
           body: JSON.stringify({ model: qualifiedModel, prompt: exampleInput })
         })
@@ -559,6 +568,7 @@
         headers['Content-Type'] = 'application/json'
         res = await fetch('/v1/images/generations', {
           method: 'POST',
+          credentials: 'same-origin',
           headers,
           body: JSON.stringify({ model: qualifiedModel, prompt: exampleInput, n: 1, size: 'auto', quality: 'auto', background: 'auto', image_detail: 'high', output_format: 'png' })
         })
@@ -566,6 +576,7 @@
         headers['Content-Type'] = 'application/json'
         res = await fetch(`/v1/audio/speech?response_format=${ttsResponseFormat || 'json'}`, {
           method: 'POST',
+          credentials: 'same-origin',
           headers,
           body: JSON.stringify({
             model: `${qualifiedModel}/${selectedVoice || 'alloy'}`,
@@ -582,6 +593,7 @@
         formData.append('file', dummyBlob, exampleInput || 'audio.mp3')
         res = await fetch('/v1/audio/transcriptions', {
           method: 'POST',
+          credentials: 'same-origin',
           headers,
           body: formData
         })
@@ -589,6 +601,7 @@
         headers['Content-Type'] = 'application/json'
         res = await fetch('/v1/embeddings', {
           method: 'POST',
+          credentials: 'same-origin',
           headers,
           body: JSON.stringify({ model: qualifiedModel, input: exampleInput })
         })
@@ -599,6 +612,7 @@
           : { model: qualifiedModel, state: exampleInput, questions: { is_urgent: { type: 'noul', instructions: exampleQuestion } } }
         res = await fetch('/v1/systemone', {
           method: 'POST',
+          credentials: 'same-origin',
           headers,
           body: JSON.stringify(systemoneBody)
         })
@@ -612,6 +626,7 @@
         if (language.trim()) extra.language = language.trim()
         res = await fetch('/v1/search', {
           method: 'POST',
+          credentials: 'same-origin',
           headers,
           body: JSON.stringify({
             model: provider.alias || provider.id,
@@ -629,6 +644,7 @@
         if (fetchMaxChars > 0) reqObj.max_characters = fetchMaxChars
         res = await fetch('/v1/web/fetch', {
           method: 'POST',
+          credentials: 'same-origin',
           headers,
           body: JSON.stringify(reqObj),
         })
@@ -1009,13 +1025,15 @@
       <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
         <span class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">API Key</span>
         <div class="w-full min-w-0 flex-1">
-          <span class="px-3 py-1.5 text-sm font-mono text-text-main bg-sidebar rounded-lg truncate block">
-            {#if activeApiKey}
-              {activeApiKey.slice(0, 8) + '•'.repeat(Math.min(20, Math.max(0, activeApiKey.length - 8)))}
-            {:else}
-              <span class="text-text-muted italic">No key configured</span>
-            {/if}
-          </span>
+          <select
+            bind:value={selectedKeyId}
+            class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
+          >
+            <option value="">Dashboard Session (Default)</option>
+            {#each activeApiKeys as k (k.id)}
+              <option value={k.id}>{k.name || k.keyDisplay || k.id.slice(0, 8)}{k.name && k.keyDisplay ? ` (${k.keyDisplay})` : ''}</option>
+            {/each}
+          </select>
         </div>
       </div>
 

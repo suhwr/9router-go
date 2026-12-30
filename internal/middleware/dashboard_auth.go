@@ -4,9 +4,24 @@ import (
 	"9router/proxy/internal/auth"
 	"9router/proxy/internal/db"
 	"9router/proxy/internal/handlerutil"
+	"context"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
+)
+
+const (
+	// DashboardEngineHeader opts an authenticated, same-origin dashboard UI test
+	// runner (image/TTS/STT/embeddings/jailbreak) into using the signed dashboard
+	// session cookie on engine endpoints without exposing raw API keys to the
+	// browser. Because it is a non-simple custom header, browsers cannot attach
+	// it cross-site without CORS preflight.
+	DashboardEngineHeader = "X-9Router-Dashboard"
+	// DashboardKeyIDHeader optionally scopes a dashboard engine test request to
+	// an existing active API key by its row ID, resolved server-side (matching
+	// HandlePlaygroundChat).
+	DashboardKeyIDHeader = "X-9Router-Key-Id"
 )
 
 // IsAlwaysProtectedPath reports whether the path requires full admin session or CLI token,
@@ -148,11 +163,13 @@ func isEnginePath(path string) bool {
 	return false
 }
 
-// RequireEngineAuth gates the engine router. Model traffic needs an API key.
-// The router also carries management routes (/headroom starts processes and
-// installs packages), so any path not listed in enginePaths goes through the
-// dashboard gate and is closed to engine keys. guards run on those management
-// routes only, first one outermost.
+// RequireEngineAuth gates the engine router. Model traffic needs an API key,
+// or an explicit same-origin authenticated dashboard test request carrying
+// X-9Router-Dashboard: 1 + a valid signed session cookie (so built-in media
+// and jailbreak test utilities work without exposing raw sk-... keys to the
+// browser). The router also carries management routes (/headroom starts
+// processes and installs packages), so any path not listed in enginePaths goes
+// through the dashboard gate and is closed to engine keys.
 func RequireEngineAuth(repo *db.Repo, guards ...func(http.Handler) http.Handler) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		engine := RequireApiKey(repo)(next)
@@ -163,6 +180,32 @@ func RequireEngineAuth(repo *db.Repo, guards ...func(http.Handler) http.Handler)
 		management := RequireDashboardAuth(repo)(guarded)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if isEnginePath(r.URL.Path) {
+				if ExtractApiKey(r) == "" &&
+					r.Header.Get(DashboardEngineHeader) == "1" &&
+					auth.SessionValid(r) {
+					if RejectCrossSiteDashboardMutation(w, r) {
+						return
+					}
+					ctx := r.Context()
+					if keyID := strings.TrimSpace(r.Header.Get(DashboardKeyIDHeader)); keyID != "" {
+						if repo == nil {
+							handlerutil.WriteJSONError(w, http.StatusServiceUnavailable, "repository unavailable")
+							return
+						}
+						apiKeyObj, err := repo.GetApiKeyByID(keyID)
+						if err != nil || apiKeyObj == nil || apiKeyObj.IsActive != 1 {
+							handlerutil.WriteJSONError(w, http.StatusBadRequest, "unknown or inactive API key")
+							return
+						}
+						if isApiKeyExpired(apiKeyObj, time.Now()) {
+							handlerutil.WriteJSONError(w, http.StatusBadRequest, "API key expired")
+							return
+						}
+						ctx = context.WithValue(ctx, ApiKeyContextKey, apiKeyObj)
+					}
+					next.ServeHTTP(w, r.WithContext(ctx))
+					return
+				}
 				engine.ServeHTTP(w, r)
 				return
 			}

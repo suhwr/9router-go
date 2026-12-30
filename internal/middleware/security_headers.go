@@ -37,7 +37,10 @@ func SecurityHeaders(next http.Handler) http.Handler {
 
 func allowsMultipartDashboardPath(path string) bool {
 	switch path {
-	case "/api/settings/logo", "/api/jailbreak/presets/upload", "/api/settings/database":
+	case "/api/settings/logo", "/api/jailbreak/presets/upload", "/api/settings/database",
+		"/audio/transcriptions", "/v1/audio/transcriptions",
+		"/audio/translations", "/v1/audio/translations",
+		"/images/edits", "/v1/images/edits":
 		return true
 	default:
 		return false

@@ -48,6 +48,8 @@
   let copiedRes = $state(false)
 
   let activeApiKey = $state('')
+  let selectedKeyId = $state('')
+  let activeApiKeys = $derived((apiKeys || []).filter((k) => k.isActive !== 0))
   let connectionCount = $derived(connections.filter((c) => c.provider === providerId && c.isActive !== 0).length)
 
   onMount(() => {
@@ -150,10 +152,17 @@
         fd.append('num_speakers', numSpeakers)
       }
 
-      const headers: Record<string, string> = {}
-      if (activeApiKey) headers['Authorization'] = `Bearer ${activeApiKey}`
-      const res = await fetch(`${effectiveEndpoint}/v1/audio/transcriptions`, {
+      const headers: Record<string, string> = {
+        'X-9Router-Dashboard': '1',
+      }
+      if (selectedKeyId) {
+        headers['X-9Router-Key-Id'] = selectedKeyId
+      } else if (activeApiKey && !activeApiKey.includes('•') && !activeApiKey.includes('*')) {
+        headers['Authorization'] = `Bearer ${activeApiKey}`
+      }
+      const res = await fetch('/v1/audio/transcriptions', {
         method: 'POST',
+        credentials: 'same-origin',
         headers,
         body: fd,
       })
@@ -237,15 +246,15 @@
     <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
       <span class="w-full text-xs font-medium text-text-muted sm:w-24 sm:shrink-0">API Key</span>
       <div class="w-full min-w-0 flex-1">
-        <span class="px-3 py-1.5 text-sm font-mono text-text-main bg-sidebar rounded-lg truncate block">
-          {#if activeApiKey}
-            {activeApiKey.slice(0, 8)}{'•'.repeat(Math.min(20, Math.max(0, activeApiKey.length - 8)))}
-          {:else if connectionCount > 0}
-            <span class="text-text-muted italic">Using stored key(s) · {connectionCount} connection{connectionCount > 1 ? 's' : ''}</span>
-          {:else}
-            <span class="text-text-muted italic">No key configured</span>
-          {/if}
-        </span>
+        <select
+          bind:value={selectedKeyId}
+          class="w-full px-3 py-1.5 text-sm border border-border rounded-lg bg-background focus:outline-none focus:border-primary text-text-main"
+        >
+          <option value="">Dashboard Session (Default)</option>
+          {#each activeApiKeys as k (k.id)}
+            <option value={k.id}>{k.name || k.keyDisplay || k.id.slice(0, 8)}{k.name && k.keyDisplay ? ` (${k.keyDisplay})` : ''}</option>
+          {/each}
+        </select>
       </div>
     </div>
 

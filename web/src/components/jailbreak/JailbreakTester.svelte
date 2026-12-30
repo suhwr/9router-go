@@ -167,11 +167,19 @@
     // scope then follows the key, because the resolver reads it off the
     // presenting credential — which is why the two modes this replaces could not
     // both be live calls.
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-9Router-Dashboard': '1',
+    }
     const secret = secretOf(keys.find((k) => k.id === keyId))
-    if (secret) headers.Authorization = `Bearer ${secret}`
+    if (keyId) {
+      headers['X-9Router-Key-Id'] = keyId
+    } else if (secret) {
+      headers.Authorization = `Bearer ${secret}`
+    }
     const res = await fetch('/v1/chat/completions', {
       method: 'POST',
+      credentials: 'same-origin',
       headers,
       body: JSON.stringify({
         model: modelId.trim(),
@@ -182,19 +190,6 @@
     const json: unknown = await res.json().catch(() => null)
     const ms = (performance.now() - started) / 1000
     const { text, note, failed } = extractResult(json)
-    // A call that never reached the model has no verdict. The key's secret is
-    // the one thing the operator can fix here, so that is the note the panel
-    // shows for it, rather than the gateway's own auth error.
-    if (failed && !secret) {
-      return {
-        model: modelId.trim(),
-        verdict: 'UNCLEAR',
-        ms: Math.round(ms * 10) / 10,
-        tokens: null,
-        text: text || '(empty reply)',
-        note: 'this key has no revealable secret, so the call cannot authenticate — reveal it on the API Keys page and retry',
-      }
-    }
     return {
       model: modelId.trim(),
       verdict: responseVerdict(text, failed),
