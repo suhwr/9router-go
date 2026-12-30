@@ -121,6 +121,30 @@ func cloudflareCooldownUntil(now time.Time, quota bool) time.Time {
 	return u.Add(cloudflareRetryCooldown)
 }
 
+func isSafeCloudflarePathSegment(s string) bool {
+	if s == "" || strings.HasPrefix(s, "/") || strings.Contains(s, "..") || strings.ContainsAny(s, "?#\\ \t\r\n") {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeCloudflareAccountID(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 func buildCloudflareTargetURL(providerBaseURL, connBaseURL, model string) string {
 	// The run endpoint lives at <account root>/ai/run/<model>. The registry
 	// BaseURL (accountId already resolved by getProviderConfig) is the chat
@@ -308,6 +332,9 @@ func (h *MediaHandler) sendCloudflareImageAttempt(ctx context.Context, modelInfo
 		return nil, errors.New("no API key found")
 	}
 
+	if !isSafeCloudflarePathSegment(modelInfo.Model) {
+		return nil, fmt.Errorf("invalid cloudflare model path segment")
+	}
 	connBaseURL := ""
 	if connData != nil {
 		connBaseURL = connData.BaseURL

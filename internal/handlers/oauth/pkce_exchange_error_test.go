@@ -13,6 +13,7 @@ import (
 // a Docker host whose egress proxy 502s Anthropic saw a Cloudflare error
 // page pasted into the dashboard).
 func TestHandlePKCEExchange_TokenErrorSurfacing(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_NETWORKING", "true")
 	proxyPage := "<!DOCTYPE html> <!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]--> " +
 		"<head><title>pestit.eu | 502: Bad gateway</title></head><body><div id=\"cf-wrapper\">" +
 		"<h1><span>Bad gateway</span> <span class=\"code-label\">Error code 502</span></h1>" +

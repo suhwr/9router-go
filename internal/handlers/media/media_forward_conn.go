@@ -19,6 +19,7 @@ import (
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
+	"9router/proxy/internal/proxy"
 	"9router/proxy/internal/usagetracker"
 )
 
@@ -193,7 +194,11 @@ func (h *MediaHandler) tryMediaForwardConn(
 		}
 	}
 
-	req, err := http.NewRequestWithContext(r.Context(), method, targetURL, bytes.NewReader(attemptBody))
+	reqCtx := r.Context()
+	if providers.IsLocalByDesign(modelInfo.Provider) {
+		reqCtx = proxy.WithAllowLoopback(reqCtx)
+	}
+	req, err := http.NewRequestWithContext(reqCtx, method, targetURL, bytes.NewReader(attemptBody))
 	if err != nil {
 		log.Error("media", "create request failed", "endpoint", endpoint, "error", err)
 		return &mediaForwardAttemptErr{status: http.StatusInternalServerError, jsonMsg: "failed to create request", retryable: false}
@@ -210,6 +215,9 @@ func (h *MediaHandler) tryMediaForwardConn(
 	req.Header.Del("X-Api-Key")
 	req.Header.Del("Cookie")
 	req.Header.Del("Proxy-Authorization")
+	req.Header.Del("X-9r-Cli-Token")
+	req.Header.Del("X-9r-Password")
+	req.Header.Del("X-9r-Totp")
 	for k, v := range providerCfg.StaticHeaders {
 		req.Header.Set(k, v)
 	}

@@ -213,7 +213,12 @@ func (p *PersistentLRUStore) Get(ctx context.Context, key string) (Entry, bool) 
 	return p.lru.Get(ctx, key)
 }
 
+const maxSemanticCacheEntryBytes = 4 << 20 // 4 MiB per cached entry
+
 func (p *PersistentLRUStore) Put(ctx context.Context, key string, e Entry) error {
+	if len(e.ResponseBody) > maxSemanticCacheEntryBytes {
+		return nil
+	}
 	if err := p.lru.Put(ctx, key, e); err != nil {
 		return err
 	}

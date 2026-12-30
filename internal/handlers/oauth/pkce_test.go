@@ -41,6 +41,7 @@ func TestHandlePKCEAuthorize_badProvider(t *testing.T) {
 }
 
 func TestHandlePKCEExchange_variants(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_NETWORKING", "true")
 	// Claude: JSON exchange body.
 	claudeMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if ct := r.Header.Get("Content-Type"); ct != "application/json" {

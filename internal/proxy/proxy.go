@@ -80,7 +80,23 @@ var directProxyClient = &http.Client{
 	// Truly direct: this client exists to replay a failed proxied attempt from
 	// the host's own address, so it must never route through the ambient proxy
 	// NewSafeTransport would install.
-	Transport: NewDirectSafeTransport(),
+	Transport:     NewDirectSafeTransport(),
+	CheckRedirect: checkProxyRedirect,
+}
+
+func checkProxyRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if req != nil && req.URL != nil && handlerutil.IsCloudMetadataURL(req.Context(), req.URL.String()) {
+		return ErrSSRFBlocked
+	}
+	if len(via) > 0 && req != nil && req.URL != nil && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+		for _, hdr := range []string{"Authorization", "X-Api-Key", "Api-Key", "X-Goog-Api-Key", "Xi-Api-Key", "Cookie"} {
+			req.Header.Del(hdr)
+		}
+	}
+	return nil
 }
 
 var (
@@ -125,7 +141,7 @@ func InsecureClientFor(proxyURL string) *http.Client {
 		transport.TLSClientConfig = &tls.Config{}
 	}
 	transport.TLSClientConfig.InsecureSkipVerify = true
-	client = &http.Client{Transport: transport, Timeout: directProxyClient.Timeout}
+	client = &http.Client{Transport: transport, Timeout: directProxyClient.Timeout, CheckRedirect: checkProxyRedirect}
 	insecureClients[proxyURL] = client
 	return client
 }
@@ -242,7 +258,7 @@ func isDeadKeepAliveSocket(err error, resp *http.Response) bool {
 // metrics before adding a circuit breaker.
 func send(client *http.Client, req *http.Request) (*http.Response, error) {
 	if client == nil {
-		client = http.DefaultClient
+		client = directProxyClient
 	}
 	resp, err := client.Do(req)
 	err = handlerutil.RedactURLError(err)
@@ -292,6 +308,8 @@ func unwrapHTTPTransport(rt http.RoundTripper) *http.Transport {
 		switch t := rt.(type) {
 		case *http.Transport:
 			return t
+		case *relayTransport:
+			rt = t.base
 		case forbidDirectReplayTransport:
 			rt = t.base
 		case *FallbackTransport:

@@ -1048,7 +1048,7 @@ func (h *MediaHandler) handleSearXNGSearch(w http.ResponseWriter, r *http.Reques
 	resp, err := doDirectOrClient(r.Context(), client, httpReq, shouldRetryDirect(connData))
 	upstreamLatencyMs := time.Since(upstreamStart).Milliseconds()
 	if err != nil {
-		return searchError(http.StatusBadGateway, fmt.Sprintf("SearXNG unreachable at %s (start a local SearXNG instance, set SEARXNG_URL, or use antigravity/gemini/bing): %v", targetBase, err))
+		return searchError(http.StatusBadGateway, "SearXNG upstream unreachable (configure a SearXNG connection or use another search provider)")
 	}
 	defer resp.Body.Close()
 

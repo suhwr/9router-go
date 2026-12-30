@@ -212,7 +212,7 @@ func readPplxEvents(r io.Reader, emit func(pplxEvent) bool) {
 	emit(pplxEvent{delta: "", answer: fullAnswer, backendUUID: backendUUID, done: true})
 }
 
-func streamPplxAsOpenAI(ctx context.Context, w http.ResponseWriter, body io.Reader, model string, parsed pplxParsed, req *Request) error {
+func streamPplxAsOpenAI(ctx context.Context, w http.ResponseWriter, body io.Reader, model string, parsed pplxParsed, req *Request, tenantScope string) error {
 	flusher := proxy.WriteSSEHeaders(w)
 	id := "chatcmpl-pplx-" + randomUUID()[:12]
 	created := time.Now().Unix()
@@ -284,11 +284,11 @@ func streamPplxAsOpenAI(ctx context.Context, w http.ResponseWriter, body io.Read
 	if flusher != nil {
 		flusher.Flush()
 	}
-	pplxSessionStore(parsed.history, parsed.current, cleanPplxResponse(answer, true), backendUUID)
+	pplxSessionStore(tenantScope, parsed.history, parsed.current, cleanPplxResponse(answer, true), backendUUID)
 	return nil
 }
 
-func replayPplxAsOpenAI(ctx context.Context, w http.ResponseWriter, body io.Reader, model string, parsed pplxParsed) error {
+func replayPplxAsOpenAI(ctx context.Context, w http.ResponseWriter, body io.Reader, model string, parsed pplxParsed, tenantScope string) error {
 	var answer, backendUUID string
 	var thinking []string
 	readPplxEvents(body, func(ev pplxEvent) bool {
@@ -320,7 +320,7 @@ func replayPplxAsOpenAI(ctx context.Context, w http.ResponseWriter, body io.Read
 	}
 
 	answer = cleanPplxResponse(answer, true)
-	pplxSessionStore(parsed.history, parsed.current, answer, backendUUID)
+	pplxSessionStore(tenantScope, parsed.history, parsed.current, answer, backendUUID)
 
 	msg := map[string]any{"role": "assistant", "content": answer}
 	if len(thinking) > 0 {

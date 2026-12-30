@@ -8,6 +8,7 @@ import (
 	"hash"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -71,18 +72,37 @@ type Break struct {
 	Reason  string `json:"reason"`
 }
 
+type unlinkedCounter interface {
+	UnlinkedCount(ctx context.Context) (int64, error)
+}
+
 // VerifyReport summarizes a chain verification.
 type VerifyReport struct {
-	OK         bool      `json:"ok"`
-	Chains     int       `json:"chains"`
-	Entries    int       `json:"entries"`
-	Breaks     []Break   `json:"breaks"`
-	VerifiedAt time.Time `json:"verified_at"`
+	OK            bool      `json:"ok"`
+	Chains        int       `json:"chains"`
+	Entries       int       `json:"entries"`
+	UnlinkedRows  int64     `json:"unlinked_rows,omitempty"`
+	Breaks        []Break   `json:"breaks"`
+	VerifiedAt    time.Time `json:"verified_at"`
 	// Truncated is set when verification stopped at maxBreaks.
 	Truncated bool `json:"truncated,omitempty"`
 }
 
 const maxBreaks = 100
+
+func entryHasDelimiter(e Entry) bool {
+	for _, s := range []string{
+		e.ID, e.TenantID, e.Actor, e.ActorType, e.Action, e.Target,
+		e.ResourceType, e.Outcome, e.Severity, e.ClientIP, e.UserAgent,
+		e.HTTPMethod, e.HTTPRoute, e.RequestID, e.TraceID, e.SpanID,
+		e.Detail, e.ChainID, e.PrevHash,
+	} {
+		if strings.ContainsRune(s, '\x1f') {
+			return true
+		}
+	}
+	return false
+}
 
 // Verify walks every writer chain and recomputes each row's hash. The first
 // remaining row of a chain is trusted as its anchor, because the retention
@@ -116,6 +136,8 @@ func Verify(ctx context.Context, repo chainReader, key []byte, retired ...[]byte
 				})
 				inUse += max(signer, 0)
 				switch {
+				case entryHasDelimiter(e):
+					rep.addBreak(e, "delimiter injection: field contains 0x1f")
 				case signer < 0:
 					rep.addBreak(e, "hash mismatch: row was modified")
 				case prev != nil && e.ChainSeq != prev.ChainSeq+1:
@@ -134,6 +156,14 @@ func Verify(ctx context.Context, repo chainReader, key []byte, retired ...[]byte
 				break
 			}
 			after = rows[len(rows)-1].ChainSeq
+		}
+	}
+	if uc, ok := repo.(unlinkedCounter); ok {
+		if unlinked, uErr := uc.UnlinkedCount(ctx); uErr == nil && unlinked > 0 {
+			rep.UnlinkedRows = unlinked
+			if len(key) > 0 {
+				rep.addBreak(Entry{ID: "unlinked"}, "unlinked rows without chain_id present: "+strconv.FormatInt(unlinked, 10))
+			}
 		}
 	}
 	rep.VerifiedAt = time.Now().UTC()

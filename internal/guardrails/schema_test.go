@@ -32,6 +32,21 @@ func TestCompileResponseSchemaFromBody(t *testing.T) {
 	if rs := CompileResponseSchemaFromBody(remote); rs != nil {
 		t.Error("a remote-$ref schema compiled; the compiler must register no loaders")
 	}
+	// A local file:// $ref (jsonschema/v5 registers a default "file" os.Open
+	// loader unless LoadURL is overridden) MUST fail closed and never open local files.
+	localFile := schemaBody(`{"$ref":"file:///etc/passwd"}`)
+	if rs := CompileResponseSchemaFromBody(localFile); rs != nil {
+		t.Error("a file:// $ref schema compiled; local file loader must be disabled")
+	}
+	devZero := schemaBody(`{"$ref":"file:///dev/zero"}`)
+	if rs := CompileResponseSchemaFromBody(devZero); rs != nil {
+		t.Error("a file:///dev/zero $ref schema compiled; local file loader must be disabled")
+	}
+	// Internal JSON pointer $refs must continue to work normally.
+	internalRef := schemaBody(`{"$defs":{"city":{"type":"string"}},"type":"object","properties":{"city":{"$ref":"#/$defs/city"}},"required":["city"]}`)
+	if rs := CompileResponseSchemaFromBody(internalRef); rs == nil {
+		t.Fatal("a valid schema with internal #/$defs $ref failed to compile")
+	}
 	if rs := CompileResponseSchemaFromBody(schemaBody(citySchema)); rs == nil {
 		t.Fatal("a well-formed schema did not compile")
 	}

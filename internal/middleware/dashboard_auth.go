@@ -53,6 +53,7 @@ func IsAlwaysProtectedPath(path string) bool {
 		"/api/oauth/commandcode/auto-import",
 		"/api/oauth/cursor/auto-import",
 		"/api/oauth/kiro/auto-import",
+		"/api/oauth/minimax-code/lease",
 		// Blocklist management is an operator control: a client API key handed
 		// to a tenant must never ban or unban IPs, and an install with login
 		// disabled must not expose it to anyone who can reach the port.
@@ -73,6 +74,12 @@ func IsAlwaysProtectedPath(path string) bool {
 		"/api/providers/deepseek-web/browser-login":
 		return true
 	default:
+		if strings.HasPrefix(path, "/api/providers/") && strings.HasSuffix(path, "/overrides") {
+			return true
+		}
+		if (strings.HasPrefix(path, "/api/connections/") || strings.HasPrefix(path, "/api/providers/")) && strings.HasSuffix(path, "/renew-deepseek") {
+			return true
+		}
 		return false
 	}
 }
@@ -92,6 +99,11 @@ func RequireConsoleLogAuth(repo *db.Repo) func(http.Handler) http.Handler {
 			if !auth.LoginRequiredFor(repo, r) ||
 				auth.SessionValid(r) ||
 				auth.ValidCLIToken(r.Header.Get(auth.CLITokenHeader)) {
+				if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+					if RejectCrossSiteDashboardMutation(w, r) {
+						return
+					}
+				}
 				next.ServeHTTP(w, r)
 				return
 			}

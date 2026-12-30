@@ -41,6 +41,9 @@ type Repo struct {
 	// jbBuild serialises snapshot rebuilds so concurrent first requests after
 	// a write build it once.
 	jbBuild sync.Mutex
+	// sealMu serialises read-modify-write vault slot merges (mergeExistingSlot)
+	// so concurrent connection updates never drop sibling secrets in a slot.
+	sealMu sync.Mutex
 	// settingsCache holds the parsed settings row. It lives on the Repo for
 	// the same reason activePoolIDs does: the answer belongs to one database.
 	settingsCache atomic.Pointer[cachedSettings]

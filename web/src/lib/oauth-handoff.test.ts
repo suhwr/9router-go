@@ -74,6 +74,9 @@ describe('matchPending', () => {
   test('no state falls back to freshest same-provider session', () => {
     expect(matchPending(pendings, 'cline', '')?.state).toBe('s1')
   })
+  test('mismatched non-empty state never falls back to another session (prevents OAuth Login CSRF)', () => {
+    expect(matchPending(pendings, 'cline', 'wrong-state')).toBeNull()
+  })
   test('no match returns null', () => {
     expect(matchPending(pendings, 'zed', 'zzz')).toBeNull()
     expect(matchPending([], 'cline', '')).toBeNull()
@@ -81,13 +84,17 @@ describe('matchPending', () => {
 })
 
 describe('callback read/write', () => {
-  test('round-trip + clear', () => {
+  test('round-trip + clear + TTL expiry', () => {
     const s = memStore()
     writeCallback(s, { state: 's1', raw: 'code=abc' }, 5000)
     expect(s.dump[OAUTH_CALLBACK_KEY]).toBeString()
-    expect(readCallback(s)).toMatchObject({ state: 's1', raw: 'code=abc' })
+    expect(readCallback(s, 6000)).toMatchObject({ state: 's1', raw: 'code=abc' })
+    // Expired (> 5 min) returns null and clears storage
+    expect(readCallback(s, 5000 + 6 * 60 * 1000)).toBeNull()
+    expect(s.dump[OAUTH_CALLBACK_KEY]).toBeUndefined()
+    writeCallback(s, { state: 's2', raw: 'code=def' }, 5000)
     clearCallback(s)
-    expect(readCallback(s)).toBeNull()
+    expect(readCallback(s, 6000)).toBeNull()
   })
 })
 

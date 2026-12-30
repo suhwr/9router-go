@@ -12,7 +12,7 @@ import (
 
 const (
 	callbackRelayTTL         = 5 * time.Minute
-	callbackRelayMaxEntries  = 64
+	callbackRelayMaxEntries  = 512
 	callbackRelayMaxValueLen = 4096
 )
 
@@ -78,7 +78,11 @@ func (r *callbackRelay) record(state, raw, errCode, errDesc string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.pruneLocked(now)
-	if _, exists := r.entries[state]; !exists && len(r.entries) >= callbackRelayMaxEntries {
+	if _, exists := r.entries[state]; exists {
+		// Do not let an unauthenticated request overwrite a live callback entry.
+		return
+	}
+	if len(r.entries) >= callbackRelayMaxEntries {
 		r.evictOldestLocked()
 	}
 	r.entries[state] = callbackRelayEntry{
@@ -237,7 +241,7 @@ ol li{margin:4px 0}
     try{
       if(window.opener){
         var callbackData={code:code,state:state,error:err||"",errorDescription:errDesc||""};
-        var origins=[location.origin,"http://localhost:1455"];
+        var origins=[location.origin];
         var peerHost=location.hostname==="localhost"?"127.0.0.1":(location.hostname==="127.0.0.1"?"localhost":"");
         if(peerHost){origins.push(location.protocol+"//"+peerHost+(location.port?":"+location.port:""))}
         origins.forEach(function(origin){

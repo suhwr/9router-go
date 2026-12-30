@@ -220,9 +220,17 @@ func (h *MediaHandler) trySystemoneConn(
 		if accountID == "" {
 			accountID = strings.TrimSpace(os.Getenv("CLOUDFLARE_ACCOUNT_ID"))
 		}
+		if !isSafeCloudflareAccountID(accountID) {
+			return &mediaForwardAttemptErr{status: http.StatusBadRequest, jsonMsg: "invalid cloudflare account id", retryable: false}
+		}
 		targetURL = strings.Replace(targetURL, "{accountId}", accountID, 1)
 	}
-	targetURL = strings.ReplaceAll(targetURL, "{model}", modelInfo.Model)
+	if strings.Contains(targetURL, "{model}") {
+		if !isSafeCloudflarePathSegment(modelInfo.Model) {
+			return &mediaForwardAttemptErr{status: http.StatusBadRequest, jsonMsg: "invalid model path segment", retryable: false}
+		}
+		targetURL = strings.ReplaceAll(targetURL, "{model}", modelInfo.Model)
+	}
 	req, err := handlerutil.NewOutboundRequest(r.Context(), http.MethodPost, targetURL, bytes.NewReader(finalBody))
 	if err != nil {
 		return &mediaForwardAttemptErr{status: http.StatusInternalServerError, jsonMsg: "failed to create request", retryable: false}

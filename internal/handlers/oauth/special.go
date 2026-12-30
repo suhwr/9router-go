@@ -399,7 +399,7 @@ func (h *OAuthHandler) HandleGitlabPAT(w http.ResponseWriter, r *http.Request) {
 	base := strings.TrimSuffix(strings.TrimSpace(body.BaseURL), "/")
 	if base == "" {
 		base = "https://gitlab.com"
-	} else if !validRedirectURI(base) {
+	} else if !validRedirectURI(base) || strings.ContainsAny(base, "?#") {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid GitLab baseUrl")
 		return
 	}

@@ -14,7 +14,7 @@ import (
 const cronMarker = "# 9router-go-autostart"
 
 func renderCronLine(exe string, args []string) string {
-	return "@reboot " + commandLine(exe, appendSubcommand(args, "start")) + " " + cronMarker
+	return "@reboot " + shellCommandLine(exe, appendSubcommand(args, "start")) + " " + cronMarker
 }
 
 func renderAutostartDesktop(exe string, args []string) string {

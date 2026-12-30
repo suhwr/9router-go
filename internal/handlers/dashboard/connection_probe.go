@@ -246,9 +246,6 @@ func (h *DashboardHandler) probeAPIKeyConnection(ctx context.Context, conn *mode
 	if conn.AuthType == "compatible" || strings.HasPrefix(conn.Provider, "openai-compatible-") || strings.HasPrefix(conn.Provider, "anthropic-compatible-") {
 		return h.probeCompatibleConnection(ctx, conn, data, raw, client)
 	}
-	if psdStr(data.ProviderSpecificData, "baseUrl") != "" || psdStr(raw, "baseUrl") != "" || psdStr(raw, "baseURL") != "" {
-		return h.probeCompatibleConnection(ctx, conn, data, raw, client)
-	}
 	if h.Repo != nil {
 		if node, _, err := h.Repo.GetProviderNodeByID(conn.Provider); err == nil && node != nil {
 			return h.probeCompatibleConnection(ctx, conn, data, raw, client)
@@ -257,6 +254,13 @@ func (h *DashboardHandler) probeAPIKeyConnection(ctx context.Context, conn *mode
 
 	provider := providers.ResolveAlias(conn.Provider)
 	cfg, known := providers.KnownProviders[provider]
+	// Never divert fixed-origin form-handoff providers (gemini-web, deepseek-web,
+	// commandcode) to an attacker-supplied baseUrl/baseURL probe.
+	if !isFormHandoffProvider(provider) && !known {
+		if psdStr(data.ProviderSpecificData, "baseUrl") != "" || psdStr(raw, "baseUrl") != "" || psdStr(raw, "baseURL") != "" {
+			return h.probeCompatibleConnection(ctx, conn, data, raw, client)
+		}
+	}
 	if !known {
 		if _, ok := oauthProbeConfigs[provider]; ok {
 			return h.probeOAuthConnection(ctx, conn, data, client)

@@ -385,7 +385,7 @@
   {#if loginBgUrl}
     <div
       class="absolute inset-0 bg-cover bg-center bg-no-repeat transition-all duration-700"
-      style:background-image="url({loginBgUrl})"
+      style:background-image="url('{loginBgUrl.replace(/['"\\()]/g, '')}')"
     ></div>
     <div class="absolute inset-0 bg-black/60 sm:backdrop-blur-[1px] pointer-events-none" aria-hidden="true"></div>
   {:else}

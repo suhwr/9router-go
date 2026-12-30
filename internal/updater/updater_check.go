@@ -111,7 +111,11 @@ func checkGitHubReleases(ctx context.Context, apiURL string) (*UpdateInfo, error
 		Assets  []releaseAsset `json:"assets"`
 	}
 
-	if err := json.UnmarshalRead(resp.Body, &release); err != nil {
+	rawRelease, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(rawRelease, &release); err != nil {
 		return nil, err
 	}
 

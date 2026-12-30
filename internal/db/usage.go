@@ -111,6 +111,14 @@ const requestDetailListSelect = `
 const requestDetailCount = `SELECT COUNT(*) FROM requestDetails %s`
 
 func (r *Repo) GetRequestDetailsPaged(ctx context.Context, limit, offset int, since string) ([]RequestDetailListRow, int, error) {
+	if limit <= 0 {
+		limit = 50
+	} else if limit > 1000 {
+		limit = 1000
+	}
+	if offset < 0 {
+		offset = 0
+	}
 	where := ""
 	var args []any
 	if since != "" {

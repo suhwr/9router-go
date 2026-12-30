@@ -272,8 +272,8 @@ func requestOrigin(r *http.Request) string {
 	if r.TLS != nil || (auth.RequestIsFromTrustedProxy(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
 		scheme = "https"
 	}
-	host := r.Host
-	if host == "" {
+	host := strings.TrimSpace(r.Host)
+	if host == "" || strings.ContainsAny(host, " \t\r\n/\\<>\"'@") {
 		host = "localhost"
 	}
 	return scheme + "://" + host
@@ -381,19 +381,19 @@ func injectBranding(rawHTML []byte, settings map[string]any, fullURL, origin str
 	// 1. Replace <title>
 	escapedTitle := html.EscapeString(pageTitle)
 	if reTitle.MatchString(htmlStr) {
-		htmlStr = reTitle.ReplaceAllString(htmlStr, "<title>"+escapedTitle+"</title>")
+		htmlStr = reTitle.ReplaceAllLiteralString(htmlStr, "<title>"+escapedTitle+"</title>")
 	}
 
 	// 2. Replace apple-mobile-web-app-title
 	escapedAppName := html.EscapeString(appName)
 	if reAppleTitle.MatchString(htmlStr) {
-		htmlStr = reAppleTitle.ReplaceAllString(htmlStr, `<meta name="apple-mobile-web-app-title" content="`+escapedAppName+`" />`)
+		htmlStr = reAppleTitle.ReplaceAllLiteralString(htmlStr, `<meta name="apple-mobile-web-app-title" content="`+escapedAppName+`" />`)
 	}
 
 	// 3. Replace theme-color
 	escapedTheme := html.EscapeString(accentColor)
 	if reThemeColor.MatchString(htmlStr) {
-		htmlStr = reThemeColor.ReplaceAllString(htmlStr, `<meta name="theme-color" content="`+escapedTheme+`" />`)
+		htmlStr = reThemeColor.ReplaceAllLiteralString(htmlStr, `<meta name="theme-color" content="`+escapedTheme+`" />`)
 	}
 
 	// 4. Update favicon links
@@ -401,22 +401,22 @@ func injectBranding(rawHTML []byte, settings map[string]any, fullURL, origin str
 	if faviconUrl != "" && faviconUrl != "/favicon.svg" {
 		favLink := `<link rel="icon" href="` + escapedFav + `" />`
 		if reFaviconIco.MatchString(htmlStr) {
-			htmlStr = reFaviconIco.ReplaceAllString(htmlStr, favLink)
+			htmlStr = reFaviconIco.ReplaceAllLiteralString(htmlStr, favLink)
 		}
 		if reFaviconSvg.MatchString(htmlStr) {
-			htmlStr = reFaviconSvg.ReplaceAllString(htmlStr, "")
+			htmlStr = reFaviconSvg.ReplaceAllLiteralString(htmlStr, "")
 		}
 		if reAppleTouch.MatchString(htmlStr) {
-			htmlStr = reAppleTouch.ReplaceAllString(htmlStr, `<link rel="apple-touch-icon" href="`+escapedFav+`" />`)
+			htmlStr = reAppleTouch.ReplaceAllLiteralString(htmlStr, `<link rel="apple-touch-icon" href="`+escapedFav+`" />`)
 		}
 	}
 
 	// 5. Clean up any pre-existing description, OG, Twitter, canonical, or init script
-	htmlStr = reDescription.ReplaceAllString(htmlStr, "")
-	htmlStr = reOG.ReplaceAllString(htmlStr, "")
-	htmlStr = reTwitter.ReplaceAllString(htmlStr, "")
-	htmlStr = reCanonical.ReplaceAllString(htmlStr, "")
-	htmlStr = reInitScript.ReplaceAllString(htmlStr, "")
+	htmlStr = reDescription.ReplaceAllLiteralString(htmlStr, "")
+	htmlStr = reOG.ReplaceAllLiteralString(htmlStr, "")
+	htmlStr = reTwitter.ReplaceAllLiteralString(htmlStr, "")
+	htmlStr = reCanonical.ReplaceAllLiteralString(htmlStr, "")
+	htmlStr = reInitScript.ReplaceAllLiteralString(htmlStr, "")
 
 	// 6. Build meta tags
 	escapedDesc := html.EscapeString(description)

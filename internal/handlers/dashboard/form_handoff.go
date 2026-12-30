@@ -5,10 +5,24 @@ import (
 	"net/http"
 
 	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/providers"
 	"9router/proxy/internal/vault"
 )
 
 var errFormHandoff = errors.New("the captured sign-in cannot be read; sign in again")
+
+// isFormHandoffProvider reports whether provider uses writeCapturedLogin /
+// openFormHandoff to receive local host browser cookies or CLI tokens.
+// These providers are strictly fixed-origin and must never accept custom
+// endpoint / baseUrl overrides that would exfiltrate the decrypted secret.
+func isFormHandoffProvider(provider string) bool {
+	switch providers.ResolveAlias(provider) {
+	case "gemini-web", "deepseek-web", "commandcode":
+		return true
+	default:
+		return false
+	}
+}
 
 // writeCapturedLogin answers a browser sign-in with its credentials encrypted.
 // The form sends them back unchanged to create the connection, so a session or

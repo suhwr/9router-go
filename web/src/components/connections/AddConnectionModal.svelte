@@ -342,7 +342,9 @@
       openDesignUserCode = res.user_code || ''
       openDesignSignIn = 'waiting'
       if (typeof window !== 'undefined' && openDesignAuthUrl) {
-        window.open(openDesignAuthUrl, '_blank')
+        if (/^https?:\/\//i.test(openDesignAuthUrl)) {
+          window.open(openDesignAuthUrl, '_blank', 'noopener,noreferrer')
+        }
       }
       await pollOpenDesignOnce(res.device_code, res.session || {})
       const interval = res.interval && res.interval > 0 ? res.interval : 2

@@ -59,28 +59,33 @@ func fitWorkbuddyNULPattern(schema map[string]any) bool {
 	if !ok || !strings.Contains(pattern, `\0`) {
 		return false
 	}
-	fixed := pattern
-	for {
-		idx := strings.Index(fixed, `\0`)
-		if idx < 0 {
-			break
-		}
-		// `\0` is only an octal escape when no digit follows; `\0` before a
-		// digit is already a valid escape and must stay.
-		if idx+2 < len(fixed) && fixed[idx+2] >= '0' && fixed[idx+2] <= '9' {
-			rest := fixed[idx+2:]
-			// skip past the octal digits so the scan resumes after them
-			end := 0
-			for end < len(rest) && rest[end] >= '0' && rest[end] <= '7' && end < 3 {
-				end++
+	var b strings.Builder
+	b.Grow(len(pattern))
+	for i := 0; i < len(pattern); {
+		if pattern[i] == '\\' && i+1 < len(pattern) {
+			switch pattern[i+1] {
+			case '\\':
+				// Escaped backslash: copy verbatim and advance past both chars.
+				b.WriteString(`\\`)
+				i += 2
+				continue
+			case '0':
+				// `\0` before a digit is an octal/decimal escape, not bare NUL;
+				// copy `\0` and advance so non-octal digits like `\08` never loop.
+				if i+2 < len(pattern) && pattern[i+2] >= '0' && pattern[i+2] <= '9' {
+					b.WriteString(`\0`)
+					i += 2
+					continue
+				}
+				b.WriteString(`\u0000`)
+				i += 2
+				continue
 			}
-			fixed = fixed[:idx] + `\0` + rest[end:]
-			continue
 		}
-		fixed = fixed[:idx] + `\u0000` + fixed[idx+2:]
+		b.WriteByte(pattern[i])
+		i++
 	}
-	// a doubled backslash is an escaped backslash, not a NUL escape
-	fixed = strings.ReplaceAll(fixed, `\\`, `\\`)
+	fixed := b.String()
 	if fixed == pattern {
 		return false
 	}

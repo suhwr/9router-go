@@ -79,8 +79,10 @@ var (
 	pplxSessions  = map[string]pplxSessionEntry{}
 )
 
-func pplxSessionKey(history []pplxMessage) string {
+func pplxSessionKey(tenantScope string, history []pplxMessage) string {
 	var b strings.Builder
+	b.WriteString(tenantScope)
+	b.WriteByte('\x00')
 	for _, h := range history {
 		b.WriteString(h.Role)
 		b.WriteByte(':')
@@ -95,11 +97,11 @@ func pplxSessionKey(history []pplxMessage) string {
 	return fmt.Sprintf("%08x", h)
 }
 
-func pplxSessionLookup(history []pplxMessage) string {
+func pplxSessionLookup(tenantScope string, history []pplxMessage) string {
 	if len(history) == 0 {
 		return ""
 	}
-	key := pplxSessionKey(history)
+	key := pplxSessionKey(tenantScope, history)
 	pplxSessionMu.Lock()
 	defer pplxSessionMu.Unlock()
 	entry, ok := pplxSessions[key]
@@ -113,12 +115,12 @@ func pplxSessionLookup(history []pplxMessage) string {
 	return entry.backendUUID
 }
 
-func pplxSessionStore(history []pplxMessage, current, answer, backendUUID string) {
+func pplxSessionStore(tenantScope string, history []pplxMessage, current, answer, backendUUID string) {
 	if backendUUID == "" {
 		return
 	}
 	full := append(append([]pplxMessage{}, history...), pplxMessage{Role: "user", Content: current}, pplxMessage{Role: "assistant", Content: answer})
-	key := pplxSessionKey(full)
+	key := pplxSessionKey(tenantScope, full)
 	pplxSessionMu.Lock()
 	defer pplxSessionMu.Unlock()
 	pplxSessions[key] = pplxSessionEntry{backendUUID: backendUUID, at: time.Now()}
@@ -258,7 +260,8 @@ func ForwardPerplexityWeb(w http.ResponseWriter, req *Request) error {
 	}
 
 	parsed := parsePplxMessages(body["messages"])
-	followUp := pplxSessionLookup(parsed.history)
+	tenantScope := req.ConnectionID + "|" + req.SessionID
+	followUp := pplxSessionLookup(tenantScope, parsed.history)
 	query := buildPplxQuery(parsed, followUp, body["tools"])
 	if strings.TrimSpace(query) == "" {
 		writeOpenAIError(w, http.StatusBadRequest, "Empty query after processing")
@@ -314,9 +317,9 @@ func ForwardPerplexityWeb(w http.ResponseWriter, req *Request) error {
 	}
 
 	if req.IsStream {
-		return streamPplxAsOpenAI(ctx, w, resp.Body, model, parsed, req)
+		return streamPplxAsOpenAI(ctx, w, resp.Body, model, parsed, req, tenantScope)
 	}
-	return replayPplxAsOpenAI(ctx, w, resp.Body, model, parsed)
+	return replayPplxAsOpenAI(ctx, w, resp.Body, model, parsed, tenantScope)
 }
 
 func buildPplxQuery(p pplxParsed, followUp string, tools any) string {

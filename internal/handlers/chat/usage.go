@@ -124,7 +124,12 @@ func (h *ChatHandler) logUsage(ctx context.Context, info *UsageLogInfo, usage *t
 		CacheCreation1hTokens: usage.CacheCreation1hInputTokens,
 		ReasoningTokens:       usage.ReasoningTokens(),
 	})
-	metaJSON := fmt.Sprintf(`{"provider":"%s","model":"%s","connectionId":"%s"}`, info.Provider, info.Model, info.ConnectionID)
+	metaBytes, _ := json.Marshal(map[string]string{
+		"provider":     info.Provider,
+		"model":        info.Model,
+		"connectionId": info.ConnectionID,
+	})
+	metaJSON := string(metaBytes)
 
 	// Built only when an Info line will actually be emitted: at LOG_LEVEL=error
 	// — the level most deployments run at — the slice, the two metric calls and

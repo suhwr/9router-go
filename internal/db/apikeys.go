@@ -383,6 +383,10 @@ func (r *Repo) HashPlaintextApiKeys(ctx context.Context) (int, error) {
 // rows that upstream wrote with the full key. Those rows would otherwise keep
 // the secret readable and stop counting toward the key's quota.
 func (r *Repo) hashApiKeyRowTx(ctx context.Context, id, secret, stored, lookup, display string) error {
+	keyHash, err := keikey.Hash(secret)
+	if err != nil {
+		return fmt.Errorf("argon2id hash api key %s: %w", id, err)
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -390,8 +394,8 @@ func (r *Repo) hashApiKeyRowTx(ctx context.Context, id, secret, stored, lookup, 
 	defer func() { _ = tx.Rollback() }()
 	// Guarded on the old value so a concurrent rotation is never undone.
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE apiKeys SET key = ?, lookupHash = ?, keyHash = '', keyDisplay = ? WHERE id = ? AND key = ?`,
-		stored, lookup, display, id, secret,
+		`UPDATE apiKeys SET key = ?, lookupHash = ?, keyHash = ?, keyDisplay = ? WHERE id = ? AND key = ?`,
+		stored, lookup, keyHash, display, id, secret,
 	); err != nil {
 		return err
 	}
@@ -409,10 +413,14 @@ func (r *Repo) hashApiKeyRowTx(ctx context.Context, id, secret, stored, lookup, 
 	return tx.Commit()
 }
 
+func escapeLikePattern(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
 // maskKeyInDailyUsage does the same for the per-day rollups, where the key is
 // part of the object names inside a JSON document.
 func maskKeyInDailyUsage(ctx context.Context, tx *sql.Tx, secret, mask string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT dateKey, data FROM usageDaily WHERE data LIKE ?`, "%"+secret+"%")
+	rows, err := tx.QueryContext(ctx, `SELECT dateKey, data FROM usageDaily WHERE data LIKE ? ESCAPE '\'`, "%"+escapeLikePattern(secret)+"%")
 	if err != nil {
 		return err
 	}
@@ -508,9 +516,17 @@ func (r *Repo) GetApiKeyByID(id string) (*models.APIKey, error) {
 
 func (r *Repo) RotateApiKeySecret(id, plaintext, keyDisplay string) error {
 	stored, lookup := StoredKeyParts(plaintext)
+	var keyHash string
+	if plaintext != "" && !strings.HasPrefix(plaintext, hashedKeyPrefix) {
+		var err error
+		keyHash, err = keikey.Hash(plaintext)
+		if err != nil {
+			return fmt.Errorf("rotate api key secret %s: %w", id, err)
+		}
+	}
 	res, err := r.db.Exec(
-		`UPDATE apiKeys SET key = ?, keyDisplay = ?, keyHash = '', lookupHash = ? WHERE id = ?`,
-		stored, keyDisplay, lookup, id,
+		`UPDATE apiKeys SET key = ?, keyDisplay = ?, keyHash = ?, lookupHash = ? WHERE id = ?`,
+		stored, keyDisplay, keyHash, lookup, id,
 	)
 	if err != nil {
 		return fmt.Errorf("rotate api key secret %s: %w", id, err)
@@ -518,6 +534,7 @@ func (r *Repo) RotateApiKeySecret(id, plaintext, keyDisplay string) error {
 	if n, err := res.RowsAffected(); err == nil && n == 0 {
 		return fmt.Errorf("rotate api key secret %s: %w", id, errNoSuchApiKey)
 	}
+	keikey.DefaultAuthCache().Clear()
 	return nil
 }
 

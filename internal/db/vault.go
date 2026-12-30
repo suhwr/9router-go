@@ -45,6 +45,18 @@ var providerSpecificSecretFields = []string{
 	// the site's document path answers the router or challenges it.
 	"deepSeekCookie",
 	"firebaseIdToken",
+	// OAuth / provider-specific tokens that previously bypassed vault sealing.
+	"dpopJwk",
+	"clientSecret",
+	"controlKey",
+	"copilotToken",
+	"cookie",
+	"zcodeJwtToken",
+	"zaiBusinessToken",
+	"zaiRefreshToken",
+	"oauthAccessToken",
+	"webhookSecret",
+	"signingKey",
 	// A proxy address may carry the proxy's password.
 	"connectionProxyUrl",
 }
@@ -229,7 +241,7 @@ func (r *Repo) rewrapConnections(ctx context.Context, tx *sql.Tx, v *vault.Vault
 		return 0, nil, fmt.Errorf("rotate master key: read connections: %w", err)
 	}
 	for _, t := range targets {
-		wrapped, err := v.Rewrap(t.wrapped, newKey)
+		wrapped, err := v.RewrapWithAAD(t.wrapped, newKey, connSlotAAD(t.id, t.slot))
 		if err != nil {
 			failures = append(failures, t.id+"/"+t.slot)
 			continue

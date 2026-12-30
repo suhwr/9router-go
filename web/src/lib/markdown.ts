@@ -133,7 +133,7 @@ parser.use({
       href = stripControlChars(href).trim()
       const altAttr = escapeHtml(text || 'image')
       const titleAttr = title ? ` title="${escapeHtml(title)}"` : ''
-      return `<img src="${escapeHtml(href)}" alt="${altAttr}"${titleAttr} class="pg-md-img" loading="lazy" />`
+      return `<img src="${escapeHtml(href)}" alt="${altAttr}"${titleAttr} class="pg-md-img" loading="lazy" referrerpolicy="no-referrer" />`
     },
   },
 })

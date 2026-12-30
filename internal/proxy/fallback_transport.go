@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"sync"
@@ -53,11 +54,10 @@ func (t *FallbackTransport) RoundTrip(req *http.Request) (*http.Response, error)
 
 	resp, err := base.RoundTrip(req)
 	if isProxyFailure(err, resp) {
-		// The strict gate below doRequestOnce cannot act on a replay that
-		// never returns to it: fall through to Direct here and a strict
-		// request answers from the host's real IP. Return the refusal.
-		if strictOnly(req.Context()) {
-			log.Warn("proxy", "proxy failed, strict forbids direct fallback", "url", req.URL.String(), "error", err)
+		// Never fall back to direct on SSRF refusal, strict proxy context, or an
+		// explicitly assigned proxy / edge relay transport.
+		if errors.Is(err, ErrSSRFBlocked) || strictOnly(req.Context()) || transportProxyIsAssigned(base) {
+			log.Warn("proxy", "proxy failed, strict/assigned proxy forbids direct fallback", "url", req.URL.String(), "error", err)
 			return resp, err
 		}
 		if resp != nil && resp.Body != nil {

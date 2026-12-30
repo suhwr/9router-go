@@ -114,6 +114,16 @@ func (h *HermesHandler) HandlePost(w http.ResponseWriter, r *http.Request) {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "baseUrl and model are required")
 		return
 	}
+	if strings.ContainsAny(baseURL, "\r\n\x00") || strings.ContainsAny(req.APIKey, "\r\n\x00") {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "baseUrl and apiKey must not contain control characters")
+		return
+	}
+	for _, sel := range selections {
+		if !isSafeHermesRole(sel.Role) || strings.ContainsAny(sel.Model, "\r\n\x00") {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid hermes role or model")
+			return
+		}
+	}
 	if !strings.HasSuffix(baseURL, "/v1") {
 		baseURL += "/v1"
 	}

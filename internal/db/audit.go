@@ -193,6 +193,16 @@ func (r *AuditRepo) ChainIDs(ctx context.Context) ([]string, error) {
 	return out, rows.Err()
 }
 
+// UnlinkedCount reports rows in audit_log with an empty chain_id so Verify can
+// detect unsigned rows injected alongside active chains.
+func (r *AuditRepo) UnlinkedCount(ctx context.Context) (int64, error) {
+	var count int64
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_log WHERE chain_id = ''`).Scan(&count); err != nil {
+		return 0, fmt.Errorf("audit: count unlinked rows: %w", err)
+	}
+	return count, nil
+}
+
 func (r *AuditRepo) DeleteOlderThan(ctx context.Context, cutoff time.Time) (int64, error) {
 	if ctx == nil {
 		return 0, fmt.Errorf("audit: delete old: nil context")

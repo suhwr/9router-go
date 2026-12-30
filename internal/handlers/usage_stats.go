@@ -5,6 +5,8 @@ import (
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/translator"
 	"9router/proxy/internal/usagetracker"
+	"crypto/sha256"
+	"encoding/hex"
 	json "encoding/json/v2"
 	"net/http"
 	"sort"
@@ -181,6 +183,25 @@ type UsageStatsResponse struct {
 // HandleUsageStats aggregates usage over the window named by ?period. Besides the
 // dashboard presets ("today", "24h", "7d", "30d", "60d", "all") it accepts any
 // <n>d or <n>h window, so the selector is not limited to a fixed set.
+// safeAPIKeyBucketID returns a non-secret, collision-resistant identifier for
+// JSON map keys in byApiKey so two keys sharing a prefix never collapse while
+// raw legacy keys are never leaked in API responses.
+func safeAPIKeyBucketID(rawKey string) string {
+	trimmed := strings.TrimSpace(rawKey)
+	if trimmed == "" || trimmed == "***" || trimmed == "local-no-key" {
+		return "local-no-key"
+	}
+	if strings.Contains(trimmed, "***") {
+		return trimmed
+	}
+	masked := maskAPIKeyForStats(trimmed)
+	if masked == "" {
+		masked = "***"
+	}
+	sum := sha256.Sum256([]byte(trimmed))
+	return masked + "#" + hex.EncodeToString(sum[:4])
+}
+
 // maskAPIKeyForStats masks an API key for usage stats display and grouping.
 // Keys <= 12 characters mask to firstChar + "***" to prevent leaking the raw
 // key in apiKeyMasked, keyName, and apiKeyKey (upstream usageRepo.js parity).
@@ -348,7 +369,7 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 				apiKey = "local-no-key"
 				trimmed = "local-no-key"
 			}
-			bucketKey := apiKey + "|" + rawModel + "|" + provider
+			bucketKey := safeAPIKeyBucketID(apiKey) + "|" + rawModel + "|" + provider
 			cur := resp.ByApiKey[bucketKey]
 			cur.RawModel = rawModel
 			cur.Provider = providerDisplay

@@ -400,6 +400,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			req.Header.Del("X-Api-Key")
 			req.Header.Del("Cookie")
 			req.Header.Del("Proxy-Authorization")
+			req.Header.Del("X-9r-Cli-Token")
+			req.Header.Del("X-9r-Password")
+			req.Header.Del("X-9r-Totp")
 			for k, v := range providerCfg.StaticHeaders {
 				req.Header.Set(k, v)
 			}

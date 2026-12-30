@@ -469,8 +469,9 @@ func isGrepOutput(s string) bool {
 	if len(lines) < 2 {
 		return false
 	}
+	limit := min(len(lines), 3)
 	count := 0
-	for _, l := range lines[:3] {
+	for _, l := range lines[:limit] {
 		if len(strings.SplitN(l, ":", 3)) >= 2 {
 			count++
 		}

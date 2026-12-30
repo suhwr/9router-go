@@ -15,6 +15,8 @@ export const OAUTH_PENDING_KEY = '9router.oauth.pending.v1'
 export const OAUTH_CALLBACK_KEY = '9router.oauth.callback.v1'
 // Pending sessions older than this are ignored (stale Login clicks).
 export const PENDING_TTL_MS = 15 * 60 * 1000
+// Callbacks older than this are ignored and cleared from storage.
+export const CALLBACK_TTL_MS = 5 * 60 * 1000
 
 export interface OAuthPending {
   provider: string
@@ -81,15 +83,16 @@ export function clearPending(store: KVStore, provider: string, state: string): v
   }
 }
 
-/** Find the pending session for an incoming callback: same state wins,
- * otherwise a fresh same-provider session (some flows omit state echo). */
+/** Find the pending session for an incoming callback: when state is supplied,
+ * require an exact state match (never fall back on state mismatch — prevents
+ * OAuth Login CSRF). When state is empty (manual paste / state-less flow),
+ * fall back to the freshest same-provider pending session. */
 export function matchPending(pendings: OAuthPending[], provider: string, state: string): OAuthPending | null {
   if (state) {
     const byState = pendings.filter((e) => e.state === state)
-    if (byState.length > 0) {
-      const sameProvider = byState.find((e) => e.provider === provider)
-      return sameProvider || byState[byState.length - 1]
-    }
+    if (byState.length === 0) return null
+    const sameProvider = byState.find((e) => e.provider === provider)
+    return sameProvider || byState[byState.length - 1]
   }
   const fresh = pendings.filter((e) => e.provider === provider)
   return fresh.length > 0 ? fresh[fresh.length - 1] : null
@@ -103,9 +106,13 @@ export function writeCallback(store: KVStore, cb: Omit<OAuthCallback, 'at'>, now
   }
 }
 
-export function readCallback(store: KVStore): OAuthCallback | null {
+export function readCallback(store: KVStore, now = Date.now()): OAuthCallback | null {
   const cb = readJSON<OAuthCallback>(store, OAUTH_CALLBACK_KEY)
   if (!cb || typeof cb.raw !== 'string') return null
+  if (typeof cb.at === 'number' && cb.at > 0 && now - cb.at > CALLBACK_TTL_MS) {
+    clearCallback(store)
+    return null
+  }
   return cb
 }
 

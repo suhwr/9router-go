@@ -1117,7 +1117,7 @@
                 </p>
                 <button
                   type="button"
-                  onclick={() => window.open(tailscaleAuthUrl, '_blank')}
+                  onclick={() => /^https?:\/\//i.test(tailscaleAuthUrl) && window.open(tailscaleAuthUrl, '_blank', 'noopener,noreferrer')}
                   class="w-full py-2 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs transition cursor-pointer flex items-center justify-center gap-1.5"
                 >
                   <ExternalLink class="w-3.5 h-3.5" />

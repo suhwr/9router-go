@@ -18,13 +18,15 @@ var windowsTaskUser = func() string {
 }
 
 func windowsQuoteArg(arg string) string {
-	if arg == "" {
+	clean := strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(arg)
+	if clean == "" {
 		return `""`
 	}
-	if !strings.ContainsAny(arg, " \t") {
-		return arg
+	if !strings.ContainsAny(clean, " \t\"&|<>^%") {
+		return clean
 	}
-	return `"` + arg + `"`
+	escaped := strings.ReplaceAll(clean, `"`, `\"`)
+	return `"` + escaped + `"`
 }
 
 func windowsCommandLine(exe string, args []string) string {

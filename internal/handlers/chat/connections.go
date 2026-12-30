@@ -65,6 +65,14 @@ func (h *ChatHandler) selectConnection(ctx context.Context, provider string, con
 	serviceKind := handlerutil.GetServiceKind(ctx)
 
 	if connectionID != "" {
+		// Enforce custom provider node contract expiry and lifetime token quota
+		// even when the caller pins a connection via x-connection-id.
+		nodeState := providerLimitStateFrom(ctx)
+		if refusal, blocked := h.providerNodeBlocked(ctx, nodeState, provider, h.providerLimitsFor(ctx, nodeState, provider)); blocked {
+			log.Warn("connections", "provider node unusable for pinned connection",
+				"provider", provider, "model", model, "conn", connectionID, "axis", refusal.Axis)
+			return nil, nil, h.providerLimitError(ctx, provider, refusal)
+		}
 		conn, err = h.Repo.GetProviderConnectionByID(connectionID)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to fetch connection %s: %w", connectionID, err)

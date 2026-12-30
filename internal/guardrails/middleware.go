@@ -151,13 +151,9 @@ func Inbound(store PolicyStore, audit Audit, sw Switch) func(http.Handler) http.
 
 			rewritten, err := json.Marshal(scanned)
 			if err != nil {
-				// The scan mutated the payload into something that will not
-				// re-marshal. Failing closed here would be a lie about what
-				// the content was; pass the original through and let the
-				// provider see unmasked data only if it really cannot be
-				// encoded, which the handler will reject anyway.
-				r.Body = io.NopCloser(bytes.NewReader(body))
-				next.ServeHTTP(w, r)
+				// Fail closed when a masking policy mutated the payload and
+				// could not re-encode it, rather than forwarding unmasked secrets.
+				handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Guardrail policy failed to encode redacted request.")
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(rewritten))

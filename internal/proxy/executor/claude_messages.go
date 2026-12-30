@@ -14,16 +14,36 @@ import (
 	"9router/proxy/internal/translator"
 )
 
+const maxThinkingCaptureBytes = 4 << 20 // 4 MiB cap on SSE thinking capture buffer
+
+type cappedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	rem := c.max - c.buf.Len()
+	if rem > 0 {
+		if len(p) <= rem {
+			_, _ = c.buf.Write(p)
+		} else {
+			_, _ = c.buf.Write(p[:rem])
+		}
+	}
+	return len(p), nil
+}
+
 // handleClaudeMessagesStream pipes a Claude Messages SSE stream from upstream,
 // translating chunks to OpenAI SSE format when the downstream client is an OpenAI client.
 func handleClaudeMessagesStream(w http.ResponseWriter, req *Request, upstream io.Reader) error {
 	// Tee the upstream stream so signed thinking can be remembered/stored once
 	// the stream ends, without touching the client-facing branch (upstream
-	// captureSignedThinking, decolua/9router f62c8c04).
-	var captureBuf bytes.Buffer
-	upstream = io.TeeReader(upstream, &captureBuf)
+	// captureSignedThinking, decolua/9router f62c8c04). Bounded so long streams
+	// cannot exhaust process memory.
+	captureBuf := &cappedBuffer{max: maxThinkingCaptureBytes}
+	upstream = io.TeeReader(upstream, captureBuf)
 	defer func() {
-		captureClaudeThinking(captureBuf.Bytes(), true, req, !req.ClaudeClient)
+		captureClaudeThinking(captureBuf.buf.Bytes(), true, req, !req.ClaudeClient)
 	}()
 	// Built before either branch returns: a /v1/messages client on a Claude
 	// upstream still needs fitted tool names restored, and the TranslateResp

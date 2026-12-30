@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"strings"
@@ -169,7 +170,7 @@ func zcodePollContext(ctx context.Context, provider, flowID string, session map[
 	}
 
 	origin := zcodeOAuthOrigin()
-	pollURL := origin + "/api/v1/oauth/cli/poll/" + flowID
+	pollURL := origin + "/api/v1/oauth/cli/poll/" + url.PathEscape(flowID)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pollURL, nil)
 	if err != nil {

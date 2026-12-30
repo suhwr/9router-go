@@ -35,12 +35,10 @@ var budgetReservationDisabledLogged atomic.Bool
 // hold's job is done. Settle is idempotent, so an early release beside the
 // defer cannot double-free.
 func (h *ChatHandler) reserveBudget(ctx context.Context, w http.ResponseWriter, bodyMap map[string]any, info *ModelInfo, requested string) (func(), bool) {
-	if info == nil || len(info.ComboModels) > 0 {
-		// A combo's member — and its price — is chosen per attempt by the
-		// fallback loop; the model budget leaves combo resolutions alone in
-		// v1 and the hold keeps the same shape.
+	if info == nil {
 		return nil, false
 	}
+	isCombo := len(info.ComboModels) > 0
 	if bodyMap == nil || h.Repo == nil {
 		return nil, false
 	}
@@ -113,8 +111,9 @@ func (h *ChatHandler) reserveBudget(ctx context.Context, w http.ResponseWriter, 
 		})
 	}
 
-	// Model budget: the resolved model's entry, skipped for a combo.
-	if settings != nil && len(settings.ModelBudgets) > 0 {
+	// Model budget: the resolved model's entry, skipped for a combo (combos
+	// enforce per-member model budgets inside the fallback/fusion loops).
+	if !isCombo && settings != nil && len(settings.ModelBudgets) > 0 {
 		if _, cfg, ok := modelBudgetEntry(settings.ModelBudgets, requested, info); ok && cfg.LimitMicros > 0 {
 			limits := budget.Limits{LimitMicros: cfg.LimitMicros, Period: cfg.Period, HardCutoff: true}
 			d := budget.CheckModel(ctx, h.Repo, key.Key, modelBudgetLedgerSpellings(info), limits, now)
@@ -164,18 +163,29 @@ func (h *ChatHandler) reserveBudget(ctx context.Context, w http.ResponseWriter, 
 	// no output term — holding a model's whole output window per request
 	// would saturate the budget against traffic that may not use it, and the
 	// unheld share is bounded to requests that state no cap.
+	priceProvider, priceModel := info.Provider, info.Model
+	if isCombo {
+		// Use the first resolvable member as the reservation estimate so
+		// concurrent combo traffic still honors hard-cutoff key/tag/session holds.
+		for _, entry := range info.ComboModels {
+			if mi := h.resolveModelEntry(ctx, entry); mi != nil {
+				priceProvider, priceModel = mi.Provider, mi.Model
+				break
+			}
+		}
+	}
 	promptTokens := middleware.EstimatePromptTokensFromMap(bodyMap)
 	outTokens := 0
 	if n, ok := bodyMap["max_tokens"].(float64); ok && n > 0 {
 		outTokens = int(n)
-		if _, maxOut := modelContextLimits(info.Provider, info.Model); maxOut > 0 && outTokens > maxOut {
+		if _, maxOut := modelContextLimits(priceProvider, priceModel); maxOut > 0 && outTokens > maxOut {
 			outTokens = maxOut
 		}
 	}
 	if promptTokens <= 0 && outTokens <= 0 {
 		return nil, false
 	}
-	_, total, priceable := pricing.EstimateCostBreakdown(info.Provider, info.Model, pricing.TokenCounts{
+	_, total, priceable := pricing.EstimateCostBreakdown(priceProvider, priceModel, pricing.TokenCounts{
 		PromptTokens:     promptTokens,
 		CompletionTokens: outTokens,
 	})

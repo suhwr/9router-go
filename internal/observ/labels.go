@@ -2,15 +2,25 @@ package observ
 
 import (
 	"strings"
+	"sync"
 
 	"9router/proxy/internal/keyedhash"
 )
 
-const maxLabelLen = 64
+const (
+	maxLabelLen      = 64
+	unknownLabel     = "unknown"
+	overflowLabel    = "_other"
+	maxLabelDistinct = 2048
+)
 
-const unknownLabel = "unknown"
+var (
+	labelCardMu   sync.RWMutex
+	labelCardSeen = make(map[string]struct{}, 256)
+)
 
-// Label returns a bounded, non-empty label value that is safe to expose.
+// Label returns a bounded, non-empty label value that is safe to expose and
+// cannot cause unbounded Prometheus series cardinality explosion.
 //
 // Values that look like a credential are collapsed to unknownLabel rather
 // than truncated: design rule 6 (never expose a plaintext key) has to hold
@@ -24,6 +34,25 @@ func Label(v string) string {
 	if len(v) > maxLabelLen {
 		v = v[:maxLabelLen]
 	}
+	labelCardMu.RLock()
+	_, ok := labelCardSeen[v]
+	full := len(labelCardSeen) >= maxLabelDistinct
+	labelCardMu.RUnlock()
+	if ok {
+		return v
+	}
+	if full {
+		return overflowLabel
+	}
+	labelCardMu.Lock()
+	defer labelCardMu.Unlock()
+	if _, ok := labelCardSeen[v]; ok {
+		return v
+	}
+	if len(labelCardSeen) >= maxLabelDistinct {
+		return overflowLabel
+	}
+	labelCardSeen[v] = struct{}{}
 	return v
 }
 

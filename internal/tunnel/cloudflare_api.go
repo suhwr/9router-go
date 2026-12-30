@@ -71,8 +71,23 @@ type dnsRecord struct {
 // is given. Handing it an envelope struct would make it decode an array into a
 // struct, which fails — so a caller that wants the raw payload needs this
 // variant instead.
+func isSafeCFSegment(s string) bool {
+	if s == "" || len(s) > 128 {
+		return false
+	}
+	for _, r := range s {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 func ResolveAccountID(ctx context.Context, opts CloudflareOptions) (string, error) {
 	if id := strings.TrimSpace(opts.AccountID); id != "" {
+		if !isSafeCFSegment(id) {
+			return "", fmt.Errorf("tunnel.ResolveAccountID: invalid Cloudflare account id")
+		}
 		return id, nil
 	}
 	var accounts []struct {

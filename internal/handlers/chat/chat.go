@@ -205,6 +205,18 @@ func (h *ChatHandler) HandleChatCompletions(w http.ResponseWriter, r *http.Reque
 	}
 
 	ctx = withProviderPreferences(ctx, prefs)
+	// Request-level routing tags (issue #2677): metadata.tags narrows the
+	// connection pool; they ride ctx like the provider steer.
+	ctx = withRoutingTags(ctx, resolveRequestRoutingTags(body))
+	// Tag-based spend budgets (#2716) and per-session caps (#2721) must run
+	// BEFORE built-in web tools dispatch so X-9Router-Web-Tools: on cannot
+	// bypass tag/session budgets, RequireSessionID, or MaxIterations.
+	if h.enforceTagBudget(w, r, ctx) {
+		return
+	}
+	if h.enforceSessionCaps(w, r, ctx) {
+		return
+	}
 
 	// Server-side built-in web tools (web_search & web_fetch). When active,
 	// bypass semantic/exact prompt caches so real-time queries stay fresh.
@@ -227,25 +239,11 @@ func (h *ChatHandler) HandleChatCompletions(w http.ResponseWriter, r *http.Reque
 	if len(steer) > 0 {
 		ctx = semanticcache.WithSteer(ctx, steer)
 	}
-	// Request-level routing tags (issue #2677): metadata.tags narrows the
-	// connection pool; they ride ctx like the provider steer.
-	ctx = withRoutingTags(ctx, resolveRequestRoutingTags(body))
 	// Per-request cache controls (#2687): X-9Router-Cache no-cache|bypass|
 	// force-refresh|no-store plus TTL/namespace headers ride ctx into both
 	// cache layers, where they may only narrow what the operator allows.
 	cacheCtl := parseCacheControl(r.Header)
 	ctx = semanticcache.WithCacheControl(ctx, cacheCtl)
-	// Tag-based spend budgets (#2716): a tag whose ceiling is spent refuses
-	// here, before any dispatch or cache answer is written.
-	if h.enforceTagBudget(w, r, ctx) {
-		return
-	}
-	// Per-session budget and iteration caps (#2721): a key's per-session
-	// ceilings refuse here too, before any dispatch or cache answer is
-	// written — the same position the tag budget holds.
-	if h.enforceSessionCaps(w, r, ctx) {
-		return
-	}
 	// Mandatory tenant scope for semantic & prompt caches (prevents cross-key
 	// response leakage and keeps different outbound guardrail policies isolated).
 	cacheTenantID := ""

@@ -3,6 +3,8 @@ package executor
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -311,7 +313,10 @@ var defaultRequestyAffinity = &requestyAffinityStore{
 }
 
 func requestyAffinityKey(sessionID, canonical string) string {
-	return sessionID + "|" + strings.ToLower(strings.TrimSpace(canonical))
+	// Hash arbitrary caller-supplied X-Session-Id values so oversized headers
+	// cannot pin large strings in the affinity map.
+	sum := sha256.Sum256([]byte(sessionID))
+	return hex.EncodeToString(sum[:16]) + "|" + strings.ToLower(strings.TrimSpace(canonical))
 }
 
 func (a *requestyAffinityStore) get(sessionID, canonical string, now time.Time) string {

@@ -107,14 +107,13 @@ func (h *DashboardHandler) HandleGetUsageByAPIKey(w http.ResponseWriter, r *http
 				item.Name = apiKeyLabel(info.name, info.display, row.ClientKey)
 				item.KeyDisplay = info.display
 				item.Active = info.active
-				// The ledger's own mask is what the row carries, so the
-				// panel shows the same string the ledger holds.
-				item.Key = row.ClientKey
+				// Mask any raw legacy key stored before ledger masking shipped.
+				item.Key = maskLegacyClientKey(row.ClientKey)
 			} else {
 				// The key was deleted after it spent. The spend is still
 				// real, so the row is reported under its masked form.
 				item.Name = "Deleted key"
-				item.Key = row.ClientKey
+				item.Key = maskLegacyClientKey(row.ClientKey)
 			}
 		}
 		resp.Keys = append(resp.Keys, item)
@@ -127,6 +126,17 @@ func (h *DashboardHandler) HandleGetUsageByAPIKey(w http.ResponseWriter, r *http
 	}
 	sortUsageByAPIKey(resp.Keys)
 	handlerutil.WriteJSON(w, http.StatusOK, resp)
+}
+
+func maskLegacyClientKey(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "***" || strings.Contains(trimmed, "***") {
+		return trimmed
+	}
+	if handlerutil.RuneCount(trimmed) <= 12 {
+		return handlerutil.RunePrefix(trimmed, 1) + "***"
+	}
+	return handlerutil.MaskAPIKey(trimmed)
 }
 
 type usageClientKeyInfo struct {

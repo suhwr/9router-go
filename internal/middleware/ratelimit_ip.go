@@ -3,6 +3,8 @@ package middleware
 import (
 	"context"
 	"net/http"
+	"net/netip"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -47,8 +49,19 @@ func (l IPLimits) spansForIP(minute time.Duration) []windowSpan {
 }
 
 // IPScopeKey namespaces an IP's slot inside the shared limiter maps, so an IP
-// can never collide with a key id or a provider id.
-func IPScopeKey(ip string) string { return "ip:" + ip }
+// can never collide with a key id or a provider id. IPv6 addresses are grouped
+// by /64 prefix so an attacker rotating host bits cannot bypass rate limits.
+func IPScopeKey(ip string) string {
+	trimmed := strings.TrimSpace(ip)
+	if addr, err := netip.ParseAddr(trimmed); err == nil {
+		addr = addr.Unmap()
+		if addr.Is6() && !addr.IsLoopback() {
+			return "ip:" + netip.PrefixFrom(addr, 64).Masked().String()
+		}
+		return "ip:" + addr.String()
+	}
+	return "ip:" + trimmed
+}
 
 func (rl *RateLimiter) AcquireIP(ctx context.Context, ip string, limits IPLimits, timeout time.Duration) (waited time.Duration, ok bool) {
 	if rl == nil || ip == "" || !limits.Armed() {

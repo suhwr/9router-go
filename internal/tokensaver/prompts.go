@@ -126,7 +126,7 @@ func GetPonytailPrompt(level string) string {
 // Returns modified body and true if any modification was made.
 func InjectSystemPrompt(body []byte, prompt string) ([]byte, bool) {
 	var req map[string]any
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := json.Unmarshal(body, &req); err != nil || req == nil {
 		return body, false
 	}
 
@@ -351,7 +351,7 @@ const claudeCodeIdentityPrefix = "You are Claude Code"
 // Returns modified body and true if any modification was made.
 func InjectSystemPromptClaude(body []byte, prompt string) ([]byte, bool) {
 	var req map[string]any
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := json.Unmarshal(body, &req); err != nil || req == nil {
 		return body, false
 	}
 

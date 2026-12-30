@@ -106,9 +106,14 @@ func (b *AutoBan) pruneLocked(now time.Time) {
 		}
 	}
 	for len(b.records) >= autoBanMaxEntries {
+		// Evict only non-banned entries first so an attacker flooding 401s from
+		// distinct IPs cannot evict actively banned entries.
 		var oldestKey string
 		var oldestTime time.Time
 		for k, r := range b.records {
+			if !r.expiresAt.IsZero() && now.Before(r.expiresAt) {
+				continue
+			}
 			t := r.windowFrom
 			if r.bannedAt.After(t) {
 				t = r.bannedAt
@@ -116,6 +121,15 @@ func (b *AutoBan) pruneLocked(now time.Time) {
 			if oldestKey == "" || t.Before(oldestTime) {
 				oldestKey = k
 				oldestTime = t
+			}
+		}
+		if oldestKey == "" {
+			// Fallback only if every single entry in the table is actively banned.
+			for k, r := range b.records {
+				if oldestKey == "" || r.expiresAt.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = r.expiresAt
+				}
 			}
 		}
 		if oldestKey == "" {

@@ -88,6 +88,18 @@ func (c *Cache) Len() int {
 	return len(c.entries)
 }
 
+// Clear drops all cached API key verifications immediately (used on key
+// rotation, deactivation, deletion, or policy edits).
+func (c *Cache) Clear() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.entries)
+	c.order = c.order[:0]
+}
+
 func (c *Cache) evictLocked() {
 	now := time.Now()
 	live := c.order[:0]

@@ -359,7 +359,7 @@ func stripKiroMap(req map[string]any, changed *bool) {
 
 func StripSystemPromptSegments(body []byte, format string) ([]byte, bool) {
 	var req map[string]any
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := json.Unmarshal(body, &req); err != nil || req == nil {
 		return body, false
 	}
 	changed := stripSystemPromptSegmentsMap(req, format)
@@ -457,7 +457,7 @@ func injectKiroRea(req map[string]any) bool {
 
 func ApplyReaAllow(body []byte, format string) ([]byte, bool) {
 	var req map[string]any
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := json.Unmarshal(body, &req); err != nil || req == nil {
 		return body, false
 	}
 	changed := stripSystemPromptSegmentsMap(req, format)

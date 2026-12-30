@@ -3,7 +3,9 @@ package audit
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Entry is one stored audit row: the record the hash chain signs and the
@@ -47,9 +49,24 @@ func newEntryID() string {
 	return "au_" + hex.EncodeToString(b[:])
 }
 
+// truncate shortens s to at most n bytes without splitting a multi-byte UTF-8
+// rune (preventing PostgreSQL invalid-UTF-8 batch insert rejections).
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
 	return s[:n]
+}
+
+// sanitizeChainField removes the 0x1f field delimiter used by entryHash so
+// untrusted request headers (User-Agent, X-Request-ID, etc.) cannot spoof
+// adjacent columns in the HMAC preimage.
+func sanitizeChainField(s string) string {
+	if strings.ContainsRune(s, '\x1f') {
+		return strings.ReplaceAll(s, "\x1f", " ")
+	}
+	return s
 }

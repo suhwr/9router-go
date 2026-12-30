@@ -16,12 +16,17 @@ var (
 	runitSystemLink = "/var/service/9router-go"
 )
 
+func escapeDoubleQuotedShell(s string) string {
+	clean := strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(s)
+	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`").Replace(clean)
+}
+
 func renderOpenRCScript(exe string, args []string) string {
 	return "#!/sbin/openrc-run\n" +
 		"# 9router-go gateway — managed by `9router-go service install/uninstall`.\n" +
 		"description=\"9router-go AI API proxy gateway\"\n" +
-		"command=" + quoteArg(exe) + "\n" +
-		"command_args=\"" + openRCArgs(args) + "\"\n" +
+		"command=" + quoteShellArg(exe) + "\n" +
+		"command_args=\"" + escapeDoubleQuotedShell(openRCArgs(args)) + "\"\n" +
 		"command_background=\"yes\"\n" +
 		"pidfile=\"/run/9router-go.pid\"\n" +
 		"depend() {\n" +
@@ -103,7 +108,7 @@ func runitTarget() string {
 func renderRunitRun(exe string, args []string) string {
 	return "#!/bin/sh\n" +
 		"# 9router-go gateway — managed by `9router-go service install/uninstall`.\n" +
-		"exec " + commandLine(exe, args) + "\n"
+		"exec " + shellCommandLine(exe, args) + "\n"
 }
 
 func installRunit(exe string, args []string) (Info, error) {

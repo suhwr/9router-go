@@ -486,7 +486,15 @@ func (p *StreamContentPeeker) writeHeld(b []byte) (int, error) {
 	switch {
 	case text != "" && IsBannerSuspect(text):
 		// The complete text is still banner-shaped (or a prefix of a lead-in):
-		// hold the completed frames and wait for the next one.
+		// hold the completed frames and wait for the next one, unless the
+		// buffer cap (2 MiB) would be exceeded.
+		if p.buf.Len()+len(chunk) > 2<<20 {
+			p.heldContent = false
+			p.sawContent = true
+			p.buf.Write(chunk)
+			p.commitLocked()
+			return len(b), nil
+		}
 		p.heldContent = true
 		p.bannerText = text
 		p.buf.Write(chunk)

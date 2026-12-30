@@ -10,10 +10,18 @@ import (
 	"9router/proxy/internal/models"
 )
 
+// connSlotAAD binds a wrapped DEK and GCM ciphertext to its specific
+// providerConnections row ID and slot name, preventing cross-row ciphertext copy.
+func connSlotAAD(id, slot string) []byte {
+	return []byte("providerConnections:" + id + ":" + slot)
+}
+
 func (r *Repo) sealConnectionData(ctx context.Context, id, data string) (string, error) {
 	if !r.sealingEnabled() || data == "" {
 		return data, nil
 	}
+	r.sealMu.Lock()
+	defer r.sealMu.Unlock()
 	fields, ok := decodeObject(data)
 	if !ok {
 		return data, nil
@@ -44,7 +52,7 @@ func (r *Repo) sealConnectionData(ctx context.Context, id, data string) (string,
 		if err != nil {
 			return data, fmt.Errorf("seal connection %s/%s: marshal: %w", id, slot, err)
 		}
-		wrapped, ciphertext, err := r.Vault().Seal(string(encoded))
+		wrapped, ciphertext, err := r.Vault().SealWithAAD(string(encoded), connSlotAAD(id, slot))
 		if err != nil {
 			return data, fmt.Errorf("seal connection %s/%s: %w", id, slot, err)
 		}
@@ -77,7 +85,7 @@ func (r *Repo) sealConnectionData(ctx context.Context, id, data string) (string,
 			if err != nil {
 				return data, fmt.Errorf("seal connection %s/nested: marshal: %w", id, err)
 			}
-			wrapped, ciphertext, err := r.Vault().Seal(string(encoded))
+			wrapped, ciphertext, err := r.Vault().SealWithAAD(string(encoded), connSlotAAD(id, SlotSecret))
 			if err != nil {
 				return data, fmt.Errorf("seal connection %s/nested: %w", id, err)
 			}
@@ -107,6 +115,8 @@ func (r *Repo) replaceSealConnectionData(ctx context.Context, id, data string) (
 	if !r.sealingEnabled() {
 		return data, nil
 	}
+	r.sealMu.Lock()
+	defer r.sealMu.Unlock()
 	fields, ok := decodeObject(data)
 	if !ok {
 		for _, slot := range SealedSlots {
@@ -143,7 +153,7 @@ func (r *Repo) replaceSealConnectionData(ctx context.Context, id, data string) (
 		if err != nil {
 			return data, fmt.Errorf("replace seal connection %s/%s: marshal: %w", id, slot, err)
 		}
-		wrapped, ciphertext, err := r.Vault().Seal(string(encoded))
+		wrapped, ciphertext, err := r.Vault().SealWithAAD(string(encoded), connSlotAAD(id, slot))
 		if err != nil {
 			return data, fmt.Errorf("replace seal connection %s/%s: %w", id, slot, err)
 		}
@@ -176,7 +186,7 @@ func (r *Repo) mergeExistingSlot(id, slot string, dst map[string]any) {
 	if secretWrapped == "" || secretCt == "" {
 		return
 	}
-	plain, err := r.Vault().Open(secretWrapped, secretCt)
+	plain, err := r.Vault().OpenWithAAD(secretWrapped, secretCt, connSlotAAD(id, slot))
 	if err != nil {
 		return
 	}
@@ -206,7 +216,7 @@ func (r *Repo) openConnectionData(id, data string, sealed [6]string) string {
 		if wrapped == "" || ciphertext == "" {
 			continue
 		}
-		plain, err := v.Open(wrapped, ciphertext)
+		plain, err := v.OpenWithAAD(wrapped, ciphertext, connSlotAAD(id, slot))
 		if err != nil {
 			log.Warn("vault", "sealed credential could not be opened; row left untouched",
 				"conn", id, "slot", slot, "error", err)
@@ -256,6 +266,14 @@ func connSecretFields(data string) []string {
 			}
 		}
 	}
+	for _, name := range providerSpecificSecretFields {
+		if slices.Contains(slotFields[SlotSecret], name) || slices.Contains(slotFields[SlotToken], name) || slices.Contains(slotFields[SlotRefresh], name) {
+			continue
+		}
+		if s, ok := fields[name].(string); ok && s != "" {
+			found = append(found, name)
+		}
+	}
 	if psd, ok := fields["providerSpecificData"].(map[string]any); ok {
 		for _, name := range providerSpecificSecretFields {
 			if s, ok := psd[name].(string); ok && s != "" {
@@ -269,7 +287,17 @@ func connSecretFields(data string) []string {
 func takeSlotFields(fields map[string]any, slot string) (payload map[string]any, taken bool) {
 	for name, value := range fields {
 		s, isString := value.(string)
-		if !isString || s == "" || !slices.Contains(slotFields[slot], name) {
+		if !isString || s == "" {
+			continue
+		}
+		match := slices.Contains(slotFields[slot], name)
+		if !match && slot == SlotSecret &&
+			!slices.Contains(slotFields[SlotToken], name) &&
+			!slices.Contains(slotFields[SlotRefresh], name) &&
+			slices.Contains(providerSpecificSecretFields, name) {
+			match = true
+		}
+		if !match {
 			continue
 		}
 		if payload == nil {
@@ -327,10 +355,12 @@ type preparedSeal struct {
 
 func (r *Repo) prepareSeal(id, data string) (preparedSeal, error) {
 	out := preparedSeal{data: data}
-	out.sealedPair = r.sealedPairFor(id)
 	if !r.sealingEnabled() || data == "" {
 		return out, nil
 	}
+	r.sealMu.Lock()
+	defer r.sealMu.Unlock()
+	out.sealedPair = r.sealedPairFor(id)
 	fields, ok := decodeObject(data)
 	if !ok {
 		return out, nil
@@ -359,7 +389,7 @@ func (r *Repo) prepareSeal(id, data string) (preparedSeal, error) {
 		if err != nil {
 			return out, fmt.Errorf("prepare seal connection %s/%s: marshal: %w", id, slot, err)
 		}
-		wrapped, ciphertext, err := r.Vault().Seal(string(encoded))
+		wrapped, ciphertext, err := r.Vault().SealWithAAD(string(encoded), connSlotAAD(id, slot))
 		if err != nil {
 			return out, fmt.Errorf("prepare seal connection %s/%s: %w", id, slot, err)
 		}
@@ -386,7 +416,7 @@ func (r *Repo) prepareSeal(id, data string) (preparedSeal, error) {
 			if err != nil {
 				return out, fmt.Errorf("prepare seal connection %s/nested: marshal: %w", id, err)
 			}
-			wrapped, ciphertext, err := r.Vault().Seal(string(encoded))
+			wrapped, ciphertext, err := r.Vault().SealWithAAD(string(encoded), connSlotAAD(id, SlotSecret))
 			if err != nil {
 				return out, fmt.Errorf("prepare seal connection %s/nested: %w", id, err)
 			}

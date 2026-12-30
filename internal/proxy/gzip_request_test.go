@@ -36,6 +36,7 @@ type gzipTestServer struct {
 
 func newGzipTestServer(t *testing.T, status int, headers map[string]string, body string) *gzipTestServer {
 	t.Helper()
+	t.Setenv("ALLOW_PRIVATE_NETWORKING", "true")
 	rec := &gzipTestServer{}
 	rec.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec.calls++

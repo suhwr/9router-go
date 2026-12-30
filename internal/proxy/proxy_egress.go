@@ -29,6 +29,22 @@ func proxiesViaAssignment(client *http.Client) bool {
 }
 
 func transportProxyIsAssigned(rt http.RoundTripper) bool {
+	// An edge relay transport is always an explicitly assigned proxy path: a
+	// failure must never silently fall back to the host's direct IP.
+	for cur := rt; cur != nil; {
+		switch t := cur.(type) {
+		case *relayTransport:
+			return true
+		case forbidDirectReplayTransport:
+			cur = t.base
+		case *FallbackTransport:
+			cur = t.Base
+		case connectBudgetTransport:
+			cur = t.base
+		default:
+			cur = nil
+		}
+	}
 	tr := unwrapHTTPTransport(rt)
 	if tr == nil {
 		return false

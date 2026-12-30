@@ -129,12 +129,13 @@ func pbDecode(data []byte) []pbField {
 			pos += adv
 		case pbWireLen:
 			ln, m := pbReadVarint(data[pos:])
-			if m == 0 || pos+int(ln) > len(data) {
+			if m == 0 || ln > uint64(len(data)-pos-m) {
 				return fields
 			}
 			pos += m
-			fields = append(fields, pbField{Num: num, Wire: wire, Val: data[pos : pos+int(ln)]})
-			pos += int(ln)
+			segLen := int(ln)
+			fields = append(fields, pbField{Num: num, Wire: wire, Val: data[pos : pos+segLen]})
+			pos += segLen
 		case pbWireFixed64:
 			if pos+8 > len(data) {
 				return fields

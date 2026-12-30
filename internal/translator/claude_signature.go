@@ -78,14 +78,15 @@ func walkClaudeProtobuf(buf []byte, visit func(fieldNum int, wireType int, value
 			i += 8
 		case 2: // length-delimited
 			l, n := readClaudeVarint(buf[i:])
-			if n <= 0 || i+n+int(l) > len(buf) {
+			if n <= 0 || l > uint64(len(buf)-i-n) {
 				return false
 			}
 			i += n
-			if !visit(fieldNum, wireType, buf[i:i+int(l)]) {
+			segLen := int(l)
+			if !visit(fieldNum, wireType, buf[i:i+segLen]) {
 				return false
 			}
-			i += int(l)
+			i += segLen
 		case 5: // 32-bit
 			if i+4 > len(buf) {
 				return false

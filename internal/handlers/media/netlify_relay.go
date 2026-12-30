@@ -63,7 +63,19 @@ const (
 // stream body gives cannot-unmarshal-object-into-Go-struct-field (502).
 // Response shape mirrors the other relays: relay headers stripped, status/body
 // passed through.
-const netlifyRelayCode = `exports.handler = async (event) => {
+const netlifyRelayCode = `function isBlockedRelayTarget(raw) {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return true;
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (!h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".internal") || h.endsWith(".local")) return true;
+    if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) return true;
+    if (h === "::1" || h === "::" || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("::ffff:")) return true;
+    return false;
+  } catch { return true; }
+}
+
+exports.handler = async (event) => {
   const headers = {};
   for (const [k, v] of Object.entries(event.headers || {})) {
     headers[k.toLowerCase()] = v;
@@ -79,12 +91,31 @@ const netlifyRelayCode = `exports.handler = async (event) => {
       body: JSON.stringify({ error: "Missing x-relay-target header" }),
     };
   }
+  if (isBlockedRelayTarget(target)) {
+    return {
+      statusCode: 403,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ error: "Target URL not allowed" }),
+    };
+  }
+  const expectedSecret = (typeof process !== "undefined" && process.env && process.env.RELAY_SECRET) || "";
+  if (expectedSecret) {
+    const provided = headers["x-relay-secret"] || "";
+    if (provided.length !== expectedSecret.length) {
+      return { statusCode: 401, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "Unauthorized" }) };
+    }
+    let diff = 0;
+    for (let i = 0; i < expectedSecret.length; i++) diff |= provided.charCodeAt(i) ^ expectedSecret.charCodeAt(i);
+    if (diff !== 0) {
+      return { statusCode: 401, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "Unauthorized" }) };
+    }
+  }
 
   const targetUrl = target.replace(/\/$/, "") + relayPath;
   const forwardHeaders = { ...event.headers };
   for (const k of Object.keys(forwardHeaders)) {
     const lower = k.toLowerCase();
-    if (lower === "x-relay-target" || lower === "x-relay-path" || lower === "host") {
+    if (lower === "x-relay-target" || lower === "x-relay-path" || lower === "x-relay-secret" || lower === "host") {
       delete forwardHeaders[k];
     }
   }

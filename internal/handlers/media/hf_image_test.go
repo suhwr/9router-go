@@ -207,6 +207,7 @@ func TestHandleImages_HuggingFace_BareBase64BecomesDataURI(t *testing.T) {
 // A provider image URL (not a data URI) is downloaded by the gateway and
 // answered as b64_json.
 func TestHandleImages_HuggingFace_FetchesProviderImageURL(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_NETWORKING", "true")
 	imageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
 		_, _ = w.Write([]byte{0x89, 0x50, 0x4e, 0x47})

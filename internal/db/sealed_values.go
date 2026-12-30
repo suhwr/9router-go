@@ -531,6 +531,11 @@ func (r *Repo) RotateMasterKey(ctx context.Context, newKey []byte) (moved int, f
 	if err != nil {
 		return 0, nil, err
 	}
+	tn, tfailed, err := r.rewrapThinkingCache(ctx, tx, v, newKey)
+	if err != nil {
+		return 0, nil, err
+	}
+	moved, failures = moved+tn, append(failures, tfailed...)
 	n, failed, err := r.rewrapSettings(ctx, tx, v, newKey)
 	if err != nil {
 		return 0, nil, err

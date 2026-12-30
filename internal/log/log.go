@@ -407,7 +407,7 @@ func output(l Level, tag, msg string, kv ...any) {
 }
 
 // secretValuePattern matches credential-shaped key/value pairs in a log line.
-var secretValuePattern = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|authorization|set-cookie|cookie|x-api-key|x-9r-password|x-9r-cli-token|x-9r-totp)["']?\s*[:=]\s*"?(?:bearer\s+)?)([A-Za-z0-9._~+/=-]{8,})`)
+var secretValuePattern = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|authorization|set-cookie|cookie|x-api-key|x-9r-password|x-9r-cli-token|x-9r-totp)["']?\s*[:=]\s*"?(?:(?:bearer|basic)\s+)?)([A-Za-z0-9._~+/=-]{8,})`)
 
 // bearerTokenPattern matches standalone common API key / token formats.
 var bearerTokenPattern = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{35}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b`)

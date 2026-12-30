@@ -67,6 +67,12 @@ func (r *Repo) CreateApiKeyWithLimits(ctx context.Context, p CreateApiKeyParams)
 	if p.KeyDisplay == "" {
 		p.KeyDisplay = keikey.Mask(p.Key)
 	}
+	var keyHash string
+	if p.Key != "" && !strings.HasPrefix(p.Key, hashedKeyPrefix) {
+		if h, hashErr := keikey.Hash(p.Key); hashErr == nil {
+			keyHash = h
+		}
+	}
 
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -75,8 +81,8 @@ func (r *Repo) CreateApiKeyWithLimits(ctx context.Context, p CreateApiKeyParams)
 	defer func() { _ = tx.Rollback() }()
 
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO apiKeys (id, key, lookupHash, name, machineId, isActive, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, stored, lookup, nameVal, machineVal, true, now,
+		`INSERT INTO apiKeys (id, key, lookupHash, keyHash, name, machineId, isActive, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, stored, lookup, keyHash, nameVal, machineVal, true, now,
 	)
 	if err != nil {
 		return fmt.Errorf("insert api key %s: %w", p.ID, err)

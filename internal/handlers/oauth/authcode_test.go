@@ -29,6 +29,7 @@ func TestHandleAuthCodeAuthorize_shapes(t *testing.T) {
 }
 
 func TestHandleAuthCodeExchange_iflow(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_NETWORKING", "true")
 	var sawBasic, sawUserinfo bool
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

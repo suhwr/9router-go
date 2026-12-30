@@ -1,11 +1,13 @@
 package guardrails
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
@@ -15,7 +17,10 @@ import (
 
 type schemaCtxKey struct{}
 
-const maxSchemaFindings = 10
+const (
+	maxSchemaFindings      = 10
+	maxResponseSchemaBytes = 256 << 10 // 256 KiB cap against pathological schema DoS
+)
 
 // ResponseSchema is the request's response_format.json_schema, compiled and
 // ready to judge answers against.
@@ -53,7 +58,20 @@ func CompileResponseSchemaFromBody(body []byte) *ResponseSchema {
 	if probe.ResponseFormat.Type != "json_schema" || len(probe.ResponseFormat.JSONSchema.Schema) == 0 {
 		return nil
 	}
-	compiled, err := jsonschema.CompileString("response_format.json_schema.schema", string(probe.ResponseFormat.JSONSchema.Schema))
+	if len(probe.ResponseFormat.JSONSchema.Schema) > maxResponseSchemaBytes {
+		return nil
+	}
+	c := jsonschema.NewCompiler()
+	// Disable ALL external $ref loaders (including jsonschema/v5's default "file"
+	// os.Open loader) so an untrusted request cannot open local files or dial out.
+	c.LoadURL = func(string) (io.ReadCloser, error) {
+		return nil, errors.New("external $ref loading disabled")
+	}
+	const resourceURL = "response_format.json_schema.schema"
+	if err := c.AddResource(resourceURL, bytes.NewReader(probe.ResponseFormat.JSONSchema.Schema)); err != nil {
+		return nil
+	}
+	compiled, err := c.Compile(resourceURL)
 	if err != nil {
 		return nil
 	}

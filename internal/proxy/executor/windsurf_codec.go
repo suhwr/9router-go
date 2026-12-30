@@ -176,8 +176,10 @@ func wsDecodeDoneChunk(buf []byte) (int, int) {
 			}
 		case 2:
 			ln, o := wsReadVarint(usage, off)
-			off = o
-			off += int(ln)
+			if o <= off || ln > uint64(len(usage)-o) {
+				return prompt, completion
+			}
+			off = o + int(ln)
 		default:
 			return prompt, completion
 		}

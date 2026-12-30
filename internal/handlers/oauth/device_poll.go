@@ -14,7 +14,10 @@ import (
 
 func kilocodePoll(ctx context.Context, code string) (deviceTokens, error) {
 	var t deviceTokens
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.kilo.ai/api/device-auth/codes/"+code, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.kilo.ai/api/device-auth/codes/"+url.PathEscape(code), nil)
+	if err != nil {
+		return t, fmt.Errorf("poll_failed: %w", err)
+	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := deviceClient.Do(req)
 	if err != nil {

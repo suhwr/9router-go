@@ -5,9 +5,12 @@ import (
 	json "encoding/json/v2"
 	"fmt"
 	"net/http"
+	"time"
 
+	"9router/proxy/internal/budget"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
+	"9router/proxy/internal/middleware"
 	"9router/proxy/internal/translator"
 )
 
@@ -48,6 +51,44 @@ func (h *ChatHandler) handleFusion(ctx context.Context, w http.ResponseWriter, b
 		}
 	}
 	panel := h.ApplyComboStrategy(ctx, strategy, comboModels, comboName, stickyLimit)
+	// Enforce per-candidate model allowlist and per-model budgets on fusion
+	// panel members and judge model.
+	if key := middleware.AuthenticatedApiKeyFromContext(ctx); key != nil && key.Key != "" {
+		settings := h.settingsForRequest(ctx)
+		coveredByCombo := comboName != "" && h.checkModelAccessCtx(ctx, key, comboName) == nil
+		allowedCandidate := func(entry string) bool {
+			mi := h.resolveModelEntry(ctx, entry)
+			if mi == nil {
+				return false
+			}
+			ref := mi.Model
+			if mi.Provider != "" {
+				ref = mi.Provider + "/" + mi.Model
+			}
+			if !coveredByCombo && h.checkModelAccessCtx(ctx, key, ref) != nil {
+				return false
+			}
+			if settings != nil && len(settings.ModelBudgets) > 0 && h.Repo != nil {
+				if _, cfg, ok := modelBudgetEntry(settings.ModelBudgets, ref, mi); ok && cfg.LimitMicros > 0 {
+					limits := budget.Limits{LimitMicros: cfg.LimitMicros, Period: cfg.Period, HardCutoff: true}
+					if d := budget.CheckModel(ctx, h.Repo, key.Key, modelBudgetLedgerSpellings(mi), limits, time.Now()); d.Refuse {
+						return false
+					}
+				}
+			}
+			return true
+		}
+		filtered := make([]string, 0, len(panel))
+		for _, entry := range panel {
+			if allowedCandidate(entry) {
+				filtered = append(filtered, entry)
+			}
+		}
+		panel = filtered
+		if customJudgeModel != "" && !allowedCandidate(customJudgeModel) {
+			customJudgeModel = ""
+		}
+	}
 	if len(panel) == 0 {
 		handlerutil.WriteJSONError(cw, http.StatusBadRequest, "fusion combo has no models")
 		return

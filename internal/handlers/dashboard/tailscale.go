@@ -86,10 +86,14 @@ func probeTailscaleStatus(ctx context.Context, bin string) (*TailscaleStatusJSON
 }
 
 func tailscaleLoginWithKey(ctx context.Context, bin, authKey string) error {
+	trimmed := strings.TrimSpace(authKey)
+	if trimmed == "" || strings.HasPrefix(strings.ToLower(trimmed), "file:") || strings.ContainsAny(trimmed, "\r\n\x00") {
+		return errors.New("invalid tailscale auth key")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	out, err := tailscaleExec(ctx, bin, "up", "--authkey="+authKey, "--accept-routes")
+	out, err := tailscaleExec(ctx, bin, "up", "--authkey="+trimmed, "--accept-routes")
 	if err != nil {
 		return fmt.Errorf("tailscale up with auth key: %s", strings.TrimSpace(string(out)))
 	}

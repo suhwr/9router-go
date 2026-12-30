@@ -95,7 +95,18 @@ func PerformSelfUpdate(downloadURL, expectedSHA256 string) error {
 
 	log.Info("updater", "downloading update asset", "url", downloadURL, "target", execPath)
 
-	client := &http.Client{Timeout: 90 * time.Second}
+	client := &http.Client{
+		Timeout: 90 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("too many redirects")
+			}
+			if !isAllowedUpdateURL(req.URL.String()) {
+				return fmt.Errorf("refusing redirect to disallowed update URL: %s", req.URL.String())
+			}
+			return nil
+		},
+	}
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, downloadURL, nil)
 	if err != nil {
 		return fmt.Errorf("create download request: %w", err)

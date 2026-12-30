@@ -13,17 +13,21 @@ const (
 	modelBackoffPrefix = "modelBackoff_"
 )
 
+func escapeJSONPathSegment(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s)
+}
+
 func modelLockDataKey(model string) string {
-	// Quote the path segment so a model containing '.', '"', '[', ']' etc.
+	// Quote and escape the path segment so a model containing '.', '"', '\', '[', ']'
 	// is treated as a literal key name, not JSON path syntax.
-	return "$.\"" + modelLockPrefix + model + "\""
+	return "$.\"" + modelLockPrefix + escapeJSONPathSegment(model) + "\""
 }
 
 // modelBackoffDataKey is the per-model backoff counter used by rate-limit mode
 // "model", so a model-scoped 429 does not escalate the shared connection
 // backoffLevel and prolong sibling models' retry windows.
 func modelBackoffDataKey(model string) string {
-	return "$.\"" + modelBackoffPrefix + model + "\""
+	return "$.\"" + modelBackoffPrefix + escapeJSONPathSegment(model) + "\""
 }
 
 // LockConnectionModel stores a per-connection model lock in the

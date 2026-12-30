@@ -66,6 +66,11 @@ func IsPrivateOrReserved(ip net.IP) bool {
 			return true
 		}
 	}
+	for _, block := range nat64WellKnownPrefix {
+		if block.Contains(ip) {
+			return true
+		}
+	}
 	return false
 }
 
@@ -77,13 +82,28 @@ var cloudMetadataBlocks = parseBlocks(
 	"fd00:ec2::254/128",  // AWS IMDS over IPv6
 )
 
+var nat64WellKnownPrefix = parseBlocks("64:ff9b::/96", "64:ff9b:1::/48")
+
 // IsCloudMetadata reports whether ip is an address where a cloud hands a server
 // its own credentials. No provider lives there, so allowing private networking
-// never covers it.
+// never covers it. Also unwraps NAT64-synthesized IPv6 addresses (64:ff9b::/96).
 func IsCloudMetadata(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
 	for _, block := range cloudMetadataBlocks {
 		if block.Contains(ip) {
 			return true
+		}
+	}
+	if ip16 := ip.To16(); ip16 != nil && ip.To4() == nil {
+		if nat64WellKnownPrefix[0].Contains(ip16) {
+			embedded := net.IPv4(ip16[12], ip16[13], ip16[14], ip16[15])
+			for _, block := range cloudMetadataBlocks {
+				if block.Contains(embedded) {
+					return true
+				}
+			}
 		}
 	}
 	return false

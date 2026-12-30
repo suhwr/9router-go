@@ -92,6 +92,20 @@ func TestHandleAudioSoundGeneration_EmptyText(t *testing.T) {
 	}
 }
 
+func TestHandleAudioSoundGeneration_RejectsCrossProviderModelPrefix(t *testing.T) {
+	handler := newElevenLabsSoundHandler(t, "http://127.0.0.1:1")
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/audio/sound-generation", strings.NewReader(`{"text":"boom","model":"openai/gpt-4o"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+
+	handler.HandleAudioSoundGeneration(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("cross-provider prefix must return 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestHandleAudioSoundGeneration_NoConnection(t *testing.T) {
 	database, cleanup := setupMultimodalTestDB(t)
 	t.Cleanup(cleanup)

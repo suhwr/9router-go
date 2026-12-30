@@ -83,6 +83,8 @@ func (p *codexProxy) register(state, codeVerifier, redirectURI, name string) {
 	p.registerNonce(state, codeVerifier, redirectURI, name, "")
 }
 
+const maxCodexSessions = 64
+
 func (p *codexProxy) registerNonce(state, codeVerifier, redirectURI, name, nonce string) {
 	if state == "" || codeVerifier == "" {
 		return
@@ -90,6 +92,19 @@ func (p *codexProxy) registerNonce(state, codeVerifier, redirectURI, name, nonce
 	p.sweepStaleSessions()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if _, exists := p.sessions[state]; !exists && len(p.sessions) >= maxCodexSessions {
+		var oldestKey string
+		var oldestAt time.Time
+		for k, s := range p.sessions {
+			if oldestKey == "" || s.createdAt.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = s.createdAt
+			}
+		}
+		if oldestKey != "" {
+			delete(p.sessions, oldestKey)
+		}
+	}
 	p.sessions[state] = &codexSession{
 		codeVerifier: codeVerifier,
 		redirectURI:  redirectURI,

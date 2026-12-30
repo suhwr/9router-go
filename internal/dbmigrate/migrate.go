@@ -53,14 +53,38 @@ func Export(ctx context.Context, sqlitePath, outDir string) ([]string, error) {
 		return nil, err
 	}
 	summaries := make([]string, 0, len(tables))
+	absOutDir, err := filepath.Abs(outDir)
+	if err != nil {
+		return nil, fmt.Errorf("dbmigrate: resolve out dir: %w", err)
+	}
 	for _, t := range tables {
-		n, err := exportTable(ctx, db, t, filepath.Join(outDir, t+".jsonl"))
+		if !isSafeTableFilename(t) {
+			return nil, fmt.Errorf("dbmigrate: unsafe table name %q", t)
+		}
+		dest := filepath.Join(absOutDir, t+".jsonl")
+		rel, relErr := filepath.Rel(absOutDir, dest)
+		if relErr != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+			return nil, fmt.Errorf("dbmigrate: table path escapes output dir: %q", t)
+		}
+		n, err := exportTable(ctx, db, t, dest)
 		if err != nil {
 			return nil, err
 		}
 		summaries = append(summaries, fmt.Sprintf("%s: %d rows", t, n))
 	}
 	return summaries, nil
+}
+
+func isSafeTableFilename(name string) bool {
+	if name == "" || len(name) > 128 {
+		return false
+	}
+	for _, r := range name {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func userTables(ctx context.Context, db *sql.DB) ([]string, error) {

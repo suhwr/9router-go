@@ -56,7 +56,8 @@ func WriteFile(path string, content []byte, perm os.FileMode) error {
 	// An existing target's mode wins over perm, and is read before the temp is
 	// created so a target swapped between the two cannot change what we write.
 	if fi, statErr := os.Stat(path); statErr == nil {
-		perm = fi.Mode().Perm()
+		// Preserve group mode (e.g. 0640) while stripping world-accessible bits.
+		perm = fi.Mode().Perm() &^ 0o007
 	} else if !errors.Is(statErr, fs.ErrNotExist) {
 		return fmt.Errorf("%w: stat %s: %w", ErrWriteFailed, path, statErr)
 	}

@@ -72,7 +72,7 @@ func ConcealFingerprintTools(body []byte) ([]byte, map[string]string) {
 	}
 
 	var m map[string]any
-	if err := json.Unmarshal(body, &m); err != nil {
+	if err := json.Unmarshal(body, &m); err != nil || m == nil {
 		return body, noop
 	}
 

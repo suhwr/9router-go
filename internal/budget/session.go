@@ -33,6 +33,41 @@ type SessionUsage struct {
 	Iterations int
 }
 
+const (
+	maxTrackedSessions   = 10000
+	sessionPruneInterval = 30 * time.Second
+)
+
+var sessLastPrune time.Time
+
+func sessMaybePruneLocked(now time.Time) {
+	if len(sessState) < maxTrackedSessions && !sessLastPrune.IsZero() && now.Sub(sessLastPrune) < sessionPruneInterval {
+		return
+	}
+	sessLastPrune = now
+	for k, s := range sessState {
+		if now.Sub(s.LastActive) >= sessionIdleEvictTTL {
+			delete(sessState, k)
+		}
+	}
+	// If still over capacity after TTL eviction, evict the oldest entries to
+	// bound memory usage without allowing arbitrary session IDs to OOM.
+	for len(sessState) >= maxTrackedSessions {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, s := range sessState {
+			if oldestKey == "" || s.LastActive.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = s.LastActive
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(sessState, oldestKey)
+	}
+}
+
 // SessionUsageFor reads one session's counters. An unknown session reads as
 // zero — the same "no history" answer SpendFor gives a key with no ledger
 // rows — and so does a pair idle past the eviction TTL: its window is over.
@@ -43,8 +78,13 @@ func SessionUsageFor(rawKey, session string) SessionUsage {
 	sessMu.Lock()
 	defer sessMu.Unlock()
 	now := time.Now()
-	sessPruneLocked(now)
-	if s, ok := sessState[SessionDim(rawKey, session)]; ok {
+	sessMaybePruneLocked(now)
+	k := SessionDim(rawKey, session)
+	if s, ok := sessState[k]; ok {
+		if now.Sub(s.LastActive) >= sessionIdleEvictTTL {
+			delete(sessState, k)
+			return SessionUsage{}
+		}
 		return SessionUsage{Micros: s.Micros, Iterations: s.Iterations}
 	}
 	return SessionUsage{}
@@ -60,10 +100,10 @@ func ChargeSession(rawKey, session string, micros int64) {
 	sessMu.Lock()
 	defer sessMu.Unlock()
 	now := time.Now()
-	sessPruneLocked(now)
+	sessMaybePruneLocked(now)
 	k := SessionDim(rawKey, session)
 	s, ok := sessState[k]
-	if !ok {
+	if !ok || now.Sub(s.LastActive) >= sessionIdleEvictTTL {
 		s = &sessionUsage{}
 		sessState[k] = s
 	}
@@ -83,10 +123,10 @@ func AdmitSessionIteration(rawKey, session string, max int) bool {
 	sessMu.Lock()
 	defer sessMu.Unlock()
 	now := time.Now()
-	sessPruneLocked(now)
+	sessMaybePruneLocked(now)
 	k := SessionDim(rawKey, session)
 	s, ok := sessState[k]
-	if !ok {
+	if !ok || now.Sub(s.LastActive) >= sessionIdleEvictTTL {
 		s = &sessionUsage{}
 		sessState[k] = s
 	}
@@ -99,6 +139,7 @@ func AdmitSessionIteration(rawKey, session string, max int) bool {
 }
 
 func sessPruneLocked(now time.Time) {
+	sessLastPrune = now
 	for k, s := range sessState {
 		if now.Sub(s.LastActive) >= sessionIdleEvictTTL {
 			delete(sessState, k)

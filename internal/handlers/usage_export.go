@@ -170,7 +170,7 @@ func exportTokensField(tokensJSON, field string) string {
 	case float64:
 		return strconv.FormatInt(int64(v), 10)
 	case string:
-		return v
+		return sanitizeCSVCell(v)
 	default:
 		return "0"
 	}

@@ -112,7 +112,8 @@ func applyRawAggregate(resp *UsageStatsResponse, agg *rawAggregate, nodeNameMap,
 	if views.apiKey {
 		for key, t := range agg.byAPIKey {
 			meta := agg.apiKeyMeta[key]
-			k := resp.ByApiKey[key]
+			outKey := safeAPIKeyBucketID(meta.apiKey) + "|" + meta.rawModel + "|" + meta.provider
+			k := resp.ByApiKey[outKey]
 			k.RawModel = meta.rawModel
 			k.Provider = displayProviderName(meta.provider, nodeNameMap)
 			masked := maskAPIKeyForStats(meta.apiKey)
@@ -122,14 +123,16 @@ func applyRawAggregate(resp *UsageStatsResponse, agg *rawAggregate, nodeNameMap,
 			k.ApiKeyMasked = masked
 			k.ApiKeyKey = masked
 			k.KeyName = apiKeyDisplayName(meta.apiKey, keyNames)
-			k.Requests = t.requests
-			k.Errors = t.errors
-			k.PromptTokens = t.promptTokens
-			k.CompletionTokens = t.completionTokens
-			k.CachedTokens = t.cachedTokens
-			k.Cost = t.cost
-			k.LastUsed = t.lastUsed
-			resp.ByApiKey[key] = k
+			k.Requests += t.requests
+			k.Errors += t.errors
+			k.PromptTokens += t.promptTokens
+			k.CompletionTokens += t.completionTokens
+			k.CachedTokens += t.cachedTokens
+			k.Cost += t.cost
+			if t.lastUsed > k.LastUsed {
+				k.LastUsed = t.lastUsed
+			}
+			resp.ByApiKey[outKey] = k
 		}
 
 	}

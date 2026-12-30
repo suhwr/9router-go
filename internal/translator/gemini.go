@@ -1,6 +1,7 @@
 package translator
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // GeminiStreamState holds translation state for Gemini stream chunks.
@@ -183,6 +185,19 @@ func isGoogleFileURI(rawURL string) bool {
 		strings.HasPrefix(rawURL, "files/")
 }
 
+const (
+	remoteMediaFetchTimeout = 10 * time.Second
+	maxRemoteMediaBytes     = 10 << 20 // 10 MiB per remote media fetch
+)
+
+func isAllowedRemoteMediaMIME(mimeType string) bool {
+	m := strings.ToLower(strings.TrimSpace(mimeType))
+	return strings.HasPrefix(m, "image/") ||
+		strings.HasPrefix(m, "audio/") ||
+		strings.HasPrefix(m, "video/") ||
+		m == "application/pdf"
+}
+
 func fetchRemoteMediaInlineData(rawURL string) *GeminiInlineData {
 	if isGoogleFileURI(rawURL) {
 		return nil
@@ -190,7 +205,9 @@ func fetchRemoteMediaInlineData(rawURL string) *GeminiInlineData {
 	if _, err := ValidatePrefetchURL(rawURL); err != nil {
 		return nil
 	}
-	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), remoteMediaFetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil
 	}
@@ -204,17 +221,20 @@ func fetchRemoteMediaInlineData(rawURL string) *GeminiInlineData {
 	}
 	defer resp.Body.Close()
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 20<<20))
-	if err != nil || len(data) == 0 {
-		return nil
-	}
-
 	mimeType := resp.Header.Get("Content-Type")
 	if semi := strings.IndexByte(mimeType, ';'); semi >= 0 {
 		mimeType = strings.TrimSpace(mimeType[:semi])
 	}
 	if mimeType == "" || mimeType == "application/octet-stream" {
 		mimeType = remoteImageMimeType(rawURL)
+	}
+	if !isAllowedRemoteMediaMIME(mimeType) {
+		return nil
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRemoteMediaBytes+1))
+	if err != nil || len(data) == 0 || len(data) > maxRemoteMediaBytes {
+		return nil
 	}
 
 	return &GeminiInlineData{

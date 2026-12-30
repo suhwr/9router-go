@@ -70,23 +70,19 @@ func (r *Repo) CreateProviderConnection(ctx context.Context, id, provider, authT
 	if err != nil {
 		return fmt.Errorf("marshal provider connection data: %w", err)
 	}
-	now := nowUTC()
-	if _, err = r.db.ExecContext(ctx,
-		`INSERT INTO providerConnections (id, provider, authType, name, isActive, data, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, provider, authType, name, true, string(data), now, now,
-	); err != nil {
-		return fmt.Errorf("create provider connection: %w", err)
-	}
-	// Seal after the insert: the sealed columns are written with one UPDATE per
-	// slot, which needs the row to exist.
-	sealed, err := r.sealOnWrite(ctx, id, string(data))
+	// Seal before INSERT so plaintext credentials never land in SQLite/WAL.
+	prepared, err := r.prepareSeal(id, string(data))
 	if err != nil {
 		return err
 	}
-	if sealed != string(data) {
-		if _, err = r.db.ExecContext(ctx, `UPDATE providerConnections SET data = ? WHERE id = ?`, sealed, id); err != nil {
-			return fmt.Errorf("create provider connection: redact data: %w", err)
-		}
+	now := nowUTC()
+	if _, err = r.db.ExecContext(ctx,
+		`INSERT INTO providerConnections (id, provider, authType, name, isActive, data, `+sealedColumns+`, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, provider, authType, name, true, prepared.data,
+		prepared.sealedPair[0], prepared.sealedPair[1], prepared.sealedPair[2], prepared.sealedPair[3], prepared.sealedPair[4], prepared.sealedPair[5],
+		now, now,
+	); err != nil {
+		return fmt.Errorf("create provider connection: %w", err)
 	}
 	return nil
 }
@@ -106,25 +102,20 @@ func (r *Repo) CreateProviderConnectionFull(ctx context.Context, id, provider, a
 	} else if next, err := r.NextConnectionPriority(ctx, provider); err == nil && next > 0 {
 		priorityVal = next
 	}
-	now := nowUTC()
-	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO providerConnections (id, provider, authType, name, priority, isActive, data, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, provider, authType, name, priorityVal, true, dataJSON, now, now,
-	)
-	if err != nil {
-		return fmt.Errorf("create provider connection: %w", err)
-	}
-	// Seal after the insert so the credentials land in their own columns and
-	// the stored payload keeps only what the model resolver must read.
-	sealed, err := r.sealOnWrite(ctx, id, dataJSON)
+	// Seal before INSERT so plaintext credentials never land in SQLite/WAL.
+	prepared, err := r.prepareSeal(id, dataJSON)
 	if err != nil {
 		return err
 	}
-	if sealed == dataJSON {
-		return nil
-	}
-	if _, err = r.db.ExecContext(ctx, `UPDATE providerConnections SET data = ? WHERE id = ?`, sealed, id); err != nil {
-		return fmt.Errorf("create provider connection: redact data: %w", err)
+	now := nowUTC()
+	_, err = r.db.ExecContext(ctx,
+		`INSERT INTO providerConnections (id, provider, authType, name, priority, isActive, data, `+sealedColumns+`, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, provider, authType, name, priorityVal, true, prepared.data,
+		prepared.sealedPair[0], prepared.sealedPair[1], prepared.sealedPair[2], prepared.sealedPair[3], prepared.sealedPair[4], prepared.sealedPair[5],
+		now, now,
+	)
+	if err != nil {
+		return fmt.Errorf("create provider connection: %w", err)
 	}
 	return nil
 }

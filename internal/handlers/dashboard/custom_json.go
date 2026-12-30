@@ -61,6 +61,9 @@ var customJSONProbeDo = func(ctx context.Context, client *http.Client, method, r
 }
 
 func probeCustomJSON(ctx context.Context, client *http.Client, endpoint string, raw jsontext.Value, apiKey, model string) map[string]any {
+	if client == nil {
+		client = defaultProbeClient()
+	}
 	if model == "" {
 		model = "custom"
 	}
@@ -110,7 +113,7 @@ func validateCustomJSONConnection(ctx context.Context, nodeData *db.ProviderNode
 		}
 		return map[string]any{"valid": true, "supported": true, "error": nil}
 	}
-	out := probeCustomJSON(ctx, nil, baseURL, nodeData.CustomJSON, apiKey, modelID)
+	out := probeCustomJSON(ctx, defaultProbeClient(), baseURL, nodeData.CustomJSON, apiKey, modelID)
 	out["supported"] = true
 	return out
 }

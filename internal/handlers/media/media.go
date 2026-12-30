@@ -222,9 +222,17 @@ func (h *MediaHandler) tryJSONMediaLaneConn(
 		if accountID == "" {
 			accountID = strings.TrimSpace(os.Getenv("CLOUDFLARE_ACCOUNT_ID"))
 		}
+		if !isSafeCloudflareAccountID(accountID) {
+			return &jsonMediaAttemptErr{status: http.StatusBadRequest, jsonMsg: "invalid cloudflare account id", retryable: false}
+		}
 		targetURL = strings.Replace(targetURL, "{accountId}", accountID, 1)
 	}
-	targetURL = strings.ReplaceAll(targetURL, "{model}", modelInfo.Model)
+	if strings.Contains(targetURL, "{model}") {
+		if !isSafeCloudflarePathSegment(modelInfo.Model) {
+			return &jsonMediaAttemptErr{status: http.StatusBadRequest, jsonMsg: "invalid model path segment", retryable: false}
+		}
+		targetURL = strings.ReplaceAll(targetURL, "{model}", modelInfo.Model)
+	}
 	req, err := handlerutil.NewOutboundRequest(ctx, http.MethodPost, targetURL, bytes.NewReader(finalBody))
 	if err != nil {
 		return &jsonMediaAttemptErr{status: http.StatusInternalServerError, jsonMsg: fmt.Sprintf("create request: %v", err), retryable: false}

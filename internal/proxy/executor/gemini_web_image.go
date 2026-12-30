@@ -59,15 +59,28 @@ type geminiWebImageSource struct {
 	Name string
 }
 
+const (
+	maxGeminiWebImages     = 16
+	maxGeminiWebTotalBytes = 32 << 20 // 32 MiB aggregate cap per request
+)
+
 func geminiWebCollectImages(ctx context.Context, messages []deepSeekMessage, configuredOrigin string) ([]geminiWebImage, error) {
 	var images []geminiWebImage
+	var totalBytes int
 	for _, message := range messages {
 		for _, source := range geminiWebImageSources(message.Content) {
+			if len(images) >= maxGeminiWebImages {
+				return images, nil
+			}
 			image, err := geminiWebResolveImage(ctx, source, configuredOrigin)
 			if err != nil {
 				return nil, err
 			}
 			if image != nil {
+				if totalBytes+len(image.Data) > maxGeminiWebTotalBytes {
+					return nil, fmt.Errorf("gemini-web: aggregate image payload exceeds %d MiB limit", maxGeminiWebTotalBytes>>20)
+				}
+				totalBytes += len(image.Data)
 				images = append(images, *image)
 			}
 		}

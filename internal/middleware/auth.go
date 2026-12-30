@@ -33,7 +33,7 @@ func RequireApiKey(repo *db.Repo) func(http.Handler) http.Handler {
 
 			// Validate via SQLite repository and retrieve details
 			lookup := keikey.LookupHash(apiKeyString)
-			apiKeyObj, err := resolveApiKey(r.Context(), repo, lookup, apiKeyString)
+			apiKeyObj, fromCache, err := resolveApiKey(r.Context(), repo, lookup, apiKeyString)
 			if err != nil {
 				log.Error("auth", "DB lookup error", "error", err)
 				handlerutil.WriteJSONError(w, http.StatusInternalServerError, "Internal server error")
@@ -44,15 +44,17 @@ func RequireApiKey(repo *db.Repo) func(http.Handler) http.Handler {
 				return
 			}
 
-			if !verifyApiKey(apiKeyString, apiKeyObj) {
-				handlerutil.WriteJSONError(w, http.StatusUnauthorized, "Invalid API key.")
-				return
-			}
-
-			// Only a verified key enters the cache, and only for 5s: a
-			// revoked or deleted key cannot outlive that window.
-			if lookup != "" {
-				keikey.DefaultAuthCache().Set(lookup, apiKeyObj)
+			// Only run Argon2id on cache miss; entries only enter the 5s cache
+			// after passing verifyApiKey, avoiding 64 MiB KDF per cached request.
+			if !fromCache {
+				if !verifyApiKey(apiKeyString, apiKeyObj) {
+					handlerutil.WriteJSONError(w, http.StatusUnauthorized, "Invalid API key.")
+					return
+				}
+				if lookup != "" {
+					cachedCopy := *apiKeyObj
+					keikey.DefaultAuthCache().Set(lookup, &cachedCopy)
+				}
 			}
 
 			if apiKeyObj.IsActive != 1 {
@@ -92,18 +94,22 @@ func RequireApiKey(repo *db.Repo) func(http.Handler) http.Handler {
 // upgrade. There is no self-heal in either direction: rewriting a row would
 // destroy the one property the dashboard now depends on, which is that the
 // secret can be read back.
-func resolveApiKey(ctx context.Context, repo *db.Repo, lookup, plaintext string) (*models.APIKey, error) {
+func resolveApiKey(ctx context.Context, repo *db.Repo, lookup, plaintext string) (*models.APIKey, bool, error) {
 	if cached, ok := keikey.DefaultAuthCache().Get(lookup); ok {
-		return cached.(*models.APIKey), nil
+		if k, ok := cached.(*models.APIKey); ok && k != nil {
+			cp := *k
+			return &cp, true, nil
+		}
 	}
 	apiKey, err := repo.GetApiKeyByKeyContext(ctx, plaintext)
 	if err != nil || apiKey == nil {
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return repo.FindApiKeyByLookupContext(ctx, lookup)
+		k, err := repo.FindApiKeyByLookupContext(ctx, lookup)
+		return k, false, err
 	}
-	return apiKey, nil
+	return apiKey, false, nil
 }
 
 func verifyApiKey(plaintext string, apiKey *models.APIKey) bool {

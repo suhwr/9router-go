@@ -14,6 +14,7 @@ import (
 
 func reconnectFixture(t *testing.T, accessToken, account string, tokenCalls, userInfoCalls *int) *httptest.Server {
 	t.Helper()
+	t.Setenv("ALLOW_PRIVATE_NETWORKING", "true")
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -365,6 +366,7 @@ func reconnectIflowProvider(mockURL string) func() {
 // no email is stored: the same phone renews the row, a different one is
 // rejected without touching it.
 func TestAuthCodeReconnect_IflowSameAccountRenewsTheSelectedRowInPlace(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_NETWORKING", "true")
 	mock := reconnectIflowFixture(t, "fresh-access", "sk-iflow-fresh", "", "+8613800000000", nil)
 	defer mock.Close()
 	defer reconnectIflowProvider(mock.URL)()
@@ -429,6 +431,7 @@ func TestAuthCodeReconnect_IflowSameAccountRenewsTheSelectedRowInPlace(t *testin
 }
 
 func TestAuthCodeReconnect_IflowForeignAccountRejected(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_NETWORKING", "true")
 	mock := reconnectIflowFixture(t, "fresh-access", "sk-iflow-fresh", "", "+8613999999999", nil)
 	defer mock.Close()
 	defer reconnectIflowProvider(mock.URL)()

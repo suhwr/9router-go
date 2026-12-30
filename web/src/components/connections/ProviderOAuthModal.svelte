@@ -525,12 +525,12 @@
           state: pkceState,
           baseUrl: gitlabBaseUrl.trim(),
           clientId: gitlabClientId.trim(),
-          clientSecret: gitlabClientSecret.trim(),
+          // Do not persist gitlabClientSecret in localStorage (stays in component memory only).
         },
       })
       isOpen = true
-      if (typeof window !== 'undefined' && oauthAuthUrl) {
-        window.open(oauthAuthUrl, '_blank', 'width=600,height=700')
+      if (typeof window !== 'undefined' && oauthAuthUrl && /^https?:\/\//i.test(oauthAuthUrl)) {
+        window.open(oauthAuthUrl, '_blank', 'noopener,noreferrer,width=600,height=700')
       }
     } catch (err) {
       alert(`Failed to initiate authorization: ${err instanceof Error ? err.message : String(err)}`)

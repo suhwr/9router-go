@@ -70,17 +70,26 @@ func (h *MediaHandler) HandleAudioSoundGeneration(w http.ResponseWriter, r *http
 	}
 
 	provider := "elevenlabs"
-	if req.Model != "" {
-		if name, _, found := strings.Cut(req.Model, "/"); found {
-			provider = name
-		}
-	}
 	model := "sound-generation"
 	if req.Model != "" {
-		_, modelName, found := strings.Cut(req.Model, "/")
-		if found && strings.TrimSpace(modelName) != "" {
-			model = modelName
+		if name, modelName, found := strings.Cut(req.Model, "/"); found {
+			if providers.ResolveAlias(strings.TrimSpace(name)) != "elevenlabs" {
+				handlerutil.WriteJSONError(w, http.StatusBadRequest, "unsupported provider for sound-generation")
+				return
+			}
+			if strings.TrimSpace(modelName) != "" {
+				model = strings.TrimSpace(modelName)
+			}
+		} else if strings.TrimSpace(req.Model) != "" {
+			model = strings.TrimSpace(req.Model)
 		}
+	}
+	accessModel := req.Model
+	if strings.TrimSpace(accessModel) == "" {
+		accessModel = provider + "/" + model
+	}
+	if h.ChatH != nil && !h.ChatH.EnforceModelAccess(w, r, accessModel) {
+		return
 	}
 
 	upstreamBody, err := json.Marshal(map[string]any{
@@ -207,7 +216,7 @@ func (h *MediaHandler) tryElevenLabsSoundConn(
 
 	w.Header().Set("Content-Type", "audio/mpeg")
 	w.WriteHeader(http.StatusOK)
-	if _, err := io.Copy(w, resp.Body); err != nil && r.Context().Err() == nil {
+	if _, err := io.Copy(w, io.LimitReader(resp.Body, 50<<20)); err != nil && r.Context().Err() == nil {
 		log.Warn("media", "copy sound-generation response failed", "error", err)
 	}
 

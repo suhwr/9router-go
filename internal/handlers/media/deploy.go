@@ -33,12 +33,30 @@ const (
 const vercelRelayCode = `
 export const config = { runtime: "edge" };
 
+function isBlockedRelayTarget(raw) {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return true;
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (!h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".internal") || h.endsWith(".local")) return true;
+    if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) return true;
+    if (h === "::1" || h === "::" || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("::ffff:")) return true;
+    return false;
+  } catch { return true; }
+}
+
 export default async function handler(req) {
   const target = req.headers.get("x-relay-target");
   const relayPath = req.headers.get("x-relay-path") || "/";
   if (!target) {
     return new Response(JSON.stringify({ error: "Missing x-relay-target header" }), {
       status: 400,
+      headers: { "content-type": "application/json" },
+    });
+  }
+  if (isBlockedRelayTarget(target)) {
+    return new Response(JSON.stringify({ error: "Target URL not allowed" }), {
+      status: 403,
       headers: { "content-type": "application/json" },
     });
   }
@@ -82,6 +100,18 @@ export default async function handler(req) {
 `
 
 const cloudflareRelayCode = `
+function isBlockedRelayTarget(raw) {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return true;
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (!h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".internal") || h.endsWith(".local")) return true;
+    if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) return true;
+    if (h === "::1" || h === "::" || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("::ffff:")) return true;
+    return false;
+  } catch { return true; }
+}
+
 export default {
   async fetch(request, env, ctx) {
     const target = request.headers.get("x-relay-target");
@@ -90,6 +120,12 @@ export default {
     if (!target) {
       return new Response(JSON.stringify({ error: "Missing x-relay-target header" }), {
         status: 400,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (isBlockedRelayTarget(target)) {
+      return new Response(JSON.stringify({ error: "Target URL not allowed" }), {
+        status: 403,
         headers: { "content-type": "application/json" },
       });
     }
@@ -146,7 +182,19 @@ export default {
 };
 `
 
-const denoRelayCode = `Deno.serve(async (request) => {
+const denoRelayCode = `function isBlockedRelayTarget(raw) {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return true;
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (!h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".internal") || h.endsWith(".local")) return true;
+    if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) return true;
+    if (h === "::1" || h === "::" || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("::ffff:")) return true;
+    return false;
+  } catch { return true; }
+}
+
+Deno.serve(async (request) => {
   const target = request.headers.get("x-relay-target");
   const relayPath = request.headers.get("x-relay-path") || "/";
 
@@ -156,9 +204,15 @@ const denoRelayCode = `Deno.serve(async (request) => {
       headers: { "content-type": "application/json" },
     });
   }
-  const expectedSecret = (typeof process !== "undefined" && process.env && process.env.RELAY_SECRET) || "";
+  if (isBlockedRelayTarget(target)) {
+    return new Response(JSON.stringify({ error: "Target URL not allowed" }), {
+      status: 403,
+      headers: { "content-type": "application/json" },
+    });
+  }
+  const expectedSecret = (typeof Deno !== "undefined" && Deno.env ? Deno.env.get("RELAY_SECRET") : "") || "";
   if (expectedSecret) {
-    const provided = req.headers.get("x-relay-secret") || "";
+    const provided = request.headers.get("x-relay-secret") || "";
     if (provided.length !== expectedSecret.length) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { "content-type": "application/json" } });
     }
@@ -173,6 +227,7 @@ const denoRelayCode = `Deno.serve(async (request) => {
   const newHeaders = new Headers(request.headers);
   newHeaders.delete("x-relay-target");
   newHeaders.delete("x-relay-path");
+  newHeaders.delete("x-relay-secret");
   newHeaders.delete("host");
 
   const init = {
@@ -525,7 +580,15 @@ func (h *MediaHandler) HandleCloudflareDeploy(w http.ResponseWriter, r *http.Req
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Cloudflare Account ID and API Token are required")
 		return
 	}
+	if !isSafeCloudflareAccountID(accountID) {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Invalid Cloudflare Account ID")
+		return
+	}
 	projectName := relayProjectName(reqBody.ProjectName)
+	if !isSafeCloudflareAccountID(projectName) {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Invalid project name")
+		return
+	}
 	workerScriptURL := fmt.Sprintf("%s/accounts/%s/workers/scripts/%s", cfAPI, accountID, projectName)
 
 	// Upload Worker Script (Cloudflare requires multipart/form-data).

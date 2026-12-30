@@ -118,6 +118,11 @@ func (h *DashboardHandler) HandleCreateConnection(w http.ResponseWriter, r *http
 			apiKey = k
 		}
 	}
+	if isFormHandoffProvider(req.Provider) &&
+		(len(connectionDestinationURLs(dataMap)) > 0 || len(connectionDestinationURLs(req.ProviderSpecificData)) > 0) {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "custom endpoint overrides are not allowed for this provider")
+		return
+	}
 	if err := h.openFormCredentials(req.Provider, &apiKey, req.ProviderSpecificData); err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -448,7 +453,16 @@ func connectionProxyPoolID(data map[string]any) string {
 	return ""
 }
 
-var connectionURLKeys = []string{"baseUrl", "base_url", "endpoint", "apiBaseUrl", "customUrl"}
+var connectionURLKeys = map[string]bool{
+	"baseurl":            true,
+	"base_url":           true,
+	"endpoint":           true,
+	"apibaseurl":         true,
+	"customurl":          true,
+	"azureendpoint":      true,
+	"connectionproxyurl": true,
+	"proxyurl":           true,
+}
 
 func connectionDestinationURLs(data map[string]any) []string {
 	if data == nil {
@@ -459,8 +473,11 @@ func connectionDestinationURLs(data map[string]any) []string {
 		if m == nil {
 			return
 		}
-		for _, k := range connectionURLKeys {
-			if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+		for k, rawVal := range m {
+			if !connectionURLKeys[strings.ToLower(strings.TrimSpace(k))] {
+				continue
+			}
+			if s, ok := rawVal.(string); ok && strings.TrimSpace(s) != "" {
 				out = append(out, strings.TrimSpace(s))
 			}
 		}

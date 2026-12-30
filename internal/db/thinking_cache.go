@@ -72,14 +72,18 @@ func thinkingCacheKey(kind, id string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+func thinkingAAD(kind, rowKey string) []byte {
+	return []byte("thinkingCache:" + kind + ":" + rowKey)
+}
+
 // sealThinking wraps value with the vault when one is attached. Without a
 // vault the payload passes through unchanged: an install that never set a
 // master key keeps working, exactly like the credential slots.
-func (r *Repo) sealThinking(v *vault.Vault, value string) (string, error) {
+func (r *Repo) sealThinking(v *vault.Vault, aad []byte, value string) (string, error) {
 	if v == nil || !v.Enabled() {
 		return value, nil
 	}
-	wrapped, ciphertext, err := v.Seal(value)
+	wrapped, ciphertext, err := v.SealWithAAD(value, aad)
 	if err != nil {
 		return "", fmt.Errorf("seal thinking: %w", err)
 	}
@@ -109,7 +113,7 @@ func sealedThinkingParts(payload string) (wrapped, ciphertext string, ok bool) {
 
 // openThinking reverses sealThinking. A payload without the sealed shape is a
 // plaintext row (no vault at write time) and passes through.
-func openThinking(v *vault.Vault, payload string) (string, error) {
+func openThinking(v *vault.Vault, aad []byte, payload string) (string, error) {
 	wrapped, ciphertext, ok := sealedThinkingParts(payload)
 	if !ok {
 		return payload, nil
@@ -117,7 +121,7 @@ func openThinking(v *vault.Vault, payload string) (string, error) {
 	if v == nil || !v.Enabled() {
 		return "", vault.ErrDisabled
 	}
-	value, err := v.Open(wrapped, ciphertext)
+	value, err := v.OpenWithAAD(wrapped, ciphertext, aad)
 	if err != nil {
 		return "", fmt.Errorf("open thinking: %w", err)
 	}
@@ -131,7 +135,8 @@ func (r *Repo) SaveThinking(ctx context.Context, kind, id, value string) error {
 	if kind == "" || id == "" || value == "" {
 		return fmt.Errorf("save thinking: kind, id and value are required")
 	}
-	payload, err := r.sealThinking(r.Vault(), value)
+	rowKey := thinkingCacheKey(kind, id)
+	payload, err := r.sealThinking(r.Vault(), thinkingAAD(kind, rowKey), value)
 	if err != nil {
 		return err
 	}
@@ -164,10 +169,11 @@ func (r *Repo) LoadThinking(ctx context.Context, kind, id string) (string, bool,
 		payload string
 		expires string
 	)
+	rowKey := thinkingCacheKey(kind, id)
 	err := r.db.QueryRowContext(
 		ctx,
 		`SELECT payload, expiresAt FROM thinkingCache WHERE key = ? AND expiresAt > ? LIMIT 1`,
-		thinkingCacheKey(kind, id), nowUTC(),
+		rowKey, nowUTC(),
 	).Scan(&payload, &expires)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -175,7 +181,7 @@ func (r *Repo) LoadThinking(ctx context.Context, kind, id string) (string, bool,
 		}
 		return "", false, fmt.Errorf("load thinking: %w", err)
 	}
-	value, err := openThinking(r.Vault(), payload)
+	value, err := openThinking(r.Vault(), thinkingAAD(kind, rowKey), payload)
 	if err != nil {
 		// A row that cannot be decrypted (rotated-away key, corruption) is a
 		// miss, not a request failure: replay is best-effort.
@@ -192,7 +198,7 @@ func (r *Repo) LoadThinkingByKind(ctx context.Context, kind string, limit int) (
 	}
 	rows, err := r.db.QueryContext(
 		ctx,
-		`SELECT payload FROM thinkingCache WHERE kind = ? AND expiresAt > ? ORDER BY updatedAt DESC, key DESC LIMIT ?`,
+		`SELECT key, payload FROM thinkingCache WHERE kind = ? AND expiresAt > ? ORDER BY updatedAt DESC, key DESC LIMIT ?`,
 		kind, nowUTC(), limit,
 	)
 	if err != nil {
@@ -202,11 +208,11 @@ func (r *Repo) LoadThinkingByKind(ctx context.Context, kind string, limit int) (
 
 	out := make([]string, 0, 64)
 	for rows.Next() {
-		var payload string
-		if err := rows.Scan(&payload); err != nil {
+		var rowKey, payload string
+		if err := rows.Scan(&rowKey, &payload); err != nil {
 			return nil, fmt.Errorf("load thinking by kind: %w", err)
 		}
-		if value, err := openThinking(r.Vault(), payload); err == nil {
+		if value, err := openThinking(r.Vault(), thinkingAAD(kind, rowKey), payload); err == nil {
 			out = append(out, value)
 		}
 	}
@@ -223,6 +229,45 @@ func (r *Repo) DeleteThinking(ctx context.Context, kind, id string) error {
 		return fmt.Errorf("delete thinking: %w", err)
 	}
 	return nil
+}
+
+// rewrapThinkingCache re-wraps sealed thinkingCache entries during master key
+// rotation so rotated keys never silently orphan cached reasoning payloads.
+func (r *Repo) rewrapThinkingCache(ctx context.Context, tx *sql.Tx, v *vault.Vault, newKey []byte) (moved int, failures []string, err error) {
+	rows, err := tx.QueryContext(ctx, `SELECT key, kind, payload FROM thinkingCache`)
+	if err != nil {
+		// Table may not exist in minimal/legacy test DBs.
+		return 0, nil, nil
+	}
+	type item struct{ key, kind, payload string }
+	var items []item
+	for rows.Next() {
+		var it item
+		if err := rows.Scan(&it.key, &it.kind, &it.payload); err != nil {
+			_ = rows.Close()
+			return 0, nil, fmt.Errorf("rotate master key: read thinkingCache: %w", err)
+		}
+		items = append(items, it)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return 0, nil, fmt.Errorf("rotate master key: read thinkingCache: %w", err)
+	}
+	for _, it := range items {
+		wrapped, ct, ok := sealedThinkingParts(it.payload)
+		if !ok {
+			continue
+		}
+		nextWrapped, err := v.RewrapWithAAD(wrapped, newKey, thinkingAAD(it.kind, it.key))
+		if err != nil {
+			failures = append(failures, "thinkingCache/"+it.key)
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE thinkingCache SET payload = ? WHERE key = ?`, nextWrapped+"|"+ct, it.key); err != nil {
+			return 0, nil, fmt.Errorf("rotate master key: update thinkingCache/%s: %w", it.key, err)
+		}
+		moved++
+	}
+	return moved, failures, nil
 }
 
 // PruneThinking deletes expired rows and reports how many went.

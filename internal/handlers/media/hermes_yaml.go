@@ -103,6 +103,12 @@ type hermesAuxRole struct {
 	Provider *string `json:"provider"`
 }
 
+var safeHermesRoleRE = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+func isSafeHermesRole(role string) bool {
+	return role == "" || safeHermesRoleRE.MatchString(role)
+}
+
 func buildModelBlock(model, baseURL string) string {
 	return fmt.Sprintf("model:\n  default: %q\n  provider: \"custom\"\n  base_url: %q\n  api_key: %s\n",
 		model, baseURL, apiKeyEnvPlaceholder)
@@ -173,10 +179,10 @@ func parseHermesAuxRoles(yaml string) map[string]hermesAuxRole {
 
 func upsertModelBlock(yaml, block string) string {
 	if modelBlockRE.MatchString(yaml) {
-		return modelBlockRE.ReplaceAllString(yaml, block)
+		return modelBlockRE.ReplaceAllLiteralString(yaml, block)
 	}
 	if modelScalarRE.MatchString(yaml) {
-		return modelScalarRE.ReplaceAllString(yaml, block)
+		return modelScalarRE.ReplaceAllLiteralString(yaml, block)
 	}
 	if yaml == "" {
 		return block
@@ -186,7 +192,7 @@ func upsertModelBlock(yaml, block string) string {
 
 func upsertDelegationBlock(yaml, block string) string {
 	if delegationBlockRE.MatchString(yaml) {
-		return delegationBlockRE.ReplaceAllString(yaml, block)
+		return delegationBlockRE.ReplaceAllLiteralString(yaml, block)
 	}
 	if yaml == "" || strings.HasSuffix(yaml, "\n") {
 		return yaml + block
@@ -214,11 +220,11 @@ func upsertHermesAuxRole(yaml, role, roleBlock string) string {
 	}
 	body := m[1]
 	if re.MatchString(body) {
-		body = re.ReplaceAllString(body, roleBlock)
+		body = re.ReplaceAllLiteralString(body, roleBlock)
 	} else {
 		body += roleBlock
 	}
-	return auxBlockRE.ReplaceAllString(yaml, "auxiliary:\n"+body)
+	return auxBlockRE.ReplaceAllLiteralString(yaml, "auxiliary:\n"+body)
 }
 
 func removeHermesAuxRole(yaml, role string) string {
@@ -226,11 +232,11 @@ func removeHermesAuxRole(yaml, role string) string {
 	if m == nil {
 		return yaml
 	}
-	body := auxRoleRE(role).ReplaceAllString(m[1], "")
+	body := auxRoleRE(role).ReplaceAllLiteralString(m[1], "")
 	if strings.TrimSpace(body) == "" {
-		return auxBlockRE.ReplaceAllString(yaml, "")
+		return auxBlockRE.ReplaceAllLiteralString(yaml, "")
 	}
-	return auxBlockRE.ReplaceAllString(yaml, "auxiliary:\n"+body)
+	return auxBlockRE.ReplaceAllLiteralString(yaml, "auxiliary:\n"+body)
 }
 
 func removeModelBlock(yaml string) string {
@@ -244,10 +250,11 @@ func removeModelBlock(yaml string) string {
 }
 
 func upsertEnvVar(envText, key, value string) string {
+	value = strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(value)
 	re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(key) + `=.*$`)
 	line := key + "=" + value
 	if re.MatchString(envText) {
-		return re.ReplaceAllString(envText, line)
+		return re.ReplaceAllLiteralString(envText, line)
 	}
 	if envText != "" && !strings.HasSuffix(envText, "\n") {
 		return envText + "\n" + line + "\n"

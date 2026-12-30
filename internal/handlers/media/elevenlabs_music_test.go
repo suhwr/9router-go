@@ -97,6 +97,27 @@ func TestHandleAudioMusic_Success(t *testing.T) {
 	}
 }
 
+// TestHandleAudioMusic_RejectsCrossProviderModelPrefix ensures callers cannot
+// exfiltrate another provider's API key to api.elevenlabs.io via model prefix.
+func TestHandleAudioMusic_RejectsCrossProviderModelPrefix(t *testing.T) {
+	database, cleanup := setupEmbeddingsTestDB(t)
+	defer cleanup()
+
+	repo := db.NewRepo(database)
+	handler := newTestMediaHandler(repo)
+
+	body := `{"prompt":"upbeat jazz","model":"openai/gpt-4o"}`
+	req := httptest.NewRequest("POST", "/v1/audio/music", bytes.NewReader([]byte(body)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+
+	handler.HandleAudioMusic(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("cross-provider prefix must return 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 // TestHandleAudioMusic_EmptyPrompt tests that empty prompt returns 400.
 func TestHandleAudioMusic_EmptyPrompt(t *testing.T) {
 	database, cleanup := setupEmbeddingsTestDB(t)

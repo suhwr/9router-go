@@ -149,7 +149,9 @@
       // lived: they re-used an old tab and authorized a dead code.
       const openUrl = verificationUriComplete || verificationUri
       if (typeof window !== 'undefined' && openUrl) {
-        window.open(openUrl, '_blank')
+        if (/^https?:\/\//i.test(openUrl)) {
+          window.open(openUrl, '_blank', 'noopener,noreferrer')
+        }
       }
       stopPolling()
       // The CLI polls immediately too (src/auth-flow.ts), so an approval that

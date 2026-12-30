@@ -83,9 +83,11 @@ func qoderBuildMultipartFile(data []byte, fileName, mediaType string) (string, [
 	if fileName == "" {
 		fileName = "upload." + qoderMimeExt(mediaType)
 	}
+	fileName = strings.NewReplacer("\r", "", "\n", "", `"`, "", `\`, "").Replace(fileName)
 	if mediaType == "" {
 		mediaType = "application/octet-stream"
 	}
+	mediaType = strings.NewReplacer("\r", "", "\n", "").Replace(mediaType)
 
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\nContent-Type: %s\r\n\r\n",

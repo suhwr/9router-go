@@ -341,7 +341,7 @@ func (h *DashboardHandler) monitoringUsage(since string, nameOf func(string) str
 		if row.ClientKey == "" || row.Requests <= 0 {
 			continue
 		}
-		name := row.ClientKey
+		name := maskLegacyClientKey(row.ClientKey)
 		if info, ok := keys.lookup(row.ClientKey); ok && info.name != "" {
 			name = info.name
 		}

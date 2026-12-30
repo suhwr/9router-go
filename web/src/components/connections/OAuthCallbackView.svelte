@@ -39,7 +39,7 @@
         /* BroadcastChannel unavailable — the dashboard falls back to polling/storage events */
       }
       if (window.opener) {
-        const origins = [window.location.origin, 'http://localhost:1455']
+        const origins = [window.location.origin]
         const peer = loopbackPeerOrigin(window.location.origin)
         if (peer) origins.push(peer)
         for (const origin of origins) {

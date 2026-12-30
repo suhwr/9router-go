@@ -187,9 +187,22 @@ func probePath(ctx context.Context, baseURL, path string) bool {
 var healthClient = &http.Client{
 	Timeout:   healthFetch,
 	Transport: newPublicDNSTransport(),
-	// A tunnel URL redirects once at most; following it is correct here
-	// because the redirect target is still the operator's own gateway.
-	CheckRedirect: func(*http.Request, []*http.Request) error { return nil },
+	// A tunnel URL redirects once at most; bound hops and block SSRF/metadata
+	// targets on redirect.
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return fmt.Errorf("too many redirects")
+		}
+		if req != nil && req.URL != nil {
+			if handlerutil.IsCloudMetadataURL(req.Context(), req.URL.String()) {
+				return fmt.Errorf("redirect to cloud metadata blocked")
+			}
+			if err := handlerutil.AssertPublicURL(req.URL.String()); err != nil {
+				return fmt.Errorf("redirect to non-public target blocked")
+			}
+		}
+		return nil
+	},
 }
 
 // WaitForHealth polls until the URL answers or the budget runs out. It is the

@@ -385,6 +385,10 @@ func (h *DashboardHandler) HandleUpdateConnection(w http.ResponseWriter, r *http
 			}
 		}
 
+		if isFormHandoffProvider(existing.Provider) && len(connectionDestinationURLs(dataMap)) > 0 {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "custom endpoint overrides are not allowed for this provider")
+			return
+		}
 		// The stored key goes wherever this row points, and prompts go to
 		// whoever owns the key, so changing either needs more than a session.
 		before := map[string]any{}

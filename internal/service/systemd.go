@@ -47,7 +47,8 @@ func renderSystemdUnit(exe string, args []string) string {
 }
 
 func escapeSystemdPath(value string) string {
-	return strings.ReplaceAll(value, "%", "%%")
+	clean := strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(value)
+	return strings.ReplaceAll(clean, "%", "%%")
 }
 
 func systemctl(opArgs ...string) (string, error) {

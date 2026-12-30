@@ -26,6 +26,8 @@ func extractContentString(content any) string {
 	}
 }
 
+const maxRemoteMediaFetches = 8
+
 func convertContentToGeminiParts(content any) []GeminiPart {
 	switch v := content.(type) {
 	case string:
@@ -35,6 +37,7 @@ func convertContentToGeminiParts(content any) []GeminiPart {
 		return []GeminiPart{{Text: v}}
 	case []any:
 		var parts []GeminiPart
+		remoteFetches := 0
 		for _, item := range v {
 			if m, ok := item.(map[string]any); ok {
 				if text, ok := m["text"].(string); ok && text != "" {
@@ -59,12 +62,15 @@ func convertContentToGeminiParts(content any) []GeminiPart {
 								}
 							}
 						} else if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") {
-							if inline := fetchRemoteMediaInlineData(url); inline != nil {
-								parts = append(parts, GeminiPart{InlineData: inline})
-							} else {
-								parts = append(parts, GeminiPart{
-									FileData: &GeminiFileData{FileUri: url, MimeType: remoteImageMimeType(url)},
-								})
+							if remoteFetches < maxRemoteMediaFetches {
+								remoteFetches++
+								if inline := fetchRemoteMediaInlineData(url); inline != nil {
+									parts = append(parts, GeminiPart{InlineData: inline})
+								} else {
+									parts = append(parts, GeminiPart{
+										FileData: &GeminiFileData{FileUri: url, MimeType: remoteImageMimeType(url)},
+									})
+								}
 							}
 						}
 					}
@@ -84,12 +90,15 @@ func convertContentToGeminiParts(content any) []GeminiPart {
 								}
 							}
 						} else if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") {
-							if inline := fetchRemoteMediaInlineData(url); inline != nil {
-								parts = append(parts, GeminiPart{InlineData: inline})
-							} else {
-								parts = append(parts, GeminiPart{
-									FileData: &GeminiFileData{FileUri: url, MimeType: remoteImageMimeType(url)},
-								})
+							if remoteFetches < maxRemoteMediaFetches {
+								remoteFetches++
+								if inline := fetchRemoteMediaInlineData(url); inline != nil {
+									parts = append(parts, GeminiPart{InlineData: inline})
+								} else {
+									parts = append(parts, GeminiPart{
+										FileData: &GeminiFileData{FileUri: url, MimeType: remoteImageMimeType(url)},
+									})
+								}
 							}
 						}
 					}

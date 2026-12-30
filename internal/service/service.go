@@ -263,12 +263,36 @@ func commandLine(exe string, args []string) string {
 	return strings.Join(parts, " ")
 }
 
+func shellCommandLine(exe string, args []string) string {
+	parts := make([]string, 0, len(args)+1)
+	parts = append(parts, quoteShellArg(exe))
+	for _, a := range args {
+		parts = append(parts, quoteShellArg(a))
+	}
+	return strings.Join(parts, " ")
+}
+
 func quoteArg(arg string) string {
 	if arg == "" {
 		return "''"
 	}
-	if !strings.ContainsAny(arg, " \t\n\"'\\") {
-		return arg
+	clean := strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(arg)
+	if !strings.ContainsAny(clean, " \t\n\r\"'\\;$|&`<>()[]{}*?~!#") {
+		return clean
 	}
-	return strconv.Quote(arg)
+	return strconv.Quote(clean)
+}
+
+// quoteShellArg safely POSIX single-quotes an argument for shell-evaluated
+// backends (cron, OpenRC, runit) so metacharacters like ; | & $() `` cannot
+// break out or execute commands.
+func quoteShellArg(arg string) string {
+	clean := strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(arg)
+	if clean == "" {
+		return "''"
+	}
+	if !strings.ContainsAny(clean, " \t\"'\\;$|&`<>()[]{}*?~!#") {
+		return clean
+	}
+	return "'" + strings.ReplaceAll(clean, "'", `'\''`) + "'"
 }

@@ -701,6 +701,17 @@ func (p *textToolCallStreamPatcher) Process(payload []byte) []byte {
 			}
 		}
 		if p.buffering {
+			const maxToolCallLifterBufBytes = 1 << 20 // 1 MiB cap against unbounded buffering
+			if p.buf.Len()+len(contentStr) > maxToolCallLifterBufBytes {
+				// Flush buffered content directly rather than growing RAM unbounded.
+				delta["content"] = p.buf.String() + contentStr
+				p.buf.Reset()
+				p.buffering = false
+				if out, err := json.Marshal(obj); err == nil {
+					return out
+				}
+				return payload
+			}
 			p.buf.WriteString(contentStr)
 			if finishReason == "" {
 				// Suppress this delta's content while buffering the tool call.

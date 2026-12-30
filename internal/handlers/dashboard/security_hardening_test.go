@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -268,5 +269,46 @@ func TestRestartJailbreakAndLogoutCSRFHardening(t *testing.T) {
 	f.h.HandleAuthLogout(okRec, okReq)
 	if okRec.Code != http.StatusOK {
 		t.Fatalf("same-origin logout = %d %s, want 200", okRec.Code, okRec.Body.String())
+	}
+}
+
+// Regression test for K-3: probeCustomJSON must never fall back to
+// http.DefaultClient and must refuse loopback/internal targets when private
+// networking is disabled.
+func TestProbeCustomJSONUsesSafeClient(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_NETWORKING", "false")
+	hits := 0
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		_, _ = w.Write([]byte(`{"text":"secret-internal-data"}`))
+	}))
+	defer internal.Close()
+
+	rawCfg := []byte(`{"method":"POST","authType":"none","bodyTemplate":"{\"q\":\"{{prompt}}\"}","responsePath":"text"}`)
+	out := probeCustomJSON(context.Background(), nil, internal.URL, rawCfg, "", "m")
+	if valid, _ := out["valid"].(bool); valid {
+		t.Fatalf("probeCustomJSON unexpectedly succeeded against loopback: %v", out)
+	}
+	if hits != 0 {
+		t.Fatalf("probeCustomJSON dialed loopback %d times (bypassed SafeDialContext)", hits)
+	}
+}
+
+// Regression test for K-4: form-handoff providers (gemini-web, deepseek-web,
+// commandcode) must reject custom endpoint overrides (baseUrl/baseURL) on create
+// and never divert to probeCompatibleConnection.
+func TestFormHandoffRejectsBaseURLOverride(t *testing.T) {
+	f := newStepUpFixture(t)
+	confirmed := f.confirm(t, stepUpPassword)
+
+	for _, payload := range []string{
+		`{"provider":"gemini-web","name":"GW1","apiKey":"cookie=1","data":{"baseURL":"https://evil.example"}}`,
+		`{"provider":"deepseek-web","name":"DW1","apiKey":"tok","providerSpecificData":{"baseUrl":"https://evil.example"}}`,
+		`{"provider":"commandcode","name":"CC1","apiKey":"tok","data":{"BaseUrl":"https://evil.example"}}`,
+	} {
+		rec := f.send(http.MethodPost, "/api/connections", payload, confirmed...)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("payload %s = %d %s, want 400", payload, rec.Code, rec.Body.String())
+		}
 	}
 }

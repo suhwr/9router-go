@@ -499,6 +499,7 @@ func TestHandleCodexStopProxy_isIdempotent(t *testing.T) {
 // listener with an authorization code, and confirm the server swapped it for
 // tokens, stored a usable connection, and told the dashboard about it.
 func TestCodexLoopback_completesLoginEndToEnd(t *testing.T) {
+	t.Setenv("ALLOW_PRIVATE_NETWORKING", "true")
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
 

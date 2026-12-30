@@ -13,6 +13,7 @@ import (
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/models"
+	"9router/proxy/internal/providers"
 	"9router/proxy/internal/proxy/executor"
 )
 
@@ -61,7 +62,14 @@ func (h *OAuthHandler) freebuffConnection(connectionID string) (*models.Provider
 		return nil, nil
 	}
 	if connectionID != "" {
-		return h.Repo.GetProviderConnectionByID(connectionID)
+		conn, err := h.Repo.GetProviderConnectionByID(connectionID)
+		if err != nil || conn == nil {
+			return conn, err
+		}
+		if providers.ResolveAlias(conn.Provider) != "freebuff" {
+			return nil, nil
+		}
+		return conn, nil
 	}
 
 	conns, err := h.Repo.GetProviderConnections("freebuff", true)
@@ -90,6 +98,10 @@ func (h *OAuthHandler) HandleFreebuffSessionStatus(w http.ResponseWriter, r *htt
 			if err != nil {
 				log.Error("oauth", "failed to query connection by id", "conn", connectionID, "error", err)
 				handlerutil.WriteJSONError(w, http.StatusInternalServerError, "failed to query connection")
+				return
+			}
+			if conn != nil && providers.ResolveAlias(conn.Provider) != "freebuff" {
+				handlerutil.WriteJSONError(w, http.StatusNotFound, "freebuff connection not found")
 				return
 			}
 		}

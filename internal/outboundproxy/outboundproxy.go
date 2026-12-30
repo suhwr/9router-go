@@ -9,12 +9,14 @@
 package outboundproxy
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
 )
 
@@ -91,6 +93,9 @@ type wrapped struct {
 }
 
 func (w *wrapped) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req != nil && req.URL != nil && handlerutil.IsCloudMetadataURL(req.Context(), req.URL.String()) {
+		return nil, fmt.Errorf("outbound request to cloud metadata endpoint blocked")
+	}
 	if rt := current.Load(); rt != nil {
 		return rt.RoundTrip(req)
 	}

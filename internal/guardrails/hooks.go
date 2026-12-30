@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"9router/proxy/internal/constants"
@@ -43,7 +44,26 @@ const (
 	maxHookTimeoutMs     = 30000
 )
 
-var hookHTTPClient = &http.Client{Transport: proxy.NewSafeTransport()}
+var hookHTTPClient = &http.Client{
+	Transport: proxy.NewSafeTransport(),
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return errors.New("too many redirects")
+		}
+		if handlerutil.IsCloudMetadataURL(req.Context(), req.URL.String()) {
+			return errors.New("redirect to cloud metadata endpoint blocked")
+		}
+		if !proxy.IsPrivateNetworkingAllowed() {
+			if err := handlerutil.AssertPublicURL(req.URL.String()); err != nil {
+				return errors.New("redirect to non-public address blocked")
+			}
+		}
+		if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+			req.Header.Del("Authorization")
+		}
+		return nil
+	},
+}
 
 type hookContextKey struct{}
 

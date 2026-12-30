@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"9router/proxy/internal/handlers/chat"
+	"9router/proxy/internal/proxy"
 )
 
 var (
@@ -35,9 +37,7 @@ var (
 	googleSanitizeReg = regexp.MustCompile(`[@^*()\\/\-_+=><"'\x60\x{201c}\x{201d}\x{3010}\x{3011}]`)
 )
 var directHTTPClient = &http.Client{
-	Transport: &http.Transport{
-		Proxy: nil, // direct connection to bypass proxy allowlist
-	},
+	Transport:     proxy.NewDirectSafeTransport(),
 	Timeout:       15 * time.Second,
 	CheckRedirect: checkRedirectPublic,
 }
@@ -59,12 +59,12 @@ func doDirectOrClient(ctx context.Context, client *http.Client, req *http.Reques
 	resp, err := client.Do(req)
 	if err != nil {
 		// Transport-level failure only: retry once direct. A real upstream
-		// 403 (e.g. key rejected) must surface, not be retried against the
-		// same target where a sandbox mock could mask it as success.
+		// 403 (e.g. key rejected) or SSRF dial refusal must surface, never be
+		// retried against a bypass client.
 		if resp != nil {
 			_ = resp.Body.Close()
 		}
-		if ctx.Err() != nil || client == directHTTPClient || !allowDirectRetry {
+		if ctx.Err() != nil || client == directHTTPClient || !allowDirectRetry || errors.Is(err, proxy.ErrSSRFBlocked) {
 			return nil, err
 		}
 		reqClone := req.Clone(ctx)

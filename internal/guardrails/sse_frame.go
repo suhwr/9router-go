@@ -119,6 +119,9 @@ func sliceOf(v any) []any {
 func setPayloadText(payload map[string]any, values []string) {
 	i := 0
 	next := func() string {
+		if i >= len(values) {
+			return ""
+		}
 		v := values[i]
 		i++
 		return v

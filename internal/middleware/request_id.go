@@ -9,12 +9,24 @@ import (
 	"9router/proxy/internal/log"
 )
 
+func isSafeRequestID(id string) bool {
+	if id == "" || len(id) > 128 {
+		return false
+	}
+	for _, r := range id {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' || r == ':') {
+			return false
+		}
+	}
+	return true
+}
+
 // RequestID returns a middleware that injects a unique request ID (Correlation ID)
 // into each request context and response header (X-Request-ID).
 func RequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqID := r.Header.Get("X-Request-ID")
-		if reqID == "" {
+		if !isSafeRequestID(reqID) {
 			reqID = generateRequestID()
 		}
 

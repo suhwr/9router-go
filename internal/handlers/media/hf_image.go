@@ -16,6 +16,7 @@ import (
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
+	"9router/proxy/internal/proxy"
 )
 
 // The HuggingFace Inference Providers router image lane (upstream
@@ -310,17 +311,26 @@ func (h *MediaHandler) hfImageToBase64(r *http.Request, entry map[string]any) (s
 	return "", fmt.Errorf("huggingface: malformed data URI in provider image")
 }
 
+var hfImageDownloadClient = &http.Client{
+	Transport:     proxy.NewSafeTransport(),
+	Timeout:       30 * time.Second,
+	CheckRedirect: checkRedirectPublic,
+}
+
 func (h *MediaHandler) fetchHFImageURL(r *http.Request, rawURL string) ([]byte, error) {
+	if handlerutil.IsCloudMetadataURL(r.Context(), rawURL) {
+		return nil, fmt.Errorf("image URL blocked: cloud metadata endpoint")
+	}
+	if !proxy.IsPrivateNetworkingAllowed() {
+		if err := handlerutil.AssertPublicURL(rawURL); err != nil {
+			return nil, fmt.Errorf("image URL blocked: %w", err)
+		}
+	}
 	req, err := handlerutil.NewOutboundRequest(r.Context(), http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
-	client := h.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
-	client = guardMediaRedirects(client)
-	resp, err := client.Do(req)
+	resp, err := hfImageDownloadClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

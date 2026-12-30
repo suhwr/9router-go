@@ -275,11 +275,19 @@
     // A share link is read from the fragment on mount, and from the login stash
     // when the redirect to /login lost it. sessionStorage, not localStorage: a
     // pending link must not outlive the tab it was opened in.
-    const stashed = sessionStorage.getItem('9router_pending_add')
-    if (stashed) sessionStorage.removeItem('9router_pending_add')
-    const parsed = parseProviderShareHash(stashed || window.location.hash)
-    if (Array.isArray(parsed)) pendingAddLinks = parsed
-    else if (parsed) pendingAddLinks = [parsed]
+    try {
+      const stashed = sessionStorage.getItem('9router_pending_add')
+      if (stashed) sessionStorage.removeItem('9router_pending_add')
+      const rawHash = stashed || window.location.hash
+      if (window.location.hash && rawHash) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search)
+      }
+      const parsed = parseProviderShareHash(rawHash)
+      if (Array.isArray(parsed)) pendingAddLinks = parsed
+      else if (parsed) pendingAddLinks = [parsed]
+    } catch {
+      /* ignore malformed share hash */
+    }
     // ?import=1 opens the paste surface directly. It is stashed for the same
     // reason the fragment is: navigate('login', true) drops the query string, so
     // an operator who arrives unauthenticated would otherwise land on the

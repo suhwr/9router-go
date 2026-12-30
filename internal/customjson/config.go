@@ -45,7 +45,11 @@ var (
 	authTypes    = []AuthType{AuthBearer, AuthAPIKey, AuthNone}
 	variables    = []string{"prompt", "messages", "model", "stream", "request"}
 	blockedKeys  = []string{"__proto__", "prototype", "constructor"}
-	blockedNames = []string{"host", "content-length", "content-type", "connection", "transfer-encoding", "authorization", "cookie"}
+	blockedNames = []string{
+		"host", "content-length", "content-type", "connection", "transfer-encoding",
+		"authorization", "cookie",
+		"x-relay-target", "x-relay-path", "x-relay-secret",
+	}
 
 	headerNamePattern = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 )

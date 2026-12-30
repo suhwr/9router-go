@@ -296,7 +296,7 @@ func ForwardVertex(w http.ResponseWriter, req *Request) error {
 		if projectID == "" {
 			return fmt.Errorf("ForwardVertex: vertex-partner requires a project id")
 		}
-		targetURL = fmt.Sprintf("https://aiplatform.googleapis.com/v1/projects/%s/locations/global/endpoints/openapi/chat/completions", projectID)
+		targetURL = fmt.Sprintf("https://aiplatform.googleapis.com/v1/projects/%s/locations/global/endpoints/openapi/chat/completions", url.PathEscape(projectID))
 		if rawKey != "" {
 			targetURL += "?key=" + url.QueryEscape(rawKey)
 		}

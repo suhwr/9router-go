@@ -15,6 +15,7 @@ import (
 
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
+	"9router/proxy/internal/proxy"
 )
 
 // pkceConfig describes a standard OAuth2 authorization_code+PKCE provider.
@@ -203,9 +204,12 @@ func (h *OAuthHandler) HandlePKCEAuthorize(w http.ResponseWriter, r *http.Reques
 	// GitLab: allow self-hosted base + user OAuth app credentials.
 	authorizeURL, tokenURL := cfg.authorizeURL, cfg.tokenURL
 	if provider == "gitlab" {
-		base := strings.TrimSuffix(r.URL.Query().Get("baseUrl"), "/")
+		base := strings.TrimSuffix(strings.TrimSpace(r.URL.Query().Get("baseUrl")), "/")
 		if base == "" {
 			base = "https://gitlab.com"
+		} else if err := validateGitLabBaseURL(r.Context(), base); err != nil {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
+			return
 		}
 		authorizeURL, tokenURL = base+"/oauth/authorize", base+"/oauth/token"
 		if cid := r.URL.Query().Get("clientId"); cid != "" {
@@ -336,9 +340,11 @@ func resolvePKCEExchange(body pkceExchangeBody, r *http.Request) (*pkceExchange,
 		tokenURL:     cfg.tokenURL,
 	}
 	if body.Provider == "gitlab" {
-		ex.base = strings.TrimSuffix(body.BaseURL, "/")
+		ex.base = strings.TrimSuffix(strings.TrimSpace(body.BaseURL), "/")
 		if ex.base == "" {
 			ex.base = "https://gitlab.com"
+		} else if err := validateGitLabBaseURL(r.Context(), ex.base); err != nil {
+			return nil, exchangeFail(http.StatusBadRequest, "%s", err.Error())
 		}
 		ex.tokenURL = ex.base + "/oauth/token"
 		if body.ClientID != "" {
@@ -408,8 +414,7 @@ func (ex *pkceExchange) requestToken(ctx context.Context) (*pkceTokens, *exchang
 	}
 	tokenReq.Header.Set("Accept", "application/json")
 
-	client := &http.Client{Timeout: 15 * time.Second}
-	tokenResp, err := client.Do(tokenReq)
+	tokenResp, err := pkceTokenClient.Do(tokenReq)
 	if err != nil {
 		return nil, exchangeFail(http.StatusBadGateway, "token exchange to %s failed: %v", ex.tokenURL, err)
 	}
@@ -680,17 +685,51 @@ func discoverOIDCEndpoints(issuer string) (oidcEndpoints, error) {
 	return oidcEndpoints{doc.AuthorizationEndpoint, doc.TokenEndpoint}, nil
 }
 
+func validateGitLabBaseURL(ctx context.Context, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return fmt.Errorf("invalid GitLab baseUrl: must be http(s)")
+	}
+	if handlerutil.IsCloudMetadataURL(ctx, raw) {
+		return fmt.Errorf("GitLab baseUrl not allowed")
+	}
+	if !proxy.IsPrivateNetworkingAllowed() {
+		if err := handlerutil.AssertPublicURL(raw); err != nil {
+			return fmt.Errorf("GitLab baseUrl not allowed")
+		}
+	}
+	return nil
+}
+
+func oauthSafeCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return fmt.Errorf("too many redirects")
+	}
+	if handlerutil.IsCloudMetadataURL(req.Context(), req.URL.String()) {
+		return fmt.Errorf("redirect to cloud metadata endpoint blocked")
+	}
+	if !proxy.IsPrivateNetworkingAllowed() {
+		if err := handlerutil.AssertPublicURL(req.URL.String()); err != nil {
+			return fmt.Errorf("redirect to non-public address blocked")
+		}
+	}
+	if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+		req.Header.Del("Authorization")
+		req.Header.Del("Cookie")
+	}
+	return nil
+}
+
+var pkceTokenClient = &http.Client{
+	Transport:     proxy.NewSafeTransport(),
+	Timeout:       15 * time.Second,
+	CheckRedirect: oauthSafeCheckRedirect,
+}
+
 var oauthUserInfoClient = &http.Client{
-	Timeout: 10 * time.Second,
-	CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 5 {
-			return fmt.Errorf("too many redirects")
-		}
-		if handlerutil.IsCloudMetadataURL(req.Context(), req.URL.String()) {
-			return fmt.Errorf("redirect to cloud metadata endpoint blocked")
-		}
-		return nil
-	},
+	Transport:     proxy.NewSafeTransport(),
+	Timeout:       10 * time.Second,
+	CheckRedirect: oauthSafeCheckRedirect,
 }
 
 func fetchOAuthUserInfo(ctx context.Context, userInfoURL, accessToken string) (map[string]any, error) {

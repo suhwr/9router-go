@@ -155,18 +155,24 @@ var serverRoutes = regexp.MustCompile(`^/api/(?:` + strings.Join([]string{
 	`headroom/(?:start|restart|extras)`,
 	`proxy-pools/[a-z]+-deploy`,
 	`providers/[a-z-]+/(?:browser-login|import-chrome)`,
+	`providers/\{id\}/overrides`,
+	`(?:connections|providers)/\{id\}/renew-deepseek`,
 	`oauth/[a-z-]+/auto-import`,
 	`settings/database/(?:prune|prune-usage)`,
 }, "|") + `)$`)
 
-// strongRoutes mint, import, rotate, alter, or delete gateway API keys
-// (Tier 3: password + 2FA when enabled, 30 min). PUT /api/keys/{id}/toggle is
-// excluded so disabling a leaked key stays one click while re-enabling checks
-// requireStrongStepUp inside the handler.
+// strongRoutes mint, import, rotate, alter, or delete gateway API keys and
+// access-control plans/model-groups (Tier 3: password + 2FA when enabled, 30 min).
+// PUT /api/keys/{id}/toggle is excluded so disabling a leaked key stays one click
+// while re-enabling checks requireStrongStepUp inside the handler.
 var strongRoutes = regexp.MustCompile(`^/api/(?:` + strings.Join([]string{
 	`keys`,
 	`keys/(?:import|bulk)`,
 	`keys/\{id\}(?:/(?:rotate|reset-quota|models))?`,
+	`plans`,
+	`plans/\{id\}`,
+	`model-groups`,
+	`model-groups/\{name\}`,
 }, "|") + `)$`)
 
 // openRoutes need the session only for non-DELETE methods (Tier 1). The first
@@ -312,7 +318,7 @@ var serverSettings = []string{
 var strongSettings = append([]string{"sessionTimeout"}, db.SealedSettingKeys...)
 
 // passwordSettings take a recent password check (Tier 2: password only).
-var passwordSettings = []string{"guardrailsEnabled", "autoBackupEnabled", "usageHistoryRetentionDays"}
+var passwordSettings = []string{"guardrailsEnabled", "autoBackupEnabled", "usageHistoryRetentionDays", "webhookEnabled", "webhookEvents"}
 
 // settingDefaults are what the settings page shows, and sends back, for a value
 // nobody has stored.

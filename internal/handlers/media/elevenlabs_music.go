@@ -28,7 +28,7 @@ type MusicGenerationRequest struct {
 }
 
 func (h *MediaHandler) HandleAudioMusic(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "failed to read request body")
 		return
@@ -47,13 +47,23 @@ func (h *MediaHandler) HandleAudioMusic(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Default to elevenlabs provider if not specified via model
+	// Lock provider to elevenlabs so callers cannot exfiltrate credentials of
+	// other providers to api.elevenlabs.io via a cross-provider model prefix.
 	provider := "elevenlabs"
 	if req.Model != "" {
-		// Allow model to specify provider (e.g., "elevenlabs/music-v1")
-		if idx := strings.Index(req.Model, "/"); idx > 0 {
-			provider = req.Model[:idx]
+		if name, _, found := strings.Cut(req.Model, "/"); found {
+			if providers.ResolveAlias(strings.TrimSpace(name)) != "elevenlabs" {
+				handlerutil.WriteJSONError(w, http.StatusBadRequest, "unsupported provider for music generation")
+				return
+			}
 		}
+	}
+	accessModel := req.Model
+	if strings.TrimSpace(accessModel) == "" {
+		accessModel = "elevenlabs/music"
+	}
+	if h.ChatH != nil && !h.ChatH.EnforceModelAccess(w, r, accessModel) {
+		return
 	}
 
 	// Reserve a non-empty lockModel for cooldown locks while passing req.Model
@@ -176,7 +186,7 @@ func (h *MediaHandler) tryElevenLabsMusicConn(
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 50<<20))
 	if err != nil {
 		return http.StatusBadGateway, "read response: " + err.Error(), r.Context().Err() == nil, false
 	}

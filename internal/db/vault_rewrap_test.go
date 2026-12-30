@@ -103,10 +103,14 @@ func TestRotationNeverWritesCredentialCiphertext(t *testing.T) {
 		if wrapped == orig[slot][0] {
 			t.Errorf("slot %s wrapped DEK was not rewrapped", slot)
 		}
-		if plain, err := repo.Vault().Open(wrapped, ciphertext); err != nil {
+		if plain, err := repo.Vault().OpenWithAAD(wrapped, ciphertext, connSlotAAD(connID, slot)); err != nil {
 			t.Errorf("slot %s no longer opens under the new master key: %v", slot, err)
 		} else if plain != "" && plain == orig[slot][1] {
 			t.Errorf("slot %s opened to raw ciphertext; unwrap failed silently", slot)
+		}
+		// Cross-row AAD binding must reject copying the ciphertext onto another connection row.
+		if _, err := repo.Vault().OpenWithAAD(wrapped, ciphertext, connSlotAAD("other-conn", slot)); err == nil {
+			t.Errorf("slot %s unexpectedly opened under another connection's AAD", slot)
 		}
 	}
 }

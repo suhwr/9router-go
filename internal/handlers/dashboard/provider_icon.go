@@ -345,18 +345,19 @@ func isAllowedIconTarget(ctx context.Context, rawURL, baseHost string, allowPriv
 }
 
 func newIconHTTPClient(baseURL, baseHost string, allowPrivate bool) *http.Client {
+	// Always use proxy.NewSafeTransport (which enforces dial-time cloud metadata
+	// blocking even when private networking is enabled) instead of cloning
+	// http.DefaultTransport.
 	tr := proxy.NewSafeTransport()
-	if allowPrivate && baseHost != "" && handlerutil.AssertPublicURL(baseURL) != nil {
-		if cloned, ok := http.DefaultTransport.(*http.Transport); ok {
-			tr = cloned.Clone()
-		}
-	}
 	return &http.Client{
 		Transport: tr,
 		Timeout:   providerIconReqTimeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("too many redirects")
+			}
+			if handlerutil.IsCloudMetadataURL(req.Context(), req.URL.String()) {
+				return errors.New("redirect target blocked")
 			}
 			if !isAllowedIconTarget(req.Context(), req.URL.String(), baseHost, allowPrivate) {
 				return errors.New("redirect target blocked")

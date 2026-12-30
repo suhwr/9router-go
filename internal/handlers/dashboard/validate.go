@@ -205,6 +205,10 @@ func (h *DashboardHandler) HandleValidateProvider(w http.ResponseWriter, r *http
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Provider and API key required")
 		return
 	}
+	if isFormHandoffProvider(provider) && len(connectionDestinationURLs(req.ProviderSpecificData)) > 0 {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "custom endpoint overrides are not allowed for this provider")
+		return
+	}
 	if err := h.openFormCredentials(provider, &req.APIKey, req.ProviderSpecificData); err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
 		return
