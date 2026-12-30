@@ -242,7 +242,8 @@ func (h *DashboardHandler) HandleCreateConnection(w http.ResponseWriter, r *http
 			return
 		}
 	}
-	if h.poolIsEdgeRelay(connectionProxyPoolID(dataMap)) {
+	if poolID := connectionProxyPoolID(dataMap); poolID != "" &&
+		(h.poolIsEdgeRelay(poolID) || h.connectionUsesPlainHTTP(req.Provider, dataMap)) {
 		if !h.requireServer(w, r) {
 			return
 		}
@@ -517,6 +518,91 @@ func (h *DashboardHandler) poolIsEdgeRelay(poolID string) bool {
 	}
 	pool, err := h.Repo.GetProxyPool(poolID)
 	return err == nil && pool != nil && pool.IsEdgeRelay()
+}
+
+// isPlainHTTPURL reports whether raw uses unencrypted http:// (where even an
+// ordinary HTTP proxy sees Authorization headers in plaintext).
+func isPlainHTTPURL(raw string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "http://")
+}
+
+// connectionUsesPlainHTTP reports whether the connection (or its backing custom
+// provider node) sends requests over unencrypted http://.
+func (h *DashboardHandler) connectionUsesPlainHTTP(provider string, data map[string]any) bool {
+	for _, u := range connectionDestinationURLs(data) {
+		if isPlainHTTPURL(u) {
+			return true
+		}
+	}
+	if h != nil && h.Repo != nil && provider != "" {
+		if _, nodeData, err := h.Repo.GetProviderNodeByID(provider); err == nil && nodeData != nil {
+			if isPlainHTTPURL(nodeData.BaseURL) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// providerUsesPlainHTTP reports whether a provider node or any stored
+// connection of that provider sends requests over unencrypted http://.
+func (h *DashboardHandler) providerUsesPlainHTTP(provider string) bool {
+	if h == nil || h.Repo == nil || provider == "" {
+		return false
+	}
+	if _, nodeData, err := h.Repo.GetProviderNodeByID(provider); err == nil && nodeData != nil {
+		if isPlainHTTPURL(nodeData.BaseURL) {
+			return true
+		}
+	}
+	conns, err := h.Repo.GetProviderConnections(provider, false)
+	if err != nil {
+		return false
+	}
+	for _, c := range conns {
+		if c == nil || c.Data == "" {
+			continue
+		}
+		var m map[string]any
+		if json.Unmarshal([]byte(c.Data), &m) == nil {
+			for _, u := range connectionDestinationURLs(m) {
+				if isPlainHTTPURL(u) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// poolBoundToPlainHTTP reports whether any stored connection or provider
+// strategy binds poolID to an unencrypted http:// destination.
+func (h *DashboardHandler) poolBoundToPlainHTTP(poolID string) bool {
+	if poolID == "" || h == nil || h.Repo == nil {
+		return false
+	}
+	if conns, err := h.Repo.GetProviderConnections("", false); err == nil {
+		for _, c := range conns {
+			if c == nil || c.Data == "" {
+				continue
+			}
+			var m map[string]any
+			if json.Unmarshal([]byte(c.Data), &m) != nil {
+				continue
+			}
+			if connectionProxyPoolID(m) == poolID && h.connectionUsesPlainHTTP(c.Provider, m) {
+				return true
+			}
+		}
+	}
+	if settings, err := h.Repo.GetSettings(); err == nil && settings != nil {
+		for provider, strat := range settings.ProviderStrategies {
+			if strat.ProxyPoolID == poolID && h.providerUsesPlainHTTP(provider) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func cloneConnectionMap(src map[string]any) map[string]any {

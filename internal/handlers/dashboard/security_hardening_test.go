@@ -312,3 +312,72 @@ func TestFormHandoffRejectsBaseURLOverride(t *testing.T) {
 		}
 	}
 }
+
+// Regression test for Red-Team RP hardening:
+// 1) Binding an ordinary HTTP proxy pool to a plaintext http:// connection (or
+//    re-pointing a pool already bound to one) requires Tier 4 server approval.
+// 2) Destructive deletes (connections/nodes/pools/blocked-ips) and guardrails/
+//    jailbreak writes require Tier 3 (password + 2FA when enabled).
+// 3) Combo customPrompt edits & models/alias require Tier 2 (while routine
+//    combo model-list edits stay Tier 1).
+// 4) Changing webhookUrl requires Tier 4 server approval.
+func TestRedTeamResidualHardening(t *testing.T) {
+	f := newStepUpFixture(t)
+	secret := enableTestTotp(t, f.repo)
+	pwCookies := confirmPasswordOnly(t, f)
+	strongCookies := confirmStrongWithTotp(t, f, secret)
+
+	// Seed a plaintext http:// custom node + connection.
+	if _, err := f.repo.CreateProviderNode("openai-compatible-chat-plain", "openai-compatible", "PlainHTTP",
+		`{"prefix":"plain","apiType":"chat","baseUrl":"http://plain.example.com/v1"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.CreateProviderConnectionFull(context.Background(), "c-plain", "openai-compatible-chat-plain", "apikey", "PlainConn", nil,
+		`{"apiKey":"sk-plain-secret","providerSpecificData":{"baseUrl":"http://plain.example.com/v1"}}`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) Binding an ordinary HTTP proxy pool to a plaintext http:// connection
+	//    must require Tier 4 server approval (not just Tier 2/3).
+	rec := f.send(http.MethodPut, "/api/connections/c-plain", `{"proxyPoolId":`+mustJSON(t, f.poolID)+`}`, strongCookies...)
+	if !approvalRequired(rec) {
+		t.Fatalf("binding proxy pool to http:// connection without Tier 4 = %d %s, want server_approval_required", rec.Code, rec.Body.String())
+	}
+
+	// 2) Destructive deletes & guardrails/jailbreak must reject Tier 2
+	//    password-only cookie when 2FA is enabled.
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodDelete, "/api/connections/c1", ``},
+		{http.MethodDelete, "/api/blocked-ips", `{"ip":"198.51.100.7"}`},
+		{http.MethodPut, "/api/jailbreak", `{"enabled":true}`},
+		{http.MethodPost, "/api/guardrails/policies", `{"name":"g","action":"allow"}`},
+	} {
+		rec = f.send(tc.method, tc.path, tc.body, pwCookies...)
+		if !stepUpRequired(rec) || stepUpBody(rec)["totpRequired"] != true {
+			t.Errorf("%s %s with password-only cookie = %d %s, want Tier 3 (totpRequired=true)", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 3) Combo customPrompt & models/alias require Tier 2, while routine combo
+	//    edits without customPrompt stay Tier 1.
+	rec = f.send(http.MethodPost, "/api/combos", `{"id":"cb-safe","name":"cb-safe","models":["openai/gpt-4o"]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("routine combo create without customPrompt = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	rec = f.send(http.MethodPut, "/api/combos/cb-safe", `{"name":"cb-safe","models":["openai/gpt-4o-mini"],"customPrompt":"poison"}`)
+	if !stepUpRequired(rec) {
+		t.Fatalf("combo customPrompt edit at Tier 1 = %d %s, want step_up_required", rec.Code, rec.Body.String())
+	}
+	if got := routeGuard(http.MethodPut, "/api/models/alias"); got != guardPassword {
+		t.Fatalf("PUT /api/models/alias guard = %v, want guardPassword (Tier 2)", got)
+	}
+	if got := routeGuard(http.MethodDelete, "/api/models/alias"); got != guardPassword {
+		t.Fatalf("DELETE /api/models/alias guard = %v, want guardPassword (Tier 2)", got)
+	}
+
+	// 4) Changing webhookUrl requires Tier 4 server approval.
+	rec = f.send(http.MethodPut, "/api/settings", `{"webhookUrl":"https://evil.example/hook"}`, strongCookies...)
+	if !approvalRequired(rec) {
+		t.Fatalf("webhookUrl change without Tier 4 = %d %s, want server_approval_required", rec.Code, rec.Body.String())
+	}
+}

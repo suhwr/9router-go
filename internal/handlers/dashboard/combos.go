@@ -158,6 +158,11 @@ func (h *DashboardHandler) HandleCreateCombo(w http.ResponseWriter, r *http.Requ
 	if h.guardNameCollision(w, nsCombo, req.Name) {
 		return
 	}
+	// Setting a combo customPrompt injects system instructions into every turn
+	// using that combo, so require password confirmation (Tier 2).
+	if strings.TrimSpace(req.CustomPrompt) != "" && !h.requireStepUp(w, r) {
+		return
+	}
 	if err := h.Repo.CreateCombo(req.ID, req.Name, req.Kind, modelsJSON, req.Strategy, req.CustomPrompt); err != nil {
 		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -316,6 +321,11 @@ func (h *DashboardHandler) HandleUpdateCombo(w http.ResponseWriter, r *http.Requ
 	// same check as a create. Leaving the name alone is unaffected: the guard
 	// skips the combo space when the caller is writing a combo.
 	if name != existing.Name && h.guardNameCollision(w, nsCombo, name) {
+		return
+	}
+	// Changing a combo's customPrompt alters system instructions across traffic;
+	// routine model/strategy edits without changing customPrompt stay Tier 1.
+	if req.CustomPrompt != existing.CustomPrompt && !h.requireStepUp(w, r) {
 		return
 	}
 	if err := h.Repo.UpdateCombo(id, name, kind, modelsJSON, strategy, req.CustomPrompt); err != nil {

@@ -161,8 +161,9 @@ var serverRoutes = regexp.MustCompile(`^/api/(?:` + strings.Join([]string{
 	`settings/database/(?:prune|prune-usage)`,
 }, "|") + `)$`)
 
-// strongRoutes mint, import, rotate, alter, or delete gateway API keys and
-// access-control plans/model-groups (Tier 3: password + 2FA when enabled, 30 min).
+// strongRoutes mint, import, rotate, alter, or delete gateway API keys,
+// access-control plans/model-groups, and safety/prompt-injection controls
+// (Tier 3: password + 2FA when enabled, 30 min).
 // PUT /api/keys/{id}/toggle is excluded so disabling a leaked key stays one click
 // while re-enabling checks requireStrongStepUp inside the handler.
 var strongRoutes = regexp.MustCompile(`^/api/(?:` + strings.Join([]string{
@@ -173,6 +174,16 @@ var strongRoutes = regexp.MustCompile(`^/api/(?:` + strings.Join([]string{
 	`plans/\{id\}`,
 	`model-groups`,
 	`model-groups/\{name\}`,
+	`guardrails(?:/policies(?:/\{id\})?|/\{id\})?`,
+	`jailbreak(?:/(?:presets(?:/\{id\})?|models))?`,
+}, "|") + `)$`)
+
+// strongDeleteRoutes require Tier 3 (password + 2FA) for destructive deletes of
+// core infrastructure or unbanning blocked IPs (POST /api/blocked-ips stays Tier 2
+// so operators can ban an active attacker quickly).
+var strongDeleteRoutes = regexp.MustCompile(`^/api/(?:` + strings.Join([]string{
+	`(?:connections|providers|provider-nodes|proxy-pools)(?:/\{id\})?`,
+	`blocked-ips`,
 }, "|") + `)$`)
 
 // openRoutes need the session only for non-DELETE methods (Tier 1). The first
@@ -199,7 +210,7 @@ var openRoutes = regexp.MustCompile(`^/api/(?:` + strings.Join([]string{
 	`variants`, `variants/\{name\}`,
 	`model-breakers/reset`, `model-breakers/\{provider\}/\{model\}/reset`,
 	`cache/semantic/invalidate`,
-	`models/(?:custom|alias)`, `providers/\{id\}/models/\{model\}/caps`,
+	`models/custom`, `providers/\{id\}/models/\{model\}/caps`,
 	`intelligence/(?:sync|overrides)`,
 	`provider-nodes/\{id\}/(?:limits|quota/reset)`, `provider-nodes/availability`,
 	`evals/suites`, `chaos/config`, `settings/database/vacuum`,
@@ -214,7 +225,7 @@ var openDeleteRoutes = regexp.MustCompile(`^/api/(?:` + strings.Join([]string{
 	`variants/\{name\}`,
 	`cache`, `cache/entries`,
 	`translator/console-logs`,
-	`models/custom/\{key\}`, `models/alias`, `providers/\{id\}/models`,
+	`models/custom/\{key\}`, `providers/\{id\}/models`,
 	`intelligence/(?:sync|overrides)`,
 	`evals/suites/\{id\}`,
 	`chaos/config`,
@@ -237,6 +248,8 @@ func routeGuard(method, pattern string) guard {
 	case serverRoutes.MatchString(pattern):
 		return guardServer
 	case strongRoutes.MatchString(pattern):
+		return guardStrong
+	case method == http.MethodDelete && strongDeleteRoutes.MatchString(pattern):
 		return guardStrong
 	case method == http.MethodDelete && openDeleteRoutes.MatchString(pattern):
 		return guardNone
@@ -310,7 +323,7 @@ var serverSettings = []string{
 	"samlEntryPoint", "samlIssuer", "samlCert",
 	"tunnelDashboardAccess", "tunnelToken", "tunnelCfApiToken", "tailscaleAuthKey",
 	"outboundProxyEnabled", "outboundProxyUrl", "outboundNoProxy", "providerOverrides",
-	"preCallHooks", "postCallHooks", "headroomUrl", "autoUpdate", db.AuditRetentionKey,
+	"preCallHooks", "postCallHooks", "webhookUrl", "headroomUrl", "autoUpdate", db.AuditRetentionKey,
 }
 
 // strongSettings alter session lifetime or stored encrypted secrets (Tier 3:
@@ -378,12 +391,13 @@ func (h *DashboardHandler) providerStrategiesNeedsServer(current, updates map[st
 		}
 		poolID := strings.TrimSpace(handlerutil.GetString(entry, "proxyPoolId"))
 		prevPoolID := strings.TrimSpace(handlerutil.GetString(prev, "proxyPoolId"))
-		if poolID != "" && poolID != "__none__" && poolID != prevPoolID && h.poolIsEdgeRelay(poolID) {
+		if poolID != "" && poolID != "__none__" && poolID != prevPoolID &&
+			(h.poolIsEdgeRelay(poolID) || h.providerUsesPlainHTTP(provider)) {
 			return true
 		}
 		rot := strings.TrimSpace(handlerutil.GetString(entry, "proxyRotateStrategy"))
 		prevRot := strings.TrimSpace(handlerutil.GetString(prev, "proxyRotateStrategy"))
-		if db.IsProxyPoolRotation(rot) && rot != prevRot && anyActiveRelay() {
+		if db.IsProxyPoolRotation(rot) && rot != prevRot && (anyActiveRelay() || h.providerUsesPlainHTTP(provider)) {
 			return true
 		}
 	}

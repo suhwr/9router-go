@@ -404,7 +404,7 @@ func (h *DashboardHandler) HandleUpdateConnection(w http.ResponseWriter, r *http
 		beforePoolID := connectionProxyPoolID(before)
 		afterPoolID := connectionProxyPoolID(dataMap)
 		if afterPoolID != beforePoolID {
-			if h.poolIsEdgeRelay(afterPoolID) {
+			if afterPoolID != "" && (h.poolIsEdgeRelay(afterPoolID) || h.connectionUsesPlainHTTP(existing.Provider, dataMap)) {
 				if !h.requireServer(w, r) {
 					return
 				}

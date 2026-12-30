@@ -347,7 +347,6 @@ func TestTieredStepUpPolicyWithTotpEnabled(t *testing.T) {
 	// Tier 2: asks for password only (totpRequired: false) even with 2FA enabled.
 	for _, a := range []struct{ name, method, path, body string }{
 		{"block IP", http.MethodPost, "/api/blocked-ips", `{"ip":"198.51.100.7"}`},
-		{"delete connection", http.MethodDelete, "/api/providers/c1", ``},
 		{"toggle guardrails", http.MethodPut, "/api/settings", `{"guardrailsEnabled":true}`},
 	} {
 		rec := f.send(a.method, a.path, a.body)
@@ -378,6 +377,8 @@ func TestTieredStepUpPolicyWithTotpEnabled(t *testing.T) {
 	// CRITICAL SECURITY CHECK: a password-only ("p") cookie MUST NEVER bypass
 	// Tier 3 or Tier 4 routes when 2FA is enabled.
 	tier3And4 := []struct{ name, method, path, body string }{
+		{"delete connection", http.MethodDelete, "/api/providers/c1", ``},
+		{"unblock IP", http.MethodDelete, "/api/blocked-ips", `{"ip":"198.51.100.7"}`},
 		{"create api key", http.MethodPost, "/api/keys", `{"name":"bypass-attempt"}`},
 		{"import api key", http.MethodPost, "/api/keys/import", `{"key":"sk-bypass-0123456789abcdef","name":"x"}`},
 		{"delete api key", http.MethodDelete, "/api/keys/k1", ``},

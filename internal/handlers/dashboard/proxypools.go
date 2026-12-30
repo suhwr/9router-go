@@ -188,8 +188,14 @@ func (h *DashboardHandler) HandleUpdateProxyPool(w http.ResponseWriter, r *http.
 	if becomesRelay(existing, updates) && !h.requireServer(w, r) {
 		return
 	}
-	if destinationChanged(before, map[string]any{"proxyUrl": updates["proxyUrl"]}) && !h.requireStepUp(w, r) {
-		return
+	if destinationChanged(before, map[string]any{"proxyUrl": updates["proxyUrl"]}) {
+		if h.poolBoundToPlainHTTP(id) {
+			if !h.requireServer(w, r) {
+				return
+			}
+		} else if !h.requireStepUp(w, r) {
+			return
+		}
 	}
 	if err := h.Repo.UpdateProxyPool(id, updates); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
