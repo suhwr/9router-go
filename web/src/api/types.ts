@@ -463,12 +463,33 @@ export interface AuditEntry {
   time: string
   action: string
   outcome: 'success' | 'failure' | 'denied'
+  severity?: string
+  actor_type?: string
   actor_id: string
   client_ip: string
   user_agent: string
+  method?: string
+  route?: string
   status_code: number
+  resource_type?: string
   resource_id: string
+  request_id?: string
   details: Record<string, string>
+}
+
+export interface AuditLogFilter {
+  outcome?: string
+  q?: string
+  action?: string
+  exclude_action?: string
+  ip?: string
+  method?: string
+  status?: string
+  route?: string
+  period?: SpamPeriod | ''
+  since?: string
+  until?: string
+  cursor?: string
 }
 
 export interface AuditPage {

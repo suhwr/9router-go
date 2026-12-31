@@ -39,6 +39,10 @@ const ACTIONS: Record<string, string> = {
   'guardrails.policies': 'Guardrail policy created',
   'guardrails.policies.update': 'Guardrail policy changed',
   'guardrails.policies.delete': 'Guardrail policy deleted',
+  'blocked-ips.create': 'IP blocked',
+  'blocked-ips.delete': 'IP unblocked',
+  'vault.status': 'Viewed vault status',
+  'audit.export': 'Audit log exported',
   'system.restart': 'Gateway restarted',
 }
 

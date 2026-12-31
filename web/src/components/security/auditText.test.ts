@@ -5,6 +5,10 @@ import { actionName, deviceName } from './auditText'
 describe('audit log wording', () => {
   test('known actions get a plain name, others keep their code', () => {
     expect(actionName('settings.database.read')).toBe('Backup downloaded')
+    expect(actionName('blocked-ips.create')).toBe('IP blocked')
+    expect(actionName('blocked-ips.delete')).toBe('IP unblocked')
+    expect(actionName('vault.status')).toBe('Viewed vault status')
+    expect(actionName('audit.export')).toBe('Audit log exported')
     expect(actionName('oauth.device.start')).toBe('oauth.device.start')
   })
 

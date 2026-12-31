@@ -349,3 +349,166 @@ func TestAuditListFilters(t *testing.T) {
 		t.Errorf("filtered action = %q, want plans.create", body.Entries[0].Action)
 	}
 }
+
+func TestAuditFlexibleFilters(t *testing.T) {
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+	rec, stop := auditTestRecorder(t, repo)
+	defer stop()
+
+	now := time.Now().UTC()
+	seed := []audit.Event{
+		{
+			TenantID: db.AuditTenant, ActorType: audit.ActorDashboard, Action: "auth.denied",
+			Outcome: audit.OutcomeDenied, ClientIP: "91.92.49.59", UserAgent: "python-requests/2.31.0",
+			Method: http.MethodGet, Route: "/api/settings/database", StatusCode: http.StatusUnauthorized,
+			RequestID: "req_scan_01", Time: now.Add(-1 * time.Hour),
+		},
+		{
+			TenantID: db.AuditTenant, ActorType: audit.ActorDashboard, Action: "ip.blocked",
+			Outcome: audit.OutcomeDenied, ClientIP: "91.92.40.124", UserAgent: "python-requests/2.31.0",
+			Method: http.MethodGet, Route: "/api/keys", StatusCode: http.StatusForbidden,
+			RequestID: "req_blk_01", Time: now.Add(-2 * time.Hour),
+		},
+		{
+			TenantID: db.AuditTenant, ActorType: audit.ActorDashboard, Action: "ip.auto_banned",
+			Outcome: audit.OutcomeDenied, ClientIP: "103.110.48.81", UserAgent: "curl/8.5.0",
+			Method: http.MethodGet, Route: "/api/settings", StatusCode: http.StatusUnauthorized,
+			RequestID: "req_ban_01", Time: now.Add(-3 * time.Hour),
+		},
+		{
+			TenantID: db.AuditTenant, ActorType: audit.ActorDashboard, Action: "settings.database.read",
+			Outcome: audit.OutcomeSuccess, ClientIP: "140.213.18.31", UserAgent: "Mozilla/5.0 Chrome/159.0",
+			Method: http.MethodGet, Route: "/api/settings/database", StatusCode: http.StatusOK,
+			RequestID: "req_owner_db", Time: now.Add(-4 * time.Hour),
+		},
+		{
+			TenantID: db.AuditTenant, ActorType: audit.ActorDashboard, Action: "blocked-ips.create",
+			Outcome: audit.OutcomeSuccess, ClientIP: "140.213.18.31", UserAgent: "Mozilla/5.0 Chrome/159.0",
+			Method: http.MethodPost, Route: "/api/blocked-ips", StatusCode: http.StatusOK,
+			RequestID: "req_owner_blk", Time: now.Add(-5 * time.Hour),
+		},
+		{
+			TenantID: db.AuditTenant, ActorType: audit.ActorDashboard, Action: "auth.login",
+			Outcome: audit.OutcomeDenied, ClientIP: "198.51.100.7", UserAgent: "curl/8.5.0",
+			Method: http.MethodPost, Route: "/api/auth/login", StatusCode: http.StatusUnauthorized,
+			RequestID: "req_old_01", Time: now.Add(-72 * time.Hour),
+		},
+	}
+	for _, ev := range seed {
+		rec.Record(ev)
+	}
+	rec.Flush(context.Background())
+	// Recorder stamps wall-clock time on Record; backdate req_old_01 directly
+	// to test period=24h windowing deterministically.
+	if _, err := repo.RawDB().Exec(`UPDATE audit_log SET created_at = ? WHERE request_id = ?`,
+		now.Add(-72*time.Hour).UnixMicro(), "req_old_01"); err != nil {
+		t.Fatalf("backdate req_old_01: %v", err)
+	}
+
+	h := NewDashboardHandler(repo)
+	r := chi.NewRouter()
+	r.Get("/api/audit", h.HandleAuditList)
+	r.Get("/api/audit/export", h.HandleAuditExport)
+
+	queryIDs := func(t *testing.T, path string) []string {
+		t.Helper()
+		rr := doGET(t, r, path)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET %s -> %d: %s", path, rr.Code, rr.Body.String())
+		}
+		var body struct {
+			Entries []struct {
+				RequestID string `json:"request_id"`
+			} `json:"entries"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		out := make([]string, 0, len(body.Entries))
+		for _, e := range body.Entries {
+			out = append(out, e.RequestID)
+		}
+		return out
+	}
+
+	assertSet := func(t *testing.T, got, want []string) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		seen := make(map[string]bool, len(got))
+		for _, id := range got {
+			seen[id] = true
+		}
+		for _, id := range want {
+			if !seen[id] {
+				t.Fatalf("got %v, missing %q (want %v)", got, id, want)
+			}
+		}
+	}
+
+	t.Run("multi-action prefix", func(t *testing.T) {
+		assertSet(t, queryIDs(t, "/api/audit?action=auth.*,ip.*"),
+			[]string{"req_scan_01", "req_blk_01", "req_ban_01", "req_old_01"})
+	})
+	t.Run("exclude blocked IP noise", func(t *testing.T) {
+		assertSet(t, queryIDs(t, "/api/audit?outcome=denied&exclude_action=ip.blocked"),
+			[]string{"req_scan_01", "req_ban_01", "req_old_01"})
+	})
+	t.Run("db and sensitive preset matches dotted and bare settings.database*", func(t *testing.T) {
+		assertSet(t, queryIDs(t, "/api/audit?action=settings.database*,vault.*,keys.*,providers.*"),
+			[]string{"req_owner_db"})
+	})
+	t.Run("exact IP match", func(t *testing.T) {
+		assertSet(t, queryIDs(t, "/api/audit?ip=91.92.49.59"), []string{"req_scan_01"})
+	})
+	t.Run("subnet prefix match with trailing dot or wildcard", func(t *testing.T) {
+		assertSet(t, queryIDs(t, "/api/audit?ip=91.92."), []string{"req_scan_01", "req_blk_01"})
+		assertSet(t, queryIDs(t, "/api/audit?ip=103.110.48.*"), []string{"req_ban_01"})
+	})
+	t.Run("status exact and status class", func(t *testing.T) {
+		assertSet(t, queryIDs(t, "/api/audit?status=401"), []string{"req_scan_01", "req_ban_01", "req_old_01"})
+		assertSet(t, queryIDs(t, "/api/audit?status=4xx"), []string{"req_scan_01", "req_blk_01", "req_ban_01", "req_old_01"})
+		assertSet(t, queryIDs(t, "/api/audit?status=2XX"), []string{"req_owner_db", "req_owner_blk"})
+	})
+	t.Run("method and route substring", func(t *testing.T) {
+		assertSet(t, queryIDs(t, "/api/audit?method=post"), []string{"req_owner_blk", "req_old_01"})
+		assertSet(t, queryIDs(t, "/api/audit?method=get&route=database"), []string{"req_scan_01", "req_owner_db"})
+	})
+	t.Run("expanded query searches user_agent and request_id", func(t *testing.T) {
+		assertSet(t, queryIDs(t, "/api/audit?q=python-requests"), []string{"req_scan_01", "req_blk_01"})
+		assertSet(t, queryIDs(t, "/api/audit?q=req_owner_blk"), []string{"req_owner_blk"})
+	})
+	t.Run("period shorthand windows recent rows", func(t *testing.T) {
+		assertSet(t, queryIDs(t, "/api/audit?period=24h&outcome=denied"),
+			[]string{"req_scan_01", "req_blk_01", "req_ban_01"})
+	})
+	t.Run("export honors same flexible filters", func(t *testing.T) {
+		rr := doGET(t, r, "/api/audit/export?ip=91.92.&exclude_action=ip.blocked")
+		if rr.Code != http.StatusOK {
+			t.Fatalf("export status = %d", rr.Code)
+		}
+		lines := strings.Split(strings.TrimSpace(rr.Body.String()), "\n")
+		if len(lines) != 1 || !strings.Contains(lines[0], "req_scan_01") {
+			t.Fatalf("export body = %q, want only req_scan_01", rr.Body.String())
+		}
+	})
+	t.Run("invalid filters rejected with 400", func(t *testing.T) {
+		for _, bad := range []string{
+			"/api/audit?method=FOO",
+			"/api/audit?status=999",
+			"/api/audit?status=abc",
+			"/api/audit?status=6xx",
+			"/api/audit?action=a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q",
+		} {
+			if rr := doGET(t, r, bad); rr.Code != http.StatusBadRequest {
+				t.Errorf("GET %s -> %d, want 400", bad, rr.Code)
+			}
+		}
+	})
+	t.Run("SQLi and LIKE wildcard escaping", func(t *testing.T) {
+		assertSet(t, queryIDs(t, "/api/audit?ip=91.92.%25"), nil)
+		assertSet(t, queryIDs(t, "/api/audit?q='+OR+1=1--"), nil)
+	})
+}

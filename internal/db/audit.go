@@ -89,13 +89,29 @@ func (r *AuditRepo) BatchInsert(ctx context.Context, entries []audit.Entry) erro
 
 // AuditFilter narrows audit queries. Empty fields are ignored.
 type AuditFilter struct {
-	// Action matches exactly, or as a prefix when it ends in ".*".
-	Action       string
-	Actor        string
-	Outcome      string
-	ResourceType string
-	Target       string
-	// Query is a substring over action, target, actor, route and client IP.
+	// Action matches exactly, as a dotted prefix when it ends in ".*", or as
+	// a prefix when it ends in "*".
+	Action string
+	// Actions matches any of the listed action patterns (OR).
+	Actions []string
+	// ExcludeActions omits rows matching any of the listed action patterns.
+	ExcludeActions []string
+	Actor          string
+	Outcome        string
+	ResourceType   string
+	Target         string
+	// ClientIP matches exactly, or as a prefix when ending in "*", ".", or ":".
+	ClientIP string
+	// Method matches http_method exactly (uppercased).
+	Method string
+	// StatusCode matches status_code exactly when > 0.
+	StatusCode int
+	// StatusClass matches [class*100, (class+1)*100) when in 1..5.
+	StatusClass int
+	// Route is a substring match over http_route.
+	Route string
+	// Query is a substring over action, target, actor, route, client IP,
+	// user agent, and request ID.
 	Query string
 	Since time.Time
 	Until time.Time
@@ -104,6 +120,18 @@ type AuditFilter struct {
 	BeforeTime time.Time
 	BeforeID   string
 	Limit      int
+}
+
+const maxAuditActionPatterns = 16
+
+func actionMatchClause(likeOp, val string) (string, string) {
+	if prefix, ok := strings.CutSuffix(val, ".*"); ok {
+		return `action ` + likeOp + ` ? ESCAPE '\'`, escapeLike(prefix) + ".%"
+	}
+	if prefix, ok := strings.CutSuffix(val, "*"); ok {
+		return `action ` + likeOp + ` ? ESCAPE '\'`, escapeLike(prefix) + "%"
+	}
+	return "action = ?", val
 }
 
 func escapeLike(s string) string {
@@ -123,12 +151,46 @@ func (r *AuditRepo) List(ctx context.Context, f AuditFilter) ([]audit.Entry, err
 	clauses := []string{"tenant_id = ?"}
 	args := []any{AuditTenant}
 	if f.Action != "" {
-		if prefix, ok := strings.CutSuffix(f.Action, ".*"); ok {
-			clauses = append(clauses, `action `+likeOp+` ? ESCAPE '\'`)
-			args = append(args, escapeLike(prefix)+".%")
-		} else {
-			clauses = append(clauses, "action = ?")
-			args = append(args, f.Action)
+		clause, arg := actionMatchClause(likeOp, f.Action)
+		clauses = append(clauses, clause)
+		args = append(args, arg)
+	}
+	if len(f.Actions) > 0 {
+		items := f.Actions
+		if len(items) > maxAuditActionPatterns {
+			items = items[:maxAuditActionPatterns]
+		}
+		var orParts []string
+		for _, a := range items {
+			a = strings.TrimSpace(a)
+			if a == "" {
+				continue
+			}
+			clause, arg := actionMatchClause(likeOp, a)
+			orParts = append(orParts, clause)
+			args = append(args, arg)
+		}
+		if len(orParts) > 0 {
+			clauses = append(clauses, "("+strings.Join(orParts, " OR ")+")")
+		}
+	}
+	if len(f.ExcludeActions) > 0 {
+		items := f.ExcludeActions
+		if len(items) > maxAuditActionPatterns {
+			items = items[:maxAuditActionPatterns]
+		}
+		var exParts []string
+		for _, a := range items {
+			a = strings.TrimSpace(a)
+			if a == "" {
+				continue
+			}
+			clause, arg := actionMatchClause(likeOp, a)
+			exParts = append(exParts, clause)
+			args = append(args, arg)
+		}
+		if len(exParts) > 0 {
+			clauses = append(clauses, "NOT ("+strings.Join(exParts, " OR ")+")")
 		}
 	}
 	for _, c := range []struct{ col, val string }{
@@ -139,11 +201,39 @@ func (r *AuditRepo) List(ctx context.Context, f AuditFilter) ([]audit.Entry, err
 			args = append(args, c.val)
 		}
 	}
+	if f.ClientIP != "" {
+		if prefix, ok := strings.CutSuffix(f.ClientIP, "*"); ok {
+			clauses = append(clauses, `client_ip `+likeOp+` ? ESCAPE '\'`)
+			args = append(args, escapeLike(prefix)+"%")
+		} else if strings.HasSuffix(f.ClientIP, ".") || strings.HasSuffix(f.ClientIP, ":") {
+			clauses = append(clauses, `client_ip `+likeOp+` ? ESCAPE '\'`)
+			args = append(args, escapeLike(f.ClientIP)+"%")
+		} else {
+			clauses = append(clauses, "client_ip = ?")
+			args = append(args, f.ClientIP)
+		}
+	}
+	if f.Method != "" {
+		clauses = append(clauses, "http_method = ?")
+		args = append(args, strings.ToUpper(f.Method))
+	}
+	if f.StatusCode > 0 {
+		clauses = append(clauses, "status_code = ?")
+		args = append(args, f.StatusCode)
+	} else if f.StatusClass >= 1 && f.StatusClass <= 5 {
+		clauses = append(clauses, "status_code >= ? AND status_code < ?")
+		args = append(args, f.StatusClass*100, (f.StatusClass+1)*100)
+	}
+	if f.Route != "" {
+		clauses = append(clauses, `http_route `+likeOp+` ? ESCAPE '\'`)
+		args = append(args, "%"+escapeLike(f.Route)+"%")
+	}
 	if f.Query != "" {
 		like := "%" + escapeLike(f.Query) + "%"
 		clauses = append(clauses, `(action `+likeOp+` ? ESCAPE '\' OR target `+likeOp+` ? ESCAPE '\' OR actor `+likeOp+` ? ESCAPE '\'
-			OR http_route `+likeOp+` ? ESCAPE '\' OR client_ip `+likeOp+` ? ESCAPE '\')`)
-		args = append(args, like, like, like, like, like)
+			OR http_route `+likeOp+` ? ESCAPE '\' OR client_ip `+likeOp+` ? ESCAPE '\'
+			OR user_agent `+likeOp+` ? ESCAPE '\' OR request_id `+likeOp+` ? ESCAPE '\')`)
+		args = append(args, like, like, like, like, like, like, like)
 	}
 	if !f.Since.IsZero() {
 		clauses = append(clauses, "created_at >= ?")

@@ -286,16 +286,102 @@ func toAuditJSON(e audit.Entry) auditEntryJSON {
 	}
 }
 
+var allowedAuditMethods = map[string]bool{
+	http.MethodGet:     true,
+	http.MethodPost:    true,
+	http.MethodPut:     true,
+	http.MethodPatch:   true,
+	http.MethodDelete:  true,
+	http.MethodHead:    true,
+	http.MethodOptions: true,
+}
+
+func splitAuditActionList(raw string) ([]string, bool) {
+	if raw == "" {
+		return nil, true
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		out = append(out, trimmed)
+		if len(out) > 16 {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
 func auditFilter(w http.ResponseWriter, r *http.Request) (db.AuditFilter, bool) {
 	q := r.URL.Query()
 	f := db.AuditFilter{
-		Action:       q.Get("action"),
 		Actor:        q.Get("actor"),
 		Outcome:      q.Get("outcome"),
 		ResourceType: q.Get("resource_type"),
 		Target:       q.Get("resource_id"),
 		Query:        strings.TrimSpace(q.Get("q")),
 	}
+	if raw := q.Get("action"); raw != "" {
+		items, ok := splitAuditActionList(raw)
+		if !ok {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "action accepts at most 16 comma-separated patterns")
+			return f, false
+		}
+		if len(items) == 1 {
+			f.Action = items[0]
+		} else if len(items) > 1 {
+			f.Actions = items
+		}
+	}
+	if raw := q.Get("exclude_action"); raw != "" {
+		items, ok := splitAuditActionList(raw)
+		if !ok {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "exclude_action accepts at most 16 comma-separated patterns")
+			return f, false
+		}
+		f.ExcludeActions = items
+	}
+	ip := strings.TrimSpace(q.Get("ip"))
+	if ip == "" {
+		ip = strings.TrimSpace(q.Get("client_ip"))
+	}
+	if len(ip) > 128 {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "ip must be at most 128 characters")
+		return f, false
+	}
+	f.ClientIP = ip
+
+	if m := strings.ToUpper(strings.TrimSpace(q.Get("method"))); m != "" {
+		if !allowedAuditMethods[m] {
+			handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid method filter")
+			return f, false
+		}
+		f.Method = m
+	}
+
+	if s := strings.ToLower(strings.TrimSpace(q.Get("status"))); s != "" {
+		if len(s) == 3 && s[0] >= '1' && s[0] <= '5' && s[1] == 'x' && s[2] == 'x' {
+			f.StatusClass = int(s[0] - '0')
+		} else {
+			code, err := strconv.Atoi(s)
+			if err != nil || code < 100 || code > 599 {
+				handlerutil.WriteJSONError(w, http.StatusBadRequest, "status must be an HTTP status code (100-599) or class (1xx-5xx)")
+				return f, false
+			}
+			f.StatusCode = code
+		}
+	}
+
+	route := strings.TrimSpace(q.Get("route"))
+	if len(route) > 256 {
+		handlerutil.WriteJSONError(w, http.StatusBadRequest, "route must be at most 256 characters")
+		return f, false
+	}
+	f.Route = route
+
 	for _, p := range []struct {
 		name string
 		dst  *time.Time
@@ -307,6 +393,12 @@ func auditFilter(w http.ResponseWriter, r *http.Request) (db.AuditFilter, bool) 
 				return f, false
 			}
 			*p.dst = t
+		}
+	}
+	if f.Since.IsZero() {
+		period := strings.TrimSpace(q.Get("period"))
+		if period == "24h" || period == "7d" || period == "30d" {
+			f.Since = time.UnixMicro(db.SpamPeriodWindow(period, time.Now())).UTC()
 		}
 	}
 	if v := q.Get("cursor"); v != "" {
@@ -433,7 +525,7 @@ func (h *DashboardHandler) HandleAuditAccessSummary(w http.ResponseWriter, r *ht
 	}
 	var since time.Time
 	if period != "all" {
-		since = time.Unix(db.SpamPeriodWindow(period, time.Now()), 0).UTC()
+		since = time.UnixMicro(db.SpamPeriodWindow(period, time.Now())).UTC()
 	}
 	visitors, err := h.Repo.Audit().SummarizeByIP(r.Context(), since, 50)
 	if err != nil {
