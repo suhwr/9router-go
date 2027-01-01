@@ -245,6 +245,7 @@ describe('sidebar arrangement', () => {
       .flatMap((group) => group.entries)
       .find((entry) => entry.kind === 'accordion')
     expect(afterMove?.kind === 'accordion' && afterMove.children.map((c) => c.id)).toEqual([
+      'media-combos',
       'media-embedding',
       'media-tts',
       'media-image',

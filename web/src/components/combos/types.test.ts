@@ -8,8 +8,6 @@ import {
   displayModelInCombo,
   effectiveComboStrategy,
   isComboSorted,
-  isDashboardCombo,
-  isMediaComboKind,
   MAX_BUDGET_CALLS,
   MAX_BUDGET_WINDOW_MINUTES,
   MAX_FIRST_TOKEN_TIMEOUT_MS,
@@ -35,37 +33,6 @@ import type { ProviderNode } from '../../api/client'
 const node = (id: string, prefix?: string): ProviderNode => ({ id, type: 'openai-compatible', name: id, prefix })
 
 const OPTION_VALUES = COMBO_STRATEGIES.map((s) => s.value)
-
-describe('isDashboardCombo', () => {
-  const combo = (kind: string | null, name = 'x'): Combo => ({
-    id: name,
-    name,
-    kind,
-    models: '[]',
-    strategy: 'fallback',
-    createdAt: '',
-    updatedAt: '',
-  })
-  it('shows LLM, auto-generated, and media combos on the combo page', () => {
-    expect(isDashboardCombo(combo(null, 'llm'))).toBe(true)
-    expect(isDashboardCombo(combo('llm', 'plain'))).toBe(true)
-    expect(isDashboardCombo(combo('auto-llm', 'auto'))).toBe(true)
-    expect(isDashboardCombo(combo('stt', 'shrn-whisper'))).toBe(true)
-    expect(isDashboardCombo(combo('image', 'shrn-imagine'))).toBe(true)
-  })
-  it('keeps web search/fetch combos out of the combo page', () => {
-    expect(isDashboardCombo(combo('webSearch', 'search-combo'))).toBe(false)
-    expect(isDashboardCombo(combo('webFetch', 'fetch-combo'))).toBe(false)
-    expect(isDashboardCombo(combo(null, 'search-combo-2'))).toBe(false)
-    expect(isDashboardCombo(combo(null, 'fetch-combo-2'))).toBe(false)
-  })
-  it('identifies media combo kinds', () => {
-    expect(isMediaComboKind('stt')).toBe(true)
-    expect(isMediaComboKind('image')).toBe(true)
-    expect(isMediaComboKind('llm')).toBe(false)
-    expect(isMediaComboKind('')).toBe(false)
-  })
-})
 
 describe('resolveComboStrategy', () => {
   // The server fills combo.strategy from settings.comboStrategies[name] and

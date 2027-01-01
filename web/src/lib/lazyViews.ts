@@ -17,6 +17,7 @@ const loaders = {
   jailbreak: () => import('../components/JailbreakView.svelte'),
   login: () => import('../components/LoginView.svelte'),
   'media-detail': () => import('../components/media/MediaProviderDetail.svelte'),
+  'media-combos': () => import('../components/media/MediaCombosView.svelte'),
   'media-kind': () => import('../components/media/MediaKindView.svelte'),
   'media-web': () => import('../components/media/MediaWebView.svelte'),
   'model-breakers': () => import('../components/ModelBreakerView.svelte'),

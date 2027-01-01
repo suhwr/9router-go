@@ -210,6 +210,11 @@
       description: 'Manage your Embedding providers',
       icon: 'data_array',
     },
+    'media-combos': {
+      title: 'Media Combos',
+      description: 'Ordered fallback chains for media endpoints',
+      icon: 'alt_route',
+    },
     'media-image': {
       title: 'Text to Image',
       description: 'Manage your Text to Image providers',

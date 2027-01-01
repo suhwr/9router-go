@@ -476,6 +476,7 @@
     'cli-tools': { title: 'CLI Tools', description: 'Configure CLI tools and API keys' },
     'media-embedding': { title: 'Embedding Models', description: 'Vector embeddings and semantic retrieval' },
     'media-image': { title: 'Text to Image', description: 'Image generation and transformation models' },
+    'media-combos': { title: 'Media Combos', description: 'Ordered fallback chains for media endpoints' },
     'media-tts': { title: 'Text to Speech', description: 'Voice synthesis and audio generation models' },
     'media-stt': { title: 'Speech to Text', description: 'Audio transcription and speech recognition models' },
     'media-video': { title: 'Video', description: 'Manage your Video providers' },
@@ -787,6 +788,10 @@
                   />
                 {/await}
               {/if}
+            {:else if activeTab === 'media-combos'}
+              {#await loadView('media-combos') then { default: MediaCombosView }}
+                <MediaCombosView {combos} onRefresh={loadData} />
+              {/await}
             {:else if activeTab === 'media-image'}
               {#if selectedMedia && selectedMediaCatalogItem}
                 {#await loadView('media-detail') then { default: MediaProviderDetail }}

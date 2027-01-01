@@ -17,6 +17,7 @@ export type ActiveTab =
   | 'cli-tools'
   | 'media-embedding'
   | 'media-image'
+  | 'media-combos'
   | 'media-tts'
   | 'media-stt'
   | 'media-video'
@@ -49,6 +50,7 @@ export const TAB_ROUTES: Record<ActiveTab, string> = {
   'cli-tools': '/dashboard/cli-tools',
   'media-embedding': '/dashboard/media-providers/embedding',
   'media-image': '/dashboard/media-providers/image',
+  'media-combos': '/dashboard/media-providers/combos',
   'media-tts': '/dashboard/media-providers/tts',
   'media-stt': '/dashboard/media-providers/stt',
   'media-video': '/dashboard/media-providers/video',
@@ -132,6 +134,9 @@ const ROUTE_TO_TAB: Record<string, ActiveTab> = {
   '/keys': 'endpoint',
 
   // media providers
+  '/dashboard/media-providers/combos': 'media-combos',
+  '/media-providers/combos': 'media-combos',
+  '/media/combos': 'media-combos',
   '/dashboard/media-providers/embedding': 'media-embedding',
   '/media-providers/embedding': 'media-embedding',
   '/media/embedding': 'media-embedding',

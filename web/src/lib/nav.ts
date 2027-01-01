@@ -105,6 +105,7 @@ export const NAV_GROUPS: NavGroup[] = [
         label: 'Media Providers',
         icon: 'perm_media',
         children: [
+          { kind: 'link', id: 'media-combos', label: 'Combos', icon: 'alt_route' },
           { kind: 'link', id: 'media-embedding', label: 'Embedding', icon: 'data_array' },
           { kind: 'link', id: 'media-image', label: 'Text to Image', icon: 'brush' },
           { kind: 'link', id: 'media-tts', label: 'Text To Speech', icon: 'record_voice_over' },
