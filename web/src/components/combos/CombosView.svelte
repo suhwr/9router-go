@@ -40,6 +40,7 @@
     updateRouterModel,
     updateSmartPolicy,
     optimisticPatch,
+    isDashboardCombo,
     type CapacityAdapterState,
     type ComboStrategyInfo
   } from './types'
@@ -77,22 +78,9 @@
     onBackToGroups,
   }: Props = $props()
 
-  // Upstream parity (combos page.js fetchData): webSearch/webFetch combos
-  // (notably search-combo) live under media-providers/web, not here. The
-  // auto-generated kinds are llm combos too and stay visible here.
-  function isLlmCombo(c: Combo): boolean {
-    if (c.kind && c.kind !== 'llm' && !c.kind.startsWith('auto-')) return false
-    if (
-      c.name === 'search-combo' ||
-      c.name.startsWith('search-combo-') ||
-      c.name === 'fetch-combo' ||
-      c.name.startsWith('fetch-combo-')
-    ) {
-      return false
-    }
-    return true
-  }
-  let llmCombos = $derived(combos.filter(isLlmCombo))
+  // Web search/fetch combos keep their own editor under Media Providers -> Web;
+  // all other combo kinds (LLM, STT, image, TTS, embedding, video) appear here.
+  let dashboardCombos = $derived(combos.filter(isDashboardCombo))
 
   let comboStrategies = $state<Record<string, ComboStrategyInfo>>({})
   let comboGroups = $state<ComboGroup[]>([])
@@ -211,7 +199,7 @@
       }
     }
   }
-  let partition = $derived(buildComboGroupBuckets(llmCombos, comboGroups, comboUngroupedOrder))
+  let partition = $derived(buildComboGroupBuckets(dashboardCombos, comboGroups, comboUngroupedOrder))
   let moveGroups = $derived([
     ...comboGroups.map((g) => ({ slug: g.slug, name: g.name })),
     { slug: UNGROUPED_GROUP_SLUG, name: 'Ungrouped' },
@@ -222,7 +210,7 @@
     if (selectedGroupSlug === ALL_COMBOS_GROUP_SLUG) return partition.all
     return partition.customGroups.find((g) => g.slug === selectedGroupSlug) || null
   })
-  let activeCombos = $derived(selectedGroupSlug ? (activeBucket?.combos || []) : llmCombos)
+  let activeCombos = $derived(selectedGroupSlug ? (activeBucket?.combos || []) : dashboardCombos)
   let filteredCombos = $derived(
     normalizedQuery
       ? activeCombos.filter(
@@ -401,7 +389,7 @@
     const next = moveComboInBucket(
       comboGroups,
       comboUngroupedOrder,
-      llmCombos,
+      dashboardCombos,
       selectedGroupSlug,
       combo.name,
       { delta }
@@ -433,7 +421,7 @@
     const next = moveComboInBucket(
       comboGroups,
       comboUngroupedOrder,
-      llmCombos,
+      dashboardCombos,
       selectedGroupSlug,
       fromName,
       { targetName: targetCombo.name }
@@ -788,7 +776,7 @@ async function handleSetContextWindow(combo: Combo, contextWindow: number) {
   async function handleDeleteCombos() {
     if (!confirmState) return
     const ids = confirmState.ids
-    const deletedNames = llmCombos.filter((c) => ids.includes(c.id)).map((c) => c.name)
+    const deletedNames = dashboardCombos.filter((c) => ids.includes(c.id)).map((c) => c.name)
     let deleted = 0
     for (const id of ids) {
       try {
@@ -1258,7 +1246,7 @@ async function handleSetContextWindow(combo: Combo, contextWindow: number) {
     isOpen={showModelPicker}
     target={modelPickerTarget}
     {connections}
-    combos={llmCombos}
+    combos={dashboardCombos}
     {providerNodes}
     currentComboName={editingCombo?.name}
     {addedModelValues}

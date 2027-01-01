@@ -1835,15 +1835,18 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
   "requesty": [
     {
       "id": "deepinfra/openai/whisper-large-v3",
-      "name": "Whisper Large v3 (DeepInfra)"
+      "name": "Whisper Large v3 (DeepInfra)",
+      "kind": "stt"
     },
     {
       "id": "deepinfra/openai/whisper-large-v3-turbo",
-      "name": "Whisper Large v3 Turbo (DeepInfra)"
+      "name": "Whisper Large v3 Turbo (DeepInfra)",
+      "kind": "stt"
     },
     {
       "id": "scaleway/whisper-large-v3",
-      "name": "Whisper Large v3 (Scaleway)"
+      "name": "Whisper Large v3 (Scaleway)",
+      "kind": "stt"
     },
     {
       "id": "anthropic/claude-sonnet-4-5",

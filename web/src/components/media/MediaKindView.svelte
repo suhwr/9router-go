@@ -22,6 +22,7 @@
   import MediaProviderCard from './MediaProviderCard.svelte'
   import MediaProviderDetail from './MediaProviderDetail.svelte'
   import { MEDIA_KIND_INFO, type MediaKind } from './mediaTypes'
+  import { MEDIA_COMBO_KINDS, getComboModels } from '../combos/types'
 
   interface Props {
     kind: MediaKind
@@ -64,13 +65,15 @@
   let statusFilter = $state<'all' | 'connected' | 'not_connected'>('all')
   let showEmptyPassthrough = $state(false)
 
-  const COMBO_KINDS = new Set<string>([])
-  const COMBO_BASE_NAMES: Record<string, string> = { image: 'image-combo', tts: 'tts-combo' }
+  const COMBO_KINDS = new Set<string>(MEDIA_COMBO_KINDS)
+  const COMBO_BASE_NAMES: Record<string, string> = { image: 'image-combo', tts: 'tts-combo', stt: 'stt-combo' }
 
   let kindConfig = $derived(MEDIA_KIND_INFO[kind])
   let isEmbedding = $derived(kind === 'embedding')
   let supportsCombo = $derived(COMBO_KINDS.has(kind))
-  let kindCombos = $derived(combos.filter((c) => (c as any).kind === kind))
+  let kindCombos = $derived(
+    combos.filter((c) => (c.kind || '').trim().toLowerCase() === kind.trim().toLowerCase())
+  )
 
   // Combine passed providerNodes with freshly fetched nodes as fallback
   let allNodes = $derived(providerNodes.length > 0 ? providerNodes : fetchedNodes)
@@ -341,27 +344,28 @@
 
     {#if supportsCombo && kindCombos.length > 0}
       <div class="flex flex-col gap-2.5">
-        <h2 class="text-sm sm:text-base font-semibold text-text-main flex items-center gap-1.5">
-          <span>Combos</span>
-          <span class="text-xs font-normal text-text-muted">({kindCombos.length})</span>
-        </h2>
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="text-sm sm:text-base font-semibold text-text-main flex items-center gap-1.5">
+            <span>Combos</span>
+            <span class="text-xs font-normal text-text-muted">({kindCombos.length})</span>
+          </h2>
+          <a href="/dashboard/combos" class="text-xs font-medium text-brand-500 hover:underline">Manage in Combo &amp; Routing</a>
+        </div>
         <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4">
           {#each kindCombos as combo (combo.id)}
-            <a href={`/dashboard/media-providers/combo/${combo.id}`}>
-              <Card padding="xs" class="h-full p-3 rounded-xl border border-border hover:bg-black/[0.02] dark:hover:bg-white/[0.02] transition-colors cursor-pointer">
-                <div class="flex items-center gap-3">
-                  <div class="size-8 rounded-lg flex items-center justify-center shrink-0 bg-primary/10 text-primary">
-                    <span class="material-symbols-outlined text-lg">alt_route</span>
-                  </div>
-                  <div class="min-w-0 flex-1">
-                    <h3 class="font-semibold text-sm truncate">{combo.name}</h3>
-                    <div class="flex items-center gap-2 mt-0.5">
-                      <Badge variant="default" size="sm">{combo.models?.length ?? 0} models</Badge>
-                    </div>
+            <Card padding="xs" class="h-full p-3 rounded-xl border border-border">
+              <div class="flex items-center gap-3">
+                <div class="size-8 rounded-lg flex items-center justify-center shrink-0 bg-primary/10 text-primary">
+                  <span class="material-symbols-outlined text-lg">alt_route</span>
+                </div>
+                <div class="min-w-0 flex-1">
+                  <h3 class="font-semibold text-sm truncate">{combo.name}</h3>
+                  <div class="flex items-center gap-2 mt-0.5">
+                    <Badge variant="default" size="sm">{getComboModels(combo).length} models</Badge>
                   </div>
                 </div>
-              </Card>
-            </a>
+              </div>
+            </Card>
           {/each}
         </div>
       </div>
