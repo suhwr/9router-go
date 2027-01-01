@@ -65,6 +65,8 @@
 
   function rowLabel(tableView: TableView, key: string, item: UsageItem): string {
     switch (tableView) {
+      case 'combo':
+        return item.rawModel || key
       case 'account':
         return item.accountName || key
       case 'apiKey':
@@ -95,6 +97,7 @@
     if (!stats) return []
     let sourceMap: Record<string, UsageItem> = {}
     if (tableView === 'model') sourceMap = stats.byModel || {}
+    else if (tableView === 'combo') sourceMap = stats.byCombo || {}
     else if (tableView === 'provider') sourceMap = stats.byProvider || {}
     else if (tableView === 'account') sourceMap = stats.byAccount || {}
     else if (tableView === 'apiKey') sourceMap = stats.byApiKey || {}
@@ -153,15 +156,17 @@
   )
 
   const nameHeader = $derived(
-    tableView === 'model'
-      ? 'Model'
-      : tableView === 'provider'
-        ? 'Provider'
-        : tableView === 'account'
-          ? 'Account'
-          : tableView === 'apiKey'
-            ? 'Key Name'
-            : 'Endpoint'
+    tableView === 'combo'
+      ? 'Combo'
+      : tableView === 'model'
+        ? 'Model'
+        : tableView === 'provider'
+          ? 'Provider'
+          : tableView === 'account'
+            ? 'Account'
+            : tableView === 'apiKey'
+              ? 'Key Name'
+              : 'Endpoint'
   )
 
   // A header is a button: the arrow marks the active column and its direction,

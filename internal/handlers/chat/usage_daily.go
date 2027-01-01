@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	json "encoding/json/v2"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,6 +29,7 @@ type dailyUsageRow struct {
 	Errors               int                                `json:"errors,omitzero"`
 	ByProvider           map[string]dailyUsageBucket        `json:"byProvider"`
 	ByModel              map[string]dailyUsageModelBucket   `json:"byModel"`
+	ByCombo              map[string]dailyUsageModelBucket   `json:"byCombo,omitempty"`
 	ByApiKey             map[string]dailyUsageApiKeyBucket  `json:"byApiKey"`
 	ByEndpoint           map[string]dailyUsageBucket        `json:"byEndpoint"`
 	ByAccount            map[string]dailyUsageBucket        `json:"byAccount"`
@@ -145,6 +147,7 @@ func dropDailyUsageMemo() {
 type dailyUsageDelta struct {
 	provider         string
 	model            string
+	combo            string
 	endpoint         string
 	connectionID     string
 	apiKey           string
@@ -232,6 +235,21 @@ func (h *ChatHandler) upsertDailyUsageBatch(items []dailyUsageDelta) {
 			mm.Provider = provider
 		}
 		data.ByModel[modelKey] = mm
+		if combo := strings.TrimSpace(it.combo); combo != "" {
+			if data.ByCombo == nil {
+				data.ByCombo = make(map[string]dailyUsageModelBucket)
+			}
+			ck := combo + "|combo"
+			cb := data.ByCombo[ck]
+			cb.Requests++
+			cb.PromptTokens += promptTokens
+			cb.CompletionTokens += completionTokens
+			cb.CachedTokens += cachedTokens
+			cb.Cost += cost
+			cb.RawModel = combo
+			cb.Provider = "combo"
+			data.ByCombo[ck] = cb
+		}
 
 		// byApiKey
 		apiKeyVal := maskAPIKey(apiKey)

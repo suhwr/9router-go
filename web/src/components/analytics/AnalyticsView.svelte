@@ -738,7 +738,7 @@
           {/if}
         </Card>
       {:else if block.key === 'overview.topology+overview.recent'}
-        <div class="grid min-w-0 grid-cols-1 items-stretch gap-3 xl:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
+        <div class="grid min-w-0 grid-cols-1 items-stretch gap-3 xl:grid-cols-1 2xl:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
           {@render topologyMap()}
           {@render recentRequestsCard()}
         </div>
@@ -851,7 +851,7 @@
 
 {#snippet recentRequestsCard()}
   <div
-    class="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-surface h-[360px]"
+    class="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-surface h-[360px] sm:h-[390px]"
   >
     <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2/60 px-3.5 py-2">
       <div class="flex min-w-0 items-center gap-2">

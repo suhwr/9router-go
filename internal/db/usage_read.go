@@ -9,7 +9,8 @@ import (
 
 const usageHistoryColumns = `SELECT timestamp, COALESCE(provider, ''), COALESCE(model, ''), COALESCE(connectionId, ''),
 	       COALESCE(apiKey, ''), COALESCE(endpoint, ''), COALESCE(promptTokens, 0),
-	       COALESCE(completionTokens, 0), COALESCE(cost, 0.0), COALESCE(status, 'ok'), COALESCE(tokens, '{}')
+	       COALESCE(completionTokens, 0), COALESCE(cost, 0.0), COALESCE(status, 'ok'), COALESCE(tokens, '{}'),
+	       COALESCE(meta, '{}')
 		FROM usageHistory`
 
 const (
@@ -44,6 +45,7 @@ type UsageHistoryRow struct {
 	Cost             float64
 	Status           string
 	Tokens           string
+	Meta             string
 }
 
 func (r *Repo) GetUsageDailyRecent(limit int) ([]string, error) {
@@ -225,7 +227,7 @@ func (r *Repo) GetUsageHistorySince(cutoff string) ([]UsageHistoryRow, error) {
 		if err := rows.Scan(
 			&row.Timestamp, &row.Provider, &row.Model, &row.ConnectionID,
 			&row.APIKey, &row.Endpoint, &row.PromptTokens, &row.CompletionTokens,
-			&row.Cost, &row.Status, &row.Tokens,
+			&row.Cost, &row.Status, &row.Tokens, &row.Meta,
 		); err != nil {
 			return nil, fmt.Errorf("scan usageHistory since %s: %w", cutoff, err)
 		}
@@ -276,7 +278,7 @@ func (r *Repo) queryUsageHistory(query string, args ...any) ([]UsageHistoryRow, 
 		var row UsageHistoryRow
 		if err := rows.Scan(&row.Timestamp, &row.Provider, &row.Model, &row.ConnectionID,
 			&row.APIKey, &row.Endpoint, &row.PromptTokens, &row.CompletionTokens,
-			&row.Cost, &row.Status, &row.Tokens); err != nil {
+			&row.Cost, &row.Status, &row.Tokens, &row.Meta); err != nil {
 			return nil, fmt.Errorf("scan usageHistory: %w", err)
 		}
 		res = append(res, row)
@@ -350,7 +352,7 @@ func (r *Repo) GetRecentUsageHistory(limit int) ([]UsageHistoryRow, error) {
 		if err := rows.Scan(
 			&row.Timestamp, &row.Provider, &row.Model, &row.ConnectionID,
 			&row.APIKey, &row.Endpoint, &row.PromptTokens, &row.CompletionTokens,
-			&row.Cost, &row.Status, &row.Tokens,
+			&row.Cost, &row.Status, &row.Tokens, &row.Meta,
 		); err != nil {
 			return nil, fmt.Errorf("scan recent usageHistory: %w", err)
 		}

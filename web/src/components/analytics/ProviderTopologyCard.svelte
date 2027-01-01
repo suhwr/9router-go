@@ -580,58 +580,46 @@
         <!-- 3. Dynamic Streams with Smooth Fade In / Fade Out Transitions -->
         {#each dynamicNodes as node (node.id)}
           <!-- Active Stream: Neon Glow Aura & Laser Beams (Smooth Fade In & Decay Fade Out) -->
-          <g
-            class="pointer-events-none transition-all duration-700 ease-out"
-            style="opacity: {node.isActive ? 1 : 0}; visibility: {node.isActive ? 'visible' : 'hidden'};"
-          >
-            <!-- Wide neon ambient glow aura -->
-            <path
-              d={node.curvePath}
-              fill="none"
-              stroke={node.color || '#3b82f6'}
-              stroke-width="6"
-              stroke-opacity="0.32"
-              stroke-linecap="round"
-            />
-            <!-- Laser forward energy beam (animates only when active) -->
-            <path
-              d={node.curvePath}
-              fill="none"
-              stroke="url(#active-beam-{node.id})"
-              stroke-width="2.4"
-              stroke-linecap="round"
-              class={node.isActive ? 'topology-edge-flow' : ''}
-            />
-            <!-- Emerald return data stream (animates only when active) -->
-            <path
-              d={node.returnPath}
-              fill="none"
-              stroke="#10b981"
-              stroke-width="1.6"
-              stroke-linecap="round"
-              class={node.isActive ? 'topology-edge-flow-reverse' : ''}
-            />
-
-            <!-- High-energy token packet dots flowing along the active curve (aliran titik lewat) -->
-            {#if node.isActive}
-              <!-- Primary prompt packet dot (Gateway -> Provider) -->
+          {#if node.isActive}
+            <g class="pointer-events-none">
+              <path
+                d={node.curvePath}
+                fill="none"
+                stroke={node.color || '#3b82f6'}
+                stroke-width="6"
+                stroke-opacity="0.32"
+                stroke-linecap="round"
+              />
+              <path
+                d={node.curvePath}
+                fill="none"
+                stroke="url(#active-beam-{node.id})"
+                stroke-width="2.4"
+                stroke-linecap="round"
+                class="topology-edge-flow"
+              />
+              <path
+                d={node.returnPath}
+                fill="none"
+                stroke="#10b981"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                class="topology-edge-flow-reverse"
+              />
               <circle r="4.2" fill="#38bdf8" opacity="0">
                 <animateMotion dur="1.1s" repeatCount="indefinite" path={node.curvePath} />
                 <animate attributeName="opacity" values="0;0.95;0.95;0" keyTimes="0;0.12;0.88;1" dur="1.1s" repeatCount="indefinite" />
               </circle>
-              <!-- Secondary trailing token packet dot (Gateway -> Provider) -->
               <circle r="3.2" fill="#7dd3fc" opacity="0">
                 <animateMotion dur="1.1s" begin="0.55s" repeatCount="indefinite" path={node.curvePath} />
                 <animate attributeName="opacity" values="0;0.85;0.85;0" keyTimes="0;0.12;0.88;1" dur="1.1s" begin="0.55s" repeatCount="indefinite" />
               </circle>
-              <!-- Completion response packet dot (Provider -> Gateway) -->
               <circle r="3.6" fill="#34d399" opacity="0">
                 <animateMotion dur="1.3s" repeatCount="indefinite" path={node.returnPath} />
                 <animate attributeName="opacity" values="0;0.95;0.95;0" keyTimes="0;0.12;0.88;1" dur="1.3s" repeatCount="indefinite" />
               </circle>
-            {/if}
-          </g>
-
+            </g>
+          {/if}
           <!-- Warm Amber Recent Trace (Smooth Fade In / Fade Out) -->
           <g
             class="pointer-events-none transition-all duration-700 ease-out"

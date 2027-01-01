@@ -87,6 +87,22 @@ func applyRawAggregate(resp *UsageStatsResponse, agg *rawAggregate, nodeNameMap,
 
 	}
 
+	if views.model {
+		for key, t := range agg.byCombo {
+			meta := agg.comboMeta[key]
+			m := resp.ByCombo[key]
+			m.RawModel = meta.rawModel
+			m.Provider = "combo"
+			m.Requests = t.requests
+			m.Errors = t.errors
+			m.PromptTokens = t.promptTokens
+			m.CompletionTokens = t.completionTokens
+			m.CachedTokens = t.cachedTokens
+			m.Cost = t.cost
+			m.LastUsed = t.lastUsed
+			resp.ByCombo[key] = m
+		}
+	}
 	if views.account {
 		for key, t := range agg.byAccount {
 			meta := agg.accountMeta[key]

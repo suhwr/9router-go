@@ -171,6 +171,7 @@ type UsageStatsResponse struct {
 	TotalCost             float64                      `json:"totalCost"`
 	ByProvider            map[string]ProviderUsageItem `json:"byProvider"`
 	ByModel               map[string]ModelUsageItem    `json:"byModel"`
+	ByCombo               map[string]ModelUsageItem    `json:"byCombo"`
 	ByAccount             map[string]AccountUsageItem  `json:"byAccount"`
 	ByApiKey              map[string]ApiKeyUsageItem   `json:"byApiKey"`
 	ByEndpoint            map[string]EndpointUsageItem `json:"byEndpoint"`
@@ -348,6 +349,7 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 		resp := UsageStatsResponse{
 			ByProvider:     make(map[string]ProviderUsageItem),
 			ByModel:        make(map[string]ModelUsageItem),
+			ByCombo:        make(map[string]ModelUsageItem),
 			ByAccount:      make(map[string]AccountUsageItem),
 			ByApiKey:       make(map[string]ApiKeyUsageItem),
 			ByEndpoint:     make(map[string]EndpointUsageItem),
@@ -487,6 +489,28 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 						}
 					}
 
+					// byCombo (new daily rows; legacy rows have no combo field)
+					if bc, ok := dayData["byCombo"].(map[string]any); ok && views.model {
+						for ck, cVal := range bc {
+							if cm, ok := cVal.(map[string]any); ok {
+								rawCombo, _ := cm["rawModel"].(string)
+								if rawCombo == "" {
+									rawCombo = strings.Split(ck, "|")[0]
+								}
+								statsKey := rawCombo + " (combo)"
+								cur := resp.ByCombo[statsKey]
+								cur.RawModel = rawCombo
+								cur.Provider = "combo"
+								cur.Requests += getMapInt(cm, "requests")
+								cur.Errors += getMapInt(cm, "errors")
+								cur.PromptTokens += getMapInt64(cm, "promptTokens")
+								cur.CompletionTokens += getMapInt64(cm, "completionTokens")
+								cur.CachedTokens += getMapInt64(cm, "cachedTokens")
+								cur.Cost += getMapFloat(cm, "cost")
+								resp.ByCombo[statsKey] = cur
+							}
+						}
+					}
 					// byAccount
 					if ba, ok := dayData["byAccount"].(map[string]any); ok && views.account {
 						for connID, aVal := range ba {

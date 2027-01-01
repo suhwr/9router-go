@@ -177,7 +177,7 @@ func TestAnonymousRemoteCallerIsRefusedEverywhere(t *testing.T) {
 // outside this list, engineKeyRoutes and the public ones must refuse its key.
 var modelAPIRoutes = map[string]bool{
 	"audio": true, "batches": true, "changelog": true, "chat": true, "embeddings": true,
-	"files": true, "images": true, "mcp": true, "me": true, "messages": true, "models": true,
+	"files": true, "images": true, "mcp": true, "me": true, "messages": true, "moderations": true, "models": true,
 	"multimodal-embeddings": true, "rerank": true, "responses": true, "scrape": true,
 	"search": true, "systemone": true, "tags": true, "videos": true, "web": true,
 }

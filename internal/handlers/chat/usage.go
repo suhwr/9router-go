@@ -118,14 +118,22 @@ func appendJSONString(dst []byte, s string) []byte {
 	return append(dst, '"')
 }
 
-func buildUsageMetaJSON(provider, model, connID string) string {
-	buf := make([]byte, 0, 48+len(provider)+len(model)+len(connID))
+func buildUsageMetaJSON(provider, model, connID string, combo ...string) string {
+	comboName := ""
+	if len(combo) > 0 {
+		comboName = strings.TrimSpace(combo[0])
+	}
+	buf := make([]byte, 0, 64+len(provider)+len(model)+len(connID)+len(comboName))
 	buf = append(buf, `{"connectionId":`...)
 	buf = appendJSONString(buf, connID)
 	buf = append(buf, `,"model":`...)
 	buf = appendJSONString(buf, model)
 	buf = append(buf, `,"provider":`...)
 	buf = appendJSONString(buf, provider)
+	if comboName != "" {
+		buf = append(buf, `,"combo":`...)
+		buf = appendJSONString(buf, comboName)
+	}
 	buf = append(buf, '}')
 	return string(buf)
 }
@@ -231,7 +239,7 @@ func (h *ChatHandler) logUsage(ctx context.Context, info *UsageLogInfo, usage *t
 		CacheCreation1hTokens: usage.CacheCreation1hInputTokens,
 		ReasoningTokens:       usage.ReasoningTokens(),
 	})
-	metaJSON := buildUsageMetaJSON(info.Provider, info.Model, info.ConnectionID)
+	metaJSON := buildUsageMetaJSON(info.Provider, info.Model, info.ConnectionID, info.ComboName)
 
 	// Built only when an Info line will actually be emitted: at LOG_LEVEL=error
 	// — the level most deployments run at — the slice, the two metric calls and
@@ -513,6 +521,7 @@ func (h *ChatHandler) logUsage(ctx context.Context, info *UsageLogInfo, usage *t
 	dailyDelta := &dailyUsageDelta{
 		provider:         info.Provider,
 		model:            info.Model,
+		combo:            info.ComboName,
 		endpoint:         info.Endpoint,
 		connectionID:     info.ConnectionID,
 		apiKey:           info.APIKey,

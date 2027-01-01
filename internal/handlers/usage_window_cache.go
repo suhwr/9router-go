@@ -96,12 +96,14 @@ type rawMeta struct {
 type rawAggregate struct {
 	byProvider map[string]*rawTotals
 	byModel    map[string]*rawTotals
+	byCombo    map[string]*rawTotals
 	byAccount  map[string]*rawTotals
 	byAPIKey   map[string]*rawTotals
 	byEndpoint map[string]*rawTotals
 
 	providerMeta map[string]rawMeta
 	modelMeta    map[string]rawMeta
+	comboMeta    map[string]rawMeta
 	accountMeta  map[string]rawMeta
 	apiKeyMeta   map[string]rawMeta
 	endpointMeta map[string]rawMeta
@@ -111,11 +113,13 @@ func newRawAggregate() *rawAggregate {
 	return &rawAggregate{
 		byProvider:   map[string]*rawTotals{},
 		byModel:      map[string]*rawTotals{},
+		byCombo:      map[string]*rawTotals{},
 		byAccount:    map[string]*rawTotals{},
 		byAPIKey:     map[string]*rawTotals{},
 		byEndpoint:   map[string]*rawTotals{},
 		providerMeta: map[string]rawMeta{},
 		modelMeta:    map[string]rawMeta{},
+		comboMeta:    map[string]rawMeta{},
 		accountMeta:  map[string]rawMeta{},
 		apiKeyMeta:   map[string]rawMeta{},
 		endpointMeta: map[string]rawMeta{},
@@ -164,6 +168,11 @@ func (a *rawAggregate) foldRow(row db.UsageHistoryRow) {
 	}
 	bucket(a.byModel, modelKey).add(row, promptTok, complTok, cachedTok)
 	a.modelMeta[modelKey] = rawMeta{rawModel: row.Model, provider: row.Provider}
+	if combo := usageComboFromMeta(row.Meta); combo != "" {
+		comboKey := combo + " (combo)"
+		bucket(a.byCombo, comboKey).add(row, promptTok, complTok, cachedTok)
+		a.comboMeta[comboKey] = rawMeta{rawModel: combo, provider: "combo"}
+	}
 
 	if row.ConnectionID != "" {
 		key := accountKey(row.Model, row.Provider, row.ConnectionID)
@@ -224,6 +233,17 @@ func (a *rawAggregate) unfoldRow(row db.UsageHistoryRow) {
 		delete(a.modelMeta, modelKey)
 	} else if t.lastUsed == row.Timestamp {
 		t.lastUsed = ""
+	}
+	if combo := usageComboFromMeta(row.Meta); combo != "" {
+		comboKey := combo + " (combo)"
+		ct := bucket(a.byCombo, comboKey)
+		subtractFrom(ct, row, promptTok, complTok, cachedTok)
+		if ct.requests <= 0 {
+			delete(a.byCombo, comboKey)
+			delete(a.comboMeta, comboKey)
+		} else if ct.lastUsed == row.Timestamp {
+			ct.lastUsed = ""
+		}
 	}
 
 	if row.ConnectionID != "" {
@@ -426,11 +446,13 @@ func snapshotOf(a *rawAggregate) *rawAggregate {
 	clone := &rawAggregate{
 		byProvider:   copyBuckets(a.byProvider),
 		byModel:      copyBuckets(a.byModel),
+		byCombo:      copyBuckets(a.byCombo),
 		byAccount:    copyBuckets(a.byAccount),
 		byAPIKey:     copyBuckets(a.byAPIKey),
 		byEndpoint:   copyBuckets(a.byEndpoint),
 		providerMeta: maps.Clone(a.providerMeta),
 		modelMeta:    maps.Clone(a.modelMeta),
+		comboMeta:    maps.Clone(a.comboMeta),
 		accountMeta:  maps.Clone(a.accountMeta),
 		apiKeyMeta:   maps.Clone(a.apiKeyMeta),
 		endpointMeta: maps.Clone(a.endpointMeta),

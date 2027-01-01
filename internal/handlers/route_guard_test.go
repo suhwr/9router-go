@@ -42,7 +42,7 @@ func TestEveryChangingRouteAsksForThePassword(t *testing.T) {
 			return true
 		}
 		for _, prefix := range []string{
-			"/assets/", "/icons/", "/providers/*", "/v1", "/audio", "/batches", "/chat/", "/embeddings", "/files", "/images", "/mcp", "/messages",
+			"/assets/", "/icons/", "/providers/*", "/v1", "/audio", "/batches", "/chat/", "/embeddings", "/files", "/images", "/mcp", "/messages", "/moderations",
 			"/multimodal-embeddings", "/rerank", "/responses", "/scrape", "/search", "/systemone", "/videos", "/web/",
 		} {
 			if strings.HasPrefix(pattern, prefix) {
