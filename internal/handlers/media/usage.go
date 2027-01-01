@@ -134,6 +134,11 @@ type mediaPendingContext struct {
 	provider string
 	model    string
 	connID   string
+	// opened is true once a bucket has been counted for this request, even one
+	// with an empty provider (a combo name resolves without a concrete
+	// provider). Without it the first target switch skipped closing that
+	// bucket and the topology card kept it animating forever.
+	opened bool
 }
 
 func (p *mediaPendingContext) set(provider, model, connID string) {
@@ -142,6 +147,7 @@ func (p *mediaPendingContext) set(provider, model, connID string) {
 	}
 	p.mu.Lock()
 	p.provider, p.model, p.connID = provider, model, connID
+	p.opened = true
 	p.mu.Unlock()
 }
 
@@ -172,7 +178,10 @@ func (h *MediaHandler) recordMediaPendingTarget(r *http.Request, provider, model
 	if oldProvider == provider && oldModel == model && oldConnID == connID {
 		return
 	}
-	if oldProvider != "" {
+	p.mu.Lock()
+	opened := p.opened
+	p.mu.Unlock()
+	if opened {
 		h.trackMediaPending(r, oldProvider, oldModel, oldConnID, false, false)
 	}
 	p.set(provider, model, connID)

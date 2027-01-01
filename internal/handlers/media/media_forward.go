@@ -88,6 +88,7 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	}
 	if !handlerutil.IsProbeContext(r.Context()) {
 		pendingKey := &mediaPendingContext{}
+		pendingKey.set(modelInfo.Provider, modelInfo.Model, modelInfo.ConnectionID)
 		r = r.WithContext(context.WithValue(r.Context(), mediaPendingContextKey{}, pendingKey))
 		h.trackMediaPending(r, modelInfo.Provider, modelInfo.Model, modelInfo.ConnectionID, true, false)
 		defer func() {
