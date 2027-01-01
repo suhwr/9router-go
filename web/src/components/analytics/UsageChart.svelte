@@ -3,7 +3,6 @@
   // Drawn as plain SVG with full support for both Tokens and Costs modes,
   // grid lines with scale reference, and distributed timeline markers.
   import { Loader2 } from 'lucide-svelte'
-  import { fade } from 'svelte/transition'
   import { api } from '../../api/client'
   import { fmtTokens } from '../../lib/compactNumber'
   import { costIn } from '../../lib/currency.svelte'
@@ -195,7 +194,7 @@
   {:else if !hasData}
     <div class="py-10 text-center text-xs text-text-muted">No usage recorded in this period.</div>
   {:else}
-    <div class="min-w-0" transition:fade={{ duration: 240 }}>
+    <div class="min-w-0">
       <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} class="block w-full h-auto" role="img" aria-label="Usage trend chart">
         <!-- Horizontal Grid Lines and Y-Axis Scale Reference (outside plot gutter so labels never overlap series) -->
         <g class="text-[10px] fill-text-muted stroke-border-subtle/70 font-mono" stroke-dasharray="3 3">

@@ -309,21 +309,40 @@ body {
   }
 }
 @keyframes topology-edge-flow {
-  to { stroke-dashoffset: -40; }
+  to { stroke-dashoffset: -32; }
 }
 @keyframes topology-edge-flow-reverse {
-  to { stroke-dashoffset: 40; }
+  to { stroke-dashoffset: 24; }
+}
+@keyframes topology-edge-recent {
+  to { stroke-dashoffset: -16; }
 }
 .topology-router-core {
   animation: topology-router-glow 2.4s ease-in-out infinite !important;
 }
+/* Keep each dash offset a whole number of dash periods so the loop has no
+   visible jump when it restarts. */
 .topology-edge-flow {
-  stroke-dasharray: 6 6;
+  stroke-dasharray: 8 8;
   animation: topology-edge-flow 1.2s linear infinite;
+  will-change: stroke-dashoffset;
 }
 .topology-edge-flow-reverse {
-  stroke-dasharray: 5 5;
-  animation: topology-edge-flow-reverse 1.5s linear infinite;
+  stroke-dasharray: 6 6;
+  animation: topology-edge-flow-reverse 1.4s linear infinite;
+  will-change: stroke-dashoffset;
+}
+.topology-edge-recent {
+  stroke-dasharray: 4 4;
+  animation: topology-edge-recent 2.4s linear infinite;
+  will-change: stroke-dashoffset;
+}
+@media (prefers-reduced-motion: reduce) {
+  .topology-edge-flow,
+  .topology-edge-flow-reverse,
+  .topology-edge-recent {
+    animation: none;
+  }
 }
 
 /* Changelog markdown body styles */
