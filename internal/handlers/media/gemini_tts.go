@@ -248,7 +248,7 @@ func (h *MediaHandler) tryGeminiTTSConn(w http.ResponseWriter, r *http.Request, 
 		_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
 		h.clearMediaAccountStateOnSuccess(r, conn.ID, modelInfo.Model)
 	}
-	h.trackTTSUsage("gemini", modelInfo.Model)
+	h.trackTTSUsage(r, "gemini", modelInfo.Model, "/v1/audio/speech", nil)
 	contentType := mimeType
 	if contentType == "" {
 		contentType = "audio/wav"

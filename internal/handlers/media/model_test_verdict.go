@@ -73,6 +73,14 @@ func verdictForKind(kind string, parsed probeBody, status int) testModelResult {
 		if !parsed.hasAnswers() {
 			return testModelResult{Status: status, Error: "Provider returned no answers for this model"}
 		}
+	case "moderation":
+		if msg, ok := parsed.errorMessage(); ok {
+			return testModelResult{Status: status, Error: truncateDetail(msg, probeTextLimit)}
+		}
+		if status < 200 || status >= 300 {
+			return testModelResult{Status: status, Error: "Moderation endpoint returned HTTP " + strconv.Itoa(status)}
+		}
+		return testModelResult{OK: true, Status: status}
 	case "webSearch", "webFetch":
 		if msg, ok := parsed.errorMessage(); ok {
 			return testModelResult{Status: status, Error: truncateDetail(msg, probeTextLimit)}

@@ -57,6 +57,17 @@ func apiKeyDisplayName(storedKey string, keyNames map[string]string) string {
 // is what keeps the five-second poll from serialising 411-model maps nobody is
 // looking at.
 func applyRawAggregate(resp *UsageStatsResponse, agg *rawAggregate, nodeNameMap, connMap, keyNames map[string]string, views usageStatsViews) {
+	for key, t := range agg.byKind {
+		k := resp.ByKind[key]
+		k.Requests = t.requests
+		k.Errors = t.errors
+		k.PromptTokens = t.promptTokens
+		k.CompletionTokens = t.completionTokens
+		k.CachedTokens = t.cachedTokens
+		k.Cost = t.cost
+		k.LastUsed = t.lastUsed
+		resp.ByKind[key] = k
+	}
 	for key, t := range agg.byProvider {
 		p := resp.ByProvider[key]
 		p.Requests = t.requests

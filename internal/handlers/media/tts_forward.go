@@ -9,14 +9,13 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"9router/proxy/internal/handlers/chat"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
-	"9router/proxy/internal/usagetracker"
+	"9router/proxy/internal/translator"
 )
 
 func (h *MediaHandler) forwardTTSRequest(w http.ResponseWriter, r *http.Request, body []byte) {
@@ -33,6 +32,7 @@ func (h *MediaHandler) forwardTTSRequest(w http.ResponseWriter, r *http.Request,
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	r = r.WithContext(translator.WithRequestedModel(r.Context(), req.Model))
 	if strings.TrimSpace(req.Input) == "" {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Missing required field: input")
 		return
@@ -66,8 +66,10 @@ func (h *MediaHandler) forwardTTSRequest(w http.ResponseWriter, r *http.Request,
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		h.trackMediaPending(r, modelInfo.Provider, modelInfo.Model, modelInfo.ConnectionID, true, false)
 		h.writeTTSResponse(w, r, req.ResponseFormat, audio, "audio/mpeg", "mp3")
-		h.trackTTSUsage(modelInfo.Provider, modelInfo.Model)
+		h.trackMediaPending(r, modelInfo.Provider, modelInfo.Model, modelInfo.ConnectionID, false, false)
+		h.trackTTSUsage(r, modelInfo.Provider, modelInfo.Model, "/v1/audio/speech", body)
 		return
 	}
 
@@ -86,14 +88,23 @@ func (h *MediaHandler) forwardTTSRequest(w http.ResponseWriter, r *http.Request,
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		h.trackMediaPending(r, modelInfo.Provider, modelInfo.Model, modelInfo.ConnectionID, true, false)
 		h.writeTTSResponse(w, r, req.ResponseFormat, audio, "audio/mpeg", "mp3")
-		h.trackTTSUsage(modelInfo.Provider, modelInfo.Model)
+		h.trackMediaPending(r, modelInfo.Provider, modelInfo.Model, modelInfo.ConnectionID, false, false)
+		h.trackTTSUsage(r, modelInfo.Provider, modelInfo.Model, "/v1/audio/speech", body)
 		return
 	}
 
+	trackPendingAround := func(fn func()) {
+		h.trackMediaPending(r, modelInfo.Provider, modelInfo.Model, modelInfo.ConnectionID, true, false)
+		fn()
+		h.trackMediaPending(r, modelInfo.Provider, modelInfo.Model, modelInfo.ConnectionID, false, false)
+	}
 	// 3. nvidia
 	if modelInfo.Provider == "nvidia" {
-		h.forwardNvidiaTTS(w, r, body, modelInfo, req.Input, req.Voice, req.ResponseFormat)
+		trackPendingAround(func() {
+			h.forwardNvidiaTTS(w, r, body, modelInfo, req.Input, req.Voice, req.ResponseFormat)
+		})
 		return
 	}
 	// 4. ollama-local (phonon): OpenAI-compatible /v1/audio/speech on the
@@ -108,7 +119,9 @@ func (h *MediaHandler) forwardTTSRequest(w http.ResponseWriter, r *http.Request,
 
 	// 5. elevenlabs TTS (native adapter, voice in model or OpenAI voice field)
 	if modelInfo.Provider == "elevenlabs" || modelInfo.Provider == "el" {
-		h.forwardElevenLabsTTS(w, r, body, modelInfo, req.Input, req.Voice, req.ResponseFormat)
+		trackPendingAround(func() {
+			h.forwardElevenLabsTTS(w, r, body, modelInfo, req.Input, req.Voice, req.ResponseFormat)
+		})
 		return
 	}
 
@@ -116,7 +129,9 @@ func (h *MediaHandler) forwardTTSRequest(w http.ResponseWriter, r *http.Request,
 	// reference_id, synthesis at the base URL itself — the generic funnel
 	// would append /v1/audio/speech to a URL that already ends in /v1/tts).
 	if modelInfo.Provider == "fish-audio" || modelInfo.Provider == "fish" {
-		h.forwardFishTTS(w, r, body, modelInfo, req.Input, req.Voice, req.ResponseFormat)
+		trackPendingAround(func() {
+			h.forwardFishTTS(w, r, body, modelInfo, req.Input, req.Voice, req.ResponseFormat)
+		})
 		return
 	}
 
@@ -124,14 +139,18 @@ func (h *MediaHandler) forwardTTSRequest(w http.ResponseWriter, r *http.Request,
 	// speech_config voice; the generic funnel dialled
 	// …/openai/v1/audio/speech, which Google answers 404).
 	if providers.ResolveAlias(modelInfo.Provider) == "gemini" {
-		h.forwardGeminiTTS(w, r, modelInfo, req.Input, req.Voice, req.ResponseFormat)
+		trackPendingAround(func() {
+			h.forwardGeminiTTS(w, r, modelInfo, req.Input, req.Voice, req.ResponseFormat)
+		})
 		return
 	}
 
 	// 5c. xai TTS (native Grok wire: voice_id + output_format.codec, not
 	// the OpenAI speech body) — port of open-sse/handlers/ttsProviders/xai.js.
 	if modelInfo.Provider == "xai" {
-		h.forwardXAITTS(w, r, body, modelInfo, req.Input, req.Voice, req.ResponseFormat)
+		trackPendingAround(func() {
+			h.forwardXAITTS(w, r, body, modelInfo, req.Input, req.Voice, req.ResponseFormat)
+		})
 		return
 	}
 
@@ -139,13 +158,8 @@ func (h *MediaHandler) forwardTTSRequest(w http.ResponseWriter, r *http.Request,
 	h.forwardMediaRequest(w, r, body, "tts-1", "/v1/audio/speech")
 }
 
-func (h *MediaHandler) trackTTSUsage(provider, model string) {
-	usagetracker.GetTracker().PushRecent(usagetracker.RecentRequest{
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
-		Model:     model,
-		Provider:  provider,
-		Status:    "ok",
-	}, h.Repo)
+func (h *MediaHandler) trackTTSUsage(r *http.Request, provider, model, endpoint string, body []byte) {
+	h.logMediaUsage(r, provider, model, "", "", endpoint, 0, body)
 }
 
 func (h *MediaHandler) writeTTSResponse(w http.ResponseWriter, r *http.Request, reqFormat string, audio []byte, mimeType, ext string) {
@@ -297,7 +311,7 @@ func (h *MediaHandler) tryNvidiaTTSConn(w http.ResponseWriter, r *http.Request, 
 		h.Repo.UpdateConnectionLastUsed(conn.ID)
 		h.clearMediaAccountStateOnSuccess(r, conn.ID, modelInfo.Model)
 	}
-	h.trackTTSUsage("nvidia", modelInfo.Model)
+	h.trackTTSUsage(r, "nvidia", modelInfo.Model, "/v1/audio/speech", body)
 	h.writeTTSResponse(w, r, respFmt, audioBytes, "audio/wav", "wav")
 	return 0, "", false, true
 }

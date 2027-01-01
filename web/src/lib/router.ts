@@ -20,6 +20,7 @@ export type ActiveTab =
   | 'media-combos'
   | 'media-tts'
   | 'media-stt'
+  | 'media-moderation'
   | 'media-video'
   | 'media-systemone'
   | 'media-web'
@@ -53,6 +54,7 @@ export const TAB_ROUTES: Record<ActiveTab, string> = {
   'media-combos': '/dashboard/media-providers/combos',
   'media-tts': '/dashboard/media-providers/tts',
   'media-stt': '/dashboard/media-providers/stt',
+  'media-moderation': '/dashboard/media-providers/moderation',
   'media-video': '/dashboard/media-providers/video',
   'media-systemone': '/dashboard/media-providers/systemone',
   'media-web': '/dashboard/media-providers/web',
@@ -150,6 +152,9 @@ const ROUTE_TO_TAB: Record<string, ActiveTab> = {
   '/media/tts': 'media-tts',
 
   '/dashboard/media-providers/stt': 'media-stt',
+  '/dashboard/media-providers/moderation': 'media-moderation',
+  '/media-providers/moderation': 'media-moderation',
+  '/media/moderation': 'media-moderation',
   '/media-providers/stt': 'media-stt',
   '/media/stt': 'media-stt',
 
@@ -244,6 +249,7 @@ export function pathToTab(pathname: string): ActiveTab {
   if (normalized.includes('image')) return 'media-image'
   if (normalized.includes('tts')) return 'media-tts'
   if (normalized.includes('stt')) return 'media-stt'
+  if (normalized.includes('moderation')) return 'media-moderation'
   if (normalized.includes('video')) return 'media-video'
   if (normalized.includes('systemone')) return 'media-systemone'
   if (normalized.includes('media')) return 'media-web'

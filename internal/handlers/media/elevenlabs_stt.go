@@ -12,14 +12,12 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"9router/proxy/internal/handlers/chat"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
-	"9router/proxy/internal/usagetracker"
 )
 
 // ElevenLabs Scribe STT. The generic OpenAI-compatible multipart path is
@@ -333,12 +331,6 @@ func (h *MediaHandler) tryElevenLabsSTTConn(w http.ResponseWriter, r *http.Reque
 			_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, form.Model)
 		}
 	}
-	usagetracker.GetTracker().PushRecent(usagetracker.RecentRequest{
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
-		Model:     form.Model,
-		Provider:  "elevenlabs",
-		Status:    "ok",
-	}, h.Repo)
 	return nil
 }
 

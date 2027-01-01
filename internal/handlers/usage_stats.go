@@ -105,6 +105,15 @@ type ProviderUsageItem struct {
 	LastUsed string `json:"lastUsed,omitempty"`
 }
 
+type KindUsageItem struct {
+	Requests         int     `json:"requests"`
+	Errors           int     `json:"errors,omitempty"`
+	PromptTokens     int64   `json:"promptTokens"`
+	CompletionTokens int64   `json:"completionTokens"`
+	CachedTokens     int64   `json:"cachedTokens"`
+	Cost             float64 `json:"cost"`
+	LastUsed         string  `json:"lastUsed,omitempty"`
+}
 type ModelUsageItem struct {
 	Requests         int      `json:"requests"`
 	Errors           int      `json:"errors,omitempty"`
@@ -170,6 +179,9 @@ type UsageStatsResponse struct {
 	TotalCachedTokens     int64                        `json:"totalCachedTokens"`
 	TotalCost             float64                      `json:"totalCost"`
 	ByProvider            map[string]ProviderUsageItem `json:"byProvider"`
+	ByKind                map[string]KindUsageItem     `json:"byKind"`
+	LLMTotals             KindUsageItem                `json:"llmTotals"`
+	MediaTotals           KindUsageItem                `json:"mediaTotals"`
 	ByModel               map[string]ModelUsageItem    `json:"byModel"`
 	ByCombo               map[string]ModelUsageItem    `json:"byCombo"`
 	ByAccount             map[string]AccountUsageItem  `json:"byAccount"`
@@ -348,6 +360,7 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 
 		resp := UsageStatsResponse{
 			ByProvider:     make(map[string]ProviderUsageItem),
+			ByKind:         make(map[string]KindUsageItem),
 			ByModel:        make(map[string]ModelUsageItem),
 			ByCombo:        make(map[string]ModelUsageItem),
 			ByAccount:      make(map[string]AccountUsageItem),
@@ -435,6 +448,41 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 					var dayData map[string]any
 					if err := json.Unmarshal([]byte(rowJSON), &dayData); err != nil {
 						continue
+					}
+					// byKind: new daily rows carry it directly; older rows are
+					// folded from byEndpoint so media stays separated even for
+					// days written before the kind rollup existed.
+					addKind := func(kind string, m map[string]any) {
+						if kind == "" {
+							kind = UsageKindLLM
+						}
+						cur := resp.ByKind[kind]
+						cur.Requests += getMapInt(m, "requests")
+						cur.Errors += getMapInt(m, "errors")
+						cur.PromptTokens += getMapInt64(m, "promptTokens")
+						cur.CompletionTokens += getMapInt64(m, "completionTokens")
+						cur.CachedTokens += getMapInt64(m, "cachedTokens")
+						cur.Cost += getMapFloat(m, "cost")
+						resp.ByKind[kind] = cur
+					}
+					if bk, ok := dayData["byKind"].(map[string]any); ok && len(bk) > 0 {
+						for kind, kVal := range bk {
+							if km, ok := kVal.(map[string]any); ok {
+								addKind(kind, km)
+							}
+						}
+					} else if be, ok := dayData["byEndpoint"].(map[string]any); ok {
+						for epKey, eVal := range be {
+							em, ok := eVal.(map[string]any)
+							if !ok {
+								continue
+							}
+							endpoint, _ := em["endpoint"].(string)
+							if endpoint == "" {
+								endpoint = strings.Split(epKey, "|")[0]
+							}
+							addKind(usageKindFromEndpoint(endpoint), em)
+						}
 					}
 
 					// byProvider
@@ -668,14 +716,15 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 			if rh.Status != "success" && rh.Status != "ok" && rh.Status != "" {
 				status = rh.Status
 			}
-			if promptTok == 0 && complTok == 0 && status == "ok" {
+			isMedia := usageKindFromEndpoint(rh.Endpoint) != UsageKindLLM
+			if !isMedia && promptTok == 0 && complTok == 0 && status == "ok" {
 				continue
 			}
 			min := ""
 			if len(rh.Timestamp) >= 16 {
 				min = rh.Timestamp[:16]
 			}
-			k := rh.Model + "|" + rh.Provider + "|" + strconv.FormatInt(promptTok, 10) + "|" + strconv.FormatInt(complTok, 10) + "|" + status + "|" + min
+			k := rh.Model + "|" + rh.Provider + "|" + rh.Endpoint + "|" + strconv.FormatInt(promptTok, 10) + "|" + strconv.FormatInt(complTok, 10) + "|" + status + "|" + min
 			if seen[k] {
 				continue
 			}
@@ -683,11 +732,19 @@ func HandleUsageStats(repo *db.Repo) http.HandlerFunc {
 
 			cachedTok := int(translator.CachedTokensFromJSON([]byte(rh.Tokens)))
 			latencyMs, ttftMs := translator.RequestLatencyFromJSON([]byte(rh.Tokens))
+			combo := usageComboFromMeta(rh.Meta)
+			requested := combo
+			if requested == "" {
+				requested = rh.Model
+			}
 
 			dedupedRecent = append(dedupedRecent, usagetracker.RecentRequest{
 				Timestamp:        rh.Timestamp,
 				Model:            rh.Model,
 				Provider:         rh.Provider,
+				Endpoint:         rh.Endpoint,
+				RequestedModel:   requested,
+				ComboName:        combo,
 				PromptTokens:     int(promptTok),
 				CompletionTokens: int(complTok),
 				CachedTokens:     cachedTok,

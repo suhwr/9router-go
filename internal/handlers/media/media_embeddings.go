@@ -12,6 +12,7 @@ import (
 	"9router/proxy/internal/handlers/chat"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/providers"
+	"9router/proxy/internal/translator"
 )
 
 // HandleEmbeddings forwards /v1/embeddings requests to upstream providers.
@@ -39,6 +40,7 @@ func (h *MediaHandler) HandleEmbeddings(w http.ResponseWriter, r *http.Request) 
 	if !h.ChatH.EnforceModelAccess(w, r, reqBody.Model) {
 		return
 	}
+	r = r.WithContext(translator.WithRequestedModel(r.Context(), reqBody.Model))
 	modelInfo, err := h.ChatH.ResolveModel(r.Context(), reqBody.Model)
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
@@ -49,6 +51,7 @@ func (h *MediaHandler) HandleEmbeddings(w http.ResponseWriter, r *http.Request) 
 	// lane below only ever dials one model, so walk the seats here or a
 	// rate-limited primary fails the request while a healthy seat is idle.
 	if len(modelInfo.ComboModels) > 0 {
+		r = r.WithContext(handlerutil.WithComboName(r.Context(), reqBody.Model))
 		h.forwardComboEmbeddings(w, r, body, modelInfo)
 		return
 	}

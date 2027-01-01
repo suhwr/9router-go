@@ -276,6 +276,8 @@ var serviceKindLabels = map[string]string{
 	"webFetch":    "Web Fetch",
 	"video":       "Video",
 	"music":       "Music",
+	"moderation":  "Moderation",
+	"systemone":   "System One",
 }
 
 // ServiceKindLabels exposes the service-kind vocabulary for the UI. A copy is

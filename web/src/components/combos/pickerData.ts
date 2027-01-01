@@ -149,6 +149,7 @@ const MEDIA_KINDS: Record<string, true> = {
   stt: true,
   embedding: true,
   video: true,
+  moderation: true,
 }
 
 function isChatModel(m: unknown): boolean {

@@ -204,3 +204,24 @@ func resolveTrailingUsageSummary(receipt map[string]any, prior *translator.OpenA
 func reportedTotalFrom(receipt map[string]any) (int, bool) {
 	return usableTokenCounter(receipt["total_tokens"])
 }
+
+// isNonLLMUsageEndpoint reports whether a usage row belongs to a media lane
+// that never reports LLM token usage or prompt cache. Media totals are kept in
+// their own usage kind buckets so LLM cache-hit/token evaluation stays clean.
+func isNonLLMUsageEndpoint(endpoint string) bool {
+	e := strings.ToLower(strings.TrimSpace(endpoint))
+	if i := strings.IndexByte(e, '?'); i >= 0 {
+		e = e[:i]
+	}
+	switch {
+	case strings.Contains(e, "/audio/"), strings.Contains(e, "/images/"), strings.Contains(e, "/videos/"),
+		strings.Contains(e, "/moderations"), strings.Contains(e, "/embeddings"),
+		strings.Contains(e, "/multimodal-embeddings"), strings.Contains(e, "/rerank"),
+		strings.Contains(e, "/systemone"), strings.Contains(e, "/web/fetch"), strings.Contains(e, "/scrape"):
+		return true
+	case e == "/v1/search" || e == "/search":
+		return true
+	default:
+		return false
+	}
+}

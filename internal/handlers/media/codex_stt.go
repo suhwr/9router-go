@@ -18,7 +18,6 @@ import (
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
-	"9router/proxy/internal/usagetracker"
 	json "encoding/json/v2"
 )
 
@@ -320,10 +319,4 @@ func (h *MediaHandler) finishCodexSTTConn(conn *models.ProviderConnection) {
 	if h.Repo != nil && conn != nil {
 		_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
 	}
-	usagetracker.GetTracker().PushRecent(usagetracker.RecentRequest{
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
-		Model:     codexSTTModel,
-		Provider:  "codex",
-		Status:    "ok",
-	}, h.Repo)
 }

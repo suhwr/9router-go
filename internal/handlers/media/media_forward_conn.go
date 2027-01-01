@@ -14,13 +14,11 @@ import (
 
 	"9router/proxy/internal/constants"
 	"9router/proxy/internal/handlers/chat"
-	"9router/proxy/internal/handlers/shared"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
 	"9router/proxy/internal/proxy"
-	"9router/proxy/internal/usagetracker"
 )
 
 func preferredMediaConnID(r *http.Request, modelInfo *chat.ModelInfo) string {
@@ -156,9 +154,9 @@ func (h *MediaHandler) tryMediaForwardConn(
 	if conn != nil {
 		connID = conn.ID
 	}
-	usagetracker.GetTracker().TrackPending(modelInfo.Model, modelInfo.Provider, connID, true, false)
+	h.trackMediaPending(r, modelInfo.Provider, modelInfo.Model, connID, true, false)
 	defer func() {
-		usagetracker.GetTracker().TrackPending(modelInfo.Model, modelInfo.Provider, connID, false, attemptErr != nil)
+		h.trackMediaPending(r, modelInfo.Provider, modelInfo.Model, connID, false, attemptErr != nil)
 	}()
 
 	targetURL := mediaForwardURL(providerCfg, connData, endpoint)
@@ -274,6 +272,11 @@ func (h *MediaHandler) tryMediaForwardConn(
 			cooldownSec := max(classification.CooldownMs/1000, 1)
 			_ = h.Repo.LockConnectionModel(r.Context(), conn.ID, mediaFailureLockModel(endpoint, modelInfo.Provider, modelInfo.Model), cooldownSec, classification.NewBackoffLevel)
 		}
+		connID := ""
+		if conn != nil {
+			connID = conn.ID
+		}
+		h.logMediaFailure(r, modelInfo.Provider, modelInfo.Model, connID, apiKey, endpoint, time.Since(start).Milliseconds(), body, fmt.Errorf("upstream status %d: %s", resp.StatusCode, snippet))
 		return &mediaForwardAttemptErr{
 			status:    resp.StatusCode,
 			headers:   resp.Header.Clone(),
@@ -297,46 +300,36 @@ func (h *MediaHandler) tryMediaForwardConn(
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(polledStatus)
 				w.Write(polledBytes)
+				connID := ""
 				if conn != nil {
+					connID = conn.ID
 					if h.Repo != nil {
 						_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
 						if !handlerutil.IsProbeContext(r.Context()) {
 							_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, modelInfo.Model)
 						}
 					}
-					latencyMs := time.Since(start).Milliseconds()
-					logInfo := &shared.UsageLogInfo{
-						Provider:     modelInfo.Provider,
-						Model:        modelInfo.Model,
-						ConnectionID: conn.ID,
-						APIKey:       apiKey,
-						Endpoint:     endpoint,
-					}
-					h.ChatH.LogUsage(r.Context(), logInfo, nil, latencyMs, body, nil)
 				}
+				latencyMs := time.Since(start).Milliseconds()
+				h.logMediaUsage(r, modelInfo.Provider, modelInfo.Model, connID, apiKey, endpoint, latencyMs, body)
 				return nil
 			}
 			copyUpstreamHeaders(w.Header(), resp.Header)
 			w.Header().Del("Content-Length")
 			w.WriteHeader(resp.StatusCode)
 			w.Write(respBytes)
+			connID := ""
 			if conn != nil {
+				connID = conn.ID
 				if h.Repo != nil {
 					_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
 					if !handlerutil.IsProbeContext(r.Context()) {
 						_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, modelInfo.Model)
 					}
 				}
-				latencyMs := time.Since(start).Milliseconds()
-				logInfo := &shared.UsageLogInfo{
-					Provider:     modelInfo.Provider,
-					Model:        modelInfo.Model,
-					ConnectionID: conn.ID,
-					APIKey:       apiKey,
-					Endpoint:     endpoint,
-				}
-				h.ChatH.LogUsage(r.Context(), logInfo, nil, latencyMs, body, nil)
 			}
+			latencyMs := time.Since(start).Milliseconds()
+			h.logMediaUsage(r, modelInfo.Provider, modelInfo.Model, connID, apiKey, endpoint, latencyMs, body)
 			return nil
 		}
 	}
@@ -345,22 +338,19 @@ func (h *MediaHandler) tryMediaForwardConn(
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
 
-	if resp.StatusCode == http.StatusOK && conn != nil {
-		if h.Repo != nil {
-			_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
-			if !handlerutil.IsProbeContext(r.Context()) {
-				_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, mediaFailureLockModel(endpoint, modelInfo.Provider, modelInfo.Model))
+	if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+		connID := ""
+		if conn != nil {
+			connID = conn.ID
+			if h.Repo != nil {
+				_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
+				if !handlerutil.IsProbeContext(r.Context()) {
+					_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, mediaFailureLockModel(endpoint, modelInfo.Provider, modelInfo.Model))
+				}
 			}
 		}
 		latencyMs := time.Since(start).Milliseconds()
-		logInfo := &shared.UsageLogInfo{
-			Provider:     modelInfo.Provider,
-			Model:        modelInfo.Model,
-			ConnectionID: conn.ID,
-			APIKey:       apiKey,
-			Endpoint:     endpoint,
-		}
-		h.ChatH.LogUsage(r.Context(), logInfo, nil, latencyMs, body, nil)
+		h.logMediaUsage(r, modelInfo.Provider, modelInfo.Model, connID, apiKey, endpoint, latencyMs, body)
 	}
 	return nil
 }

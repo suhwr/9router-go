@@ -5500,6 +5500,11 @@ export const BUILTIN_MODELS_BY_PROVIDER: Record<string, ProviderModel[]> = {
         "response_format"
       ],
       "kind": "image"
+    },
+    {
+      "id": "omni-moderation-latest",
+      "name": "Omni Moderation Latest",
+      "kind": "moderation"
     }
   ],
   "opencode-go": [

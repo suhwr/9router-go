@@ -79,6 +79,7 @@ describe('providers & media separation', () => {
     assert.strictEqual(pathToTab('/dashboard/media-providers/image'), 'media-image')
     assert.strictEqual(pathToTab('/dashboard/media-providers/tts'), 'media-tts')
     assert.strictEqual(pathToTab('/dashboard/media-providers/stt'), 'media-stt')
+    assert.strictEqual(pathToTab('/dashboard/media-providers/moderation'), 'media-moderation')
     assert.strictEqual(pathToTab('/dashboard/media-providers/video'), 'media-video')
     assert.strictEqual(pathToTab('/dashboard/media-providers/web'), 'media-web')
 
@@ -86,6 +87,7 @@ describe('providers & media separation', () => {
     assert.strictEqual(TAB_ROUTES['media-image'], '/dashboard/media-providers/image')
     assert.strictEqual(TAB_ROUTES['media-tts'], '/dashboard/media-providers/tts')
     assert.strictEqual(TAB_ROUTES['media-stt'], '/dashboard/media-providers/stt')
+    assert.strictEqual(TAB_ROUTES['media-moderation'], '/dashboard/media-providers/moderation')
     assert.strictEqual(TAB_ROUTES['media-video'], '/dashboard/media-providers/video')
     assert.strictEqual(TAB_ROUTES['media-web'], '/dashboard/media-providers/web')
   })

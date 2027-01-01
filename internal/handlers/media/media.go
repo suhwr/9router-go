@@ -279,6 +279,11 @@ func (h *MediaHandler) tryJSONMediaLaneConn(
 	}
 
 	start := time.Now()
+	h.trackMediaPending(r, modelInfo.Provider, modelInfo.Model, conn.ID, true, false)
+	attemptFailed := true
+	defer func() {
+		h.trackMediaPending(r, modelInfo.Provider, modelInfo.Model, conn.ID, false, attemptFailed)
+	}()
 	resp, err := client.Do(req)
 	if err != nil {
 		return &jsonMediaAttemptErr{
@@ -304,6 +309,7 @@ func (h *MediaHandler) tryJSONMediaLaneConn(
 			cooldownSec := max(classification.CooldownMs/1000, 1)
 			_ = h.Repo.LockConnectionModel(r.Context(), conn.ID, modelInfo.Model, cooldownSec, classification.NewBackoffLevel)
 		}
+		h.logMediaFailure(r, modelInfo.Provider, modelInfo.Model, conn.ID, apiKey, endpoint, time.Since(start).Milliseconds(), rawBody, fmt.Errorf("upstream status %d: %s", resp.StatusCode, snippet))
 		return &jsonMediaAttemptErr{
 			status:    resp.StatusCode,
 			rawBody:   errBody,
@@ -322,14 +328,8 @@ func (h *MediaHandler) tryJSONMediaLaneConn(
 		}
 	}
 	latencyMs := time.Since(start).Milliseconds()
-	logInfo := &shared.UsageLogInfo{
-		Provider:     modelInfo.Provider,
-		Model:        modelInfo.Model,
-		ConnectionID: conn.ID,
-		APIKey:       apiKey,
-		Endpoint:     endpoint,
-	}
-	h.ChatH.LogUsage(r.Context(), logInfo, nil, latencyMs, rawBody, nil)
+	h.logMediaUsage(r, modelInfo.Provider, modelInfo.Model, conn.ID, apiKey, endpoint, latencyMs, rawBody)
+	attemptFailed = false
 	return nil
 }
 

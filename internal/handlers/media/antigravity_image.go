@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"9router/proxy/internal/handlers/chat"
 	"9router/proxy/internal/handlerutil"
@@ -16,7 +15,6 @@ import (
 	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
 	"9router/proxy/internal/translator"
-	"9router/proxy/internal/usagetracker"
 )
 
 type antigravityNonRetryableError struct {
@@ -263,11 +261,5 @@ func (h *MediaHandler) tryAntigravityImageConn(w http.ResponseWriter, r *http.Re
 			_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, cleanModel)
 		}
 	}
-	usagetracker.GetTracker().PushRecent(usagetracker.RecentRequest{
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
-		Model:     cleanModel,
-		Provider:  "antigravity",
-		Status:    "ok",
-	}, h.Repo)
 	return nil
 }

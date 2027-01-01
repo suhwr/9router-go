@@ -415,13 +415,13 @@ func (t *Tracker) buildPayloadLocked(connMap map[string]string) StreamPayload {
 	recent := make([]RecentRequest, 0, len(t.recentRing))
 	seen := make(map[string]bool)
 	for _, r := range t.recentRing {
-		image := imageEndpointRe.MatchString(r.Endpoint)
+		media := recentMediaEndpoint(r.Endpoint)
 		isFailure := r.Status == "error" || r.Status == "canceled"
-		if !image && !isFailure && r.PromptTokens == 0 && r.CompletionTokens == 0 {
+		if !media && !isFailure && r.PromptTokens == 0 && r.CompletionTokens == 0 {
 			continue
 		}
-		if image {
-			// No minute-bucket dedup for image endpoints either: two image
+		if media {
+			// No minute-bucket dedup for media endpoints either: two media
 			// calls in the same minute are two billable requests.
 			recent = append(recent, r)
 			if len(recent) >= 20 {

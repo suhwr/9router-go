@@ -28,6 +28,7 @@ type dailyUsageRow struct {
 	TotalRequests        int                                `json:"totalRequests"`
 	Errors               int                                `json:"errors,omitzero"`
 	ByProvider           map[string]dailyUsageBucket        `json:"byProvider"`
+	ByKind               map[string]dailyUsageBucket        `json:"byKind,omitempty"`
 	ByModel              map[string]dailyUsageModelBucket   `json:"byModel"`
 	ByCombo              map[string]dailyUsageModelBucket   `json:"byCombo,omitempty"`
 	ByApiKey             map[string]dailyUsageApiKeyBucket  `json:"byApiKey"`
@@ -216,6 +217,20 @@ func (h *ChatHandler) upsertDailyUsageBatch(items []dailyUsageDelta) {
 		pp.CachedTokens += cachedTokens
 		pp.Cost += cost
 		data.ByProvider[provider] = pp
+
+		// byKind separates LLM chat from media lanes (moderation, STT, etc.)
+		// so the dashboard can evaluate each category without mixing totals.
+		if data.ByKind == nil {
+			data.ByKind = make(map[string]dailyUsageBucket)
+		}
+		kind := usageKindForDaily(endpoint)
+		kb := data.ByKind[kind]
+		kb.Requests++
+		kb.PromptTokens += promptTokens
+		kb.CompletionTokens += completionTokens
+		kb.CachedTokens += cachedTokens
+		kb.Cost += cost
+		data.ByKind[kind] = kb
 
 		// byModel
 		modelKey := model + "|" + provider
@@ -451,6 +466,14 @@ func (h *ChatHandler) upsertDailyUsageError(provider, model, endpoint, connectio
 	pp.Requests++
 	pp.Errors++
 	data.ByProvider[provider] = pp
+	if data.ByKind == nil {
+		data.ByKind = make(map[string]dailyUsageBucket)
+	}
+	kind := usageKindForDaily(endpoint)
+	kb := data.ByKind[kind]
+	kb.Requests++
+	kb.Errors++
+	data.ByKind[kind] = kb
 
 	modelKey := model + "|" + provider
 	if data.ByModel == nil {
@@ -510,4 +533,35 @@ func countDailyError(b dailyUsageBucket, endpoint, model, provider string) daily
 		b.Provider = provider
 	}
 	return b
+}
+
+// usageKindForDaily mirrors handlers.usageKindFromEndpoint for the usageDaily
+// writer, which lives in the chat package and cannot import handlers.
+func usageKindForDaily(endpoint string) string {
+	e := strings.ToLower(strings.TrimSpace(endpoint))
+	if i := strings.IndexByte(e, '?'); i >= 0 {
+		e = e[:i]
+	}
+	switch {
+	case strings.Contains(e, "/audio/transcriptions"), strings.Contains(e, "/audio/translations"):
+		return "stt"
+	case strings.Contains(e, "/audio/speech"), strings.Contains(e, "/audio/music"), strings.Contains(e, "/audio/sound-generation"):
+		return "tts"
+	case strings.Contains(e, "/images/generations"), strings.Contains(e, "/images/edits"):
+		return "image"
+	case strings.Contains(e, "/videos/"):
+		return "video"
+	case strings.Contains(e, "embeddings"), strings.Contains(e, "/rerank"):
+		return "embedding"
+	case strings.Contains(e, "/moderations"):
+		return "moderation"
+	case strings.Contains(e, "/systemone"):
+		return "systemone"
+	case strings.Contains(e, "/web/fetch"), strings.Contains(e, "/scrape"):
+		return "webFetch"
+	case strings.Contains(e, "/search"):
+		return "webSearch"
+	default:
+		return "llm"
+	}
 }

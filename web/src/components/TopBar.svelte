@@ -230,6 +230,11 @@
       description: 'Manage your Speech To Text providers',
       icon: 'mic',
     },
+    'media-moderation': {
+      title: 'Moderation',
+      description: 'Manage your Moderation providers',
+      icon: 'shield',
+    },
     'media-video': {
       title: 'Video',
       description: 'Manage your Video providers',

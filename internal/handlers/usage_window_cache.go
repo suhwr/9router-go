@@ -95,6 +95,7 @@ type rawMeta struct {
 
 type rawAggregate struct {
 	byProvider map[string]*rawTotals
+	byKind     map[string]*rawTotals
 	byModel    map[string]*rawTotals
 	byCombo    map[string]*rawTotals
 	byAccount  map[string]*rawTotals
@@ -112,6 +113,7 @@ type rawAggregate struct {
 func newRawAggregate() *rawAggregate {
 	return &rawAggregate{
 		byProvider:   map[string]*rawTotals{},
+		byKind:       map[string]*rawTotals{},
 		byModel:      map[string]*rawTotals{},
 		byCombo:      map[string]*rawTotals{},
 		byAccount:    map[string]*rawTotals{},
@@ -161,6 +163,7 @@ func (a *rawAggregate) foldRow(row db.UsageHistoryRow) {
 		bucket(a.byProvider, key).add(row, promptTok, complTok, cachedTok)
 		a.providerMeta[key] = rawMeta{provider: row.Provider}
 	}
+	bucket(a.byKind, usageKindFromEndpoint(row.Endpoint)).add(row, promptTok, complTok, cachedTok)
 
 	modelKey := row.Model
 	if row.Provider != "" {
@@ -220,6 +223,15 @@ func (a *rawAggregate) unfoldRow(row db.UsageHistoryRow) {
 			// the next fold restores it.
 			t.lastUsed = ""
 		}
+	}
+
+	kindKey := usageKindFromEndpoint(row.Endpoint)
+	kt := bucket(a.byKind, kindKey)
+	subtractFrom(kt, row, promptTok, complTok, cachedTok)
+	if kt.requests <= 0 {
+		delete(a.byKind, kindKey)
+	} else if kt.lastUsed == row.Timestamp {
+		kt.lastUsed = ""
 	}
 
 	modelKey := row.Model
@@ -323,6 +335,12 @@ func (a *rawAggregate) addErrors(rows []db.UsageErrorRow) {
 			metas[key] = meta
 		}
 		add(a.byProvider, a.providerMeta, row.Provider, rawMeta{provider: row.Provider})
+
+		kindKey := usageKindFromEndpoint(row.Endpoint)
+		kt := bucket(a.byKind, kindKey)
+		kt.requests += row.Errors
+		kt.errors += row.Errors
+		kt.lastUsed = max(kt.lastUsed, row.LastUsed)
 
 		meta := rawMeta{rawModel: row.Model, provider: row.Provider}
 		modelKey := row.Model
@@ -445,6 +463,7 @@ func snapshotOf(a *rawAggregate) *rawAggregate {
 	}
 	clone := &rawAggregate{
 		byProvider:   copyBuckets(a.byProvider),
+		byKind:       copyBuckets(a.byKind),
 		byModel:      copyBuckets(a.byModel),
 		byCombo:      copyBuckets(a.byCombo),
 		byAccount:    copyBuckets(a.byAccount),

@@ -10,14 +10,12 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"9router/proxy/internal/handlers/chat"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
-	"9router/proxy/internal/usagetracker"
 )
 
 // The non-retryable refusal marker (antigravityNonRetryableError, declared in
@@ -197,11 +195,5 @@ func (h *MediaHandler) tryGeminiSTTConn(w http.ResponseWriter, r *http.Request, 
 			_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, model)
 		}
 	}
-	usagetracker.GetTracker().PushRecent(usagetracker.RecentRequest{
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
-		Model:     model,
-		Provider:  "gemini",
-		Status:    "ok",
-	}, h.Repo)
 	return nil
 }

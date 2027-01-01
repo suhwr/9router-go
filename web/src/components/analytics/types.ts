@@ -16,7 +16,7 @@ export type PeriodPreset =
 // A custom entry is "<n>d" or "<n>h"; the server parses both, so the selector is
 // not limited to the presets below.
 export type Period = PeriodPreset | (string & {})
-export type TableView = 'model' | 'combo' | 'provider' | 'account' | 'apiKey' | 'endpoint'
+export type TableView = 'kind' | 'model' | 'combo' | 'provider' | 'account' | 'apiKey' | 'endpoint'
 export type ViewMode = 'costs' | 'tokens'
 
 // ViewOption names one entry of a section's sub-view picker. The option carries
@@ -159,6 +159,9 @@ export interface StatsData {
   totalCachedTokens?: number
   totalCost?: number
   byProvider?: Record<string, UsageItem>
+  byKind?: Record<string, UsageItem>
+  llmTotals?: UsageItem
+  mediaTotals?: UsageItem
   byModel?: Record<string, UsageItem>
   byCombo?: Record<string, UsageItem>
   byAccount?: Record<string, UsageItem>
@@ -219,6 +222,7 @@ export function normalizeCustomPeriod(input: string): PeriodPreset | null {
 }
 
 export const TABLE_OPTIONS: { value: TableView; label: string }[] = [
+  { value: 'kind', label: 'By Kind (LLM / Media)' },
   { value: 'combo', label: 'By Combo' },
   { value: 'model', label: 'Usage by Model' },
   { value: 'provider', label: 'Usage by Provider' },

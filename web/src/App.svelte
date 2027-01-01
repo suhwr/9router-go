@@ -362,6 +362,7 @@
       'media-image',
       'media-tts',
       'media-stt',
+      'media-moderation',
       'media-video',
       'media-systemone',
       'media-web',
@@ -479,6 +480,7 @@
     'media-combos': { title: 'Media Combos', description: 'Ordered fallback chains for media endpoints' },
     'media-tts': { title: 'Text to Speech', description: 'Voice synthesis and audio generation models' },
     'media-stt': { title: 'Speech to Text', description: 'Audio transcription and speech recognition models' },
+    'media-moderation': { title: 'Moderation', description: 'Content moderation and policy classification models' },
     'media-video': { title: 'Video', description: 'Manage your Video providers' },
     'media-systemone': { title: 'System One', description: 'Structured state evaluation models' },
     'media-web': { title: 'Web Fetch & Search', description: 'Configure web search and scrape tools' },
@@ -872,6 +874,36 @@
                 {#await loadView('media-kind') then { default: MediaKindView }}
                   <MediaKindView
                     kind="stt"
+                    {connections}
+                    {providerNodes}
+                    {apiKeys}
+                    {settings}
+                    {combos}
+                    onRefresh={loadData}
+                    onSelectProvider={(k, id) => navigateMediaProvider(k, id)}
+                  />
+                {/await}
+              {/if}
+            {:else if activeTab === 'media-moderation'}
+              {#if selectedMedia && selectedMediaCatalogItem}
+                {#await loadView('media-detail') then { default: MediaProviderDetail }}
+                  <MediaProviderDetail
+                    provider={selectedMediaCatalogItem}
+                    kind="moderation"
+                    {connections}
+                    {apiKeys}
+                    {settings}
+                    onBack={() => {
+                      selectedMedia = null
+                      navigate('media-moderation')
+                    }}
+                    onRefresh={loadData}
+                  />
+                {/await}
+              {:else}
+                {#await loadView('media-kind') then { default: MediaKindView }}
+                  <MediaKindView
+                    kind="moderation"
                     {connections}
                     {providerNodes}
                     {apiKeys}

@@ -209,6 +209,20 @@ func (h *ChatHandler) logUsage(ctx context.Context, info *UsageLogInfo, usage *t
 		}
 		metrics.OutputTokens = usage.CompletionTokens
 	}
+	// Media lanes (moderation, STT/TTS, image, embeddings, web tools) do not
+	// report token usage and are not prompt-cache candidates. Without this the
+	// generic body estimator invented prompt tokens from request JSON and
+	// polluted LLM token/cache evaluation. Media requests stay counted and
+	// visible, with zero tokens and unknown evidence.
+	isMediaUsage := info != nil && isNonLLMUsageEndpoint(info.Endpoint)
+	if isMediaUsage {
+		usage.PromptTokens = 0
+		usage.CompletionTokens = 0
+		usage.CachedTokens = 0
+		usage.CacheCreationInputTokens = 0
+		usage.CacheCreation5mInputTokens = 0
+		usage.CacheCreation1hInputTokens = 0
+	}
 
 	// The repair runs before the evidence is derived, and the counter it fills
 	// is tagged by hand rather than left to the derivation: a filled input
@@ -216,7 +230,24 @@ func (h *ChatHandler) logUsage(ctx context.Context, info *UsageLogInfo, usage *t
 	// reported (#1758).
 	repairedInput := repairTrailingInput(usage, requestBody)
 	evidence := deriveUsageEvidence(usage, requestBody, respContent)
-	if repairedInput {
+	if isMediaUsage {
+		// Re-zero after deriveUsageEvidence, which fills zero counters from the
+		// request body/response for LLM calls. A media row keeps its real zero
+		// counts rather than a body-size guess, and cache fields stay unknown.
+		usage.PromptTokens = 0
+		usage.CompletionTokens = 0
+		usage.CachedTokens = 0
+		usage.CacheCreationInputTokens = 0
+		usage.CacheCreation5mInputTokens = 0
+		usage.CacheCreation1hInputTokens = 0
+		evidence = usageEvidence{
+			Input:         usageFieldEvidence{Source: usageUnknown},
+			Output:        usageFieldEvidence{Source: usageUnknown},
+			CacheRead:     usageFieldEvidence{Source: usageUnknown},
+			CacheCreation: usageFieldEvidence{Source: usageUnknown},
+		}
+	}
+	if repairedInput && !isMediaUsage {
 		evidence.Input = usageFieldEvidence{Source: usageEstimated, Method: "body_estimate"}
 	}
 

@@ -75,6 +75,27 @@ func applyUsageStatsTotals(resp *UsageStatsResponse) {
 		resp.TotalCachedTokens += p.CachedTokens
 		resp.TotalCost += p.Cost
 	}
+	// Split the window into LLM and media totals. Media lanes (moderation,
+	// STT/TTS, image, embeddings, web tools) are request-counted but carry no
+	// LLM token/cache numbers, so the KPI row can evaluate cache-hit rate on
+	// LLM traffic alone without folding media zero rows into the denominator.
+	for kind, k := range resp.ByKind {
+		if kind == UsageKindLLM || kind == "" {
+			resp.LLMTotals.Requests += k.Requests
+			resp.LLMTotals.Errors += k.Errors
+			resp.LLMTotals.PromptTokens += k.PromptTokens
+			resp.LLMTotals.CompletionTokens += k.CompletionTokens
+			resp.LLMTotals.CachedTokens += k.CachedTokens
+			resp.LLMTotals.Cost += k.Cost
+		} else {
+			resp.MediaTotals.Requests += k.Requests
+			resp.MediaTotals.Errors += k.Errors
+			resp.MediaTotals.PromptTokens += k.PromptTokens
+			resp.MediaTotals.CompletionTokens += k.CompletionTokens
+			resp.MediaTotals.CachedTokens += k.CachedTokens
+			resp.MediaTotals.Cost += k.Cost
+		}
+	}
 	if resp.TotalRequests > 0 {
 		successful := max(resp.TotalRequests-resp.TotalErrors, 0)
 		rate := math.Round(float64(successful)/float64(resp.TotalRequests)*1000) / 10

@@ -13,7 +13,7 @@
 // would infer for the same id.
 
 /** Service kinds a custom-model row can carry. */
-export type ModelServiceKind = 'llm' | 'embedding' | 'tts' | 'stt' | 'image' | 'video'
+export type ModelServiceKind = 'llm' | 'embedding' | 'tts' | 'stt' | 'image' | 'video' | 'moderation'
 
 const EMBEDDING_HINT = /embed|\bbge-|\bvoyage-\d|\bnvclip\b/i
 const TTS_HINT =
@@ -43,6 +43,7 @@ const VIDEO_HINT =
 // the "speech" or "audio" hints. Checked first, like notTTSName in the Go
 // providers package.
 const STT_HINT = /speech[-_]?to[-_]?text|\b(stt|asr|whisper)\b|transcri|parakeet|scribe[-_]v\d/i
+const MODERATION_HINT = /moderation|omni-moderation/i
 
 /**
  * Infers the service kind of a model from its id alone.
@@ -61,6 +62,7 @@ export function inferModelKind(modelId: string): ModelServiceKind {
   // recognition id. 'stt' is one of the kinds the gateway's own
   // nonLLMServiceKinds knows, so returning it keeps whisper out of the chat
   // list instead of only steering it away from TTS.
+  if (MODERATION_HINT.test(id)) return 'moderation'
   if (STT_HINT.test(id)) return 'stt'
 
   if (EMBEDDING_HINT.test(id)) return 'embedding'
@@ -72,7 +74,7 @@ export function inferModelKind(modelId: string): ModelServiceKind {
   return 'llm'
 }
 
-const NON_LLM_KINDS = new Set<ModelServiceKind>(['embedding', 'tts', 'stt', 'image', 'video'])
+const NON_LLM_KINDS = new Set<ModelServiceKind>(['embedding', 'tts', 'stt', 'image', 'video', 'moderation'])
 
 /**
  * Resolves the effective service kind of a model row (builtin or custom).

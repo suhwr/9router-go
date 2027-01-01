@@ -4,11 +4,13 @@ import (
 	"bytes"
 	jsonv1 "encoding/json"
 	json "encoding/json/v2"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"9router/proxy/internal/constants"
 	"9router/proxy/internal/handlers/chat"
@@ -16,6 +18,7 @@ import (
 	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
 	"9router/proxy/internal/proxy"
+	"9router/proxy/internal/translator"
 )
 
 func (h *MediaHandler) HandleSystemone(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +80,7 @@ func (h *MediaHandler) HandleSystemone(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *MediaHandler) forwardSystemoneRequest(w http.ResponseWriter, r *http.Request, body []byte, model string) {
+	r = r.WithContext(translator.WithRequestedModel(r.Context(), model))
 	modelInfo, err := h.ChatH.ResolveModel(r.Context(), model)
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
@@ -155,8 +159,22 @@ func (h *MediaHandler) forwardSystemoneRequest(w http.ResponseWriter, r *http.Re
 			tried[conn.ID] = struct{}{}
 		}
 
+		connID := ""
+		if conn != nil {
+			connID = conn.ID
+		}
+		hasOuterPending := r.Context().Value(mediaPendingContextKey{}) != nil
+		if !hasOuterPending {
+			h.trackMediaPending(r, modelInfo.Provider, modelInfo.Model, connID, true, false)
+		}
+		h.recordMediaPendingTarget(r, modelInfo.Provider, modelInfo.Model, connID)
+		attemptStart := time.Now()
 		attemptErr := h.trySystemoneConn(w, r, finalBody, modelInfo, conn, connData)
+		if !hasOuterPending {
+			h.trackMediaPending(r, modelInfo.Provider, modelInfo.Model, connID, false, attemptErr != nil)
+		}
 		if attemptErr == nil {
+			h.logMediaUsage(r, modelInfo.Provider, modelInfo.Model, connID, "", "/v1/systemone", time.Since(attemptStart).Milliseconds(), finalBody)
 			return
 		}
 		lastErr = attemptErr
@@ -306,6 +324,11 @@ func (h *MediaHandler) trySystemoneConn(
 			cooldownSec := max(classification.CooldownMs/1000, 1)
 			_ = h.Repo.LockConnectionModel(r.Context(), conn.ID, modelInfo.Model, cooldownSec, classification.NewBackoffLevel)
 		}
+		connID := ""
+		if conn != nil {
+			connID = conn.ID
+		}
+		h.logMediaFailure(r, modelInfo.Provider, modelInfo.Model, connID, apiKey, "/v1/systemone", 0, finalBody, fmt.Errorf("upstream status %d: %s", resp.StatusCode, snippet))
 		return &mediaForwardAttemptErr{
 			status:    resp.StatusCode,
 			headers:   resp.Header.Clone(),

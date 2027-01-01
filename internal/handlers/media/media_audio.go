@@ -16,6 +16,7 @@ import (
 	"9router/proxy/internal/middleware"
 	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
+	"9router/proxy/internal/translator"
 )
 
 func (h *MediaHandler) HandleAudioSpeech(w http.ResponseWriter, r *http.Request) {
@@ -83,6 +84,7 @@ func (h *MediaHandler) forwardMiMoSpeech(w http.ResponseWriter, r *http.Request,
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	r = r.WithContext(translator.WithRequestedModel(r.Context(), req.Model))
 	if strings.TrimSpace(req.Input) == "" {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Missing required field: input")
 		return
@@ -163,7 +165,13 @@ func (h *MediaHandler) forwardMiMoSpeech(w http.ResponseWriter, r *http.Request,
 			tried[conn.ID] = struct{}{}
 		}
 
+		connID := ""
+		if conn != nil {
+			connID = conn.ID
+		}
+		h.trackMediaPending(r, modelInfo.Provider, modelInfo.Model, connID, true, false)
 		attemptErr := h.tryMiMoSpeechConn(w, r, payload, req.ResponseFmt, modelInfo, conn, connData)
+		h.trackMediaPending(r, modelInfo.Provider, modelInfo.Model, connID, false, attemptErr != nil)
 		if attemptErr == nil {
 			return
 		}
@@ -284,6 +292,7 @@ func (h *MediaHandler) tryMiMoSpeechConn(
 			h.clearMediaAccountStateOnSuccess(r, conn.ID, modelInfo.Model)
 		}
 		handlerutil.WriteJSON(w, http.StatusOK, map[string]string{"audio": audio, "format": format})
+		h.logMediaUsage(r, modelInfo.Provider, modelInfo.Model, conn.ID, apiKey, "/v1/audio/speech", 0, payload)
 		return nil
 	}
 	raw, err := base64.StdEncoding.DecodeString(audio)

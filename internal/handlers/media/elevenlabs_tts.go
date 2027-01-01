@@ -207,7 +207,7 @@ func (h *MediaHandler) tryElevenLabsTTSConn(w http.ResponseWriter, r *http.Reque
 		_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
 		h.clearMediaAccountStateOnSuccess(r, conn.ID, modelInfo.Model)
 	}
-	h.trackTTSUsage("elevenlabs", modelInfo.Model)
+	h.trackTTSUsage(r, "elevenlabs", modelInfo.Model, "/v1/audio/speech", nil)
 	// writeTTSResponse needs the original response format string for json envelope handling.
 	wtFmt := respFmt
 	if wtFmt == "" {

@@ -39,9 +39,10 @@ func ConnectionHasCredential(conn *models.ProviderConnection) bool {
 // /v1/models build uses kindFilter ["llm"], so anything these match is a
 // media/embedding model and stays out of the LLM list.
 var (
-	embeddingIDHint = regexp.MustCompile(`(?i)embed`)
-	ttsIDHint       = regexp.MustCompile(`(?i)tts|speech|audio|voice`)
-	imageIDHint     = regexp.MustCompile(`(?i)image|imagen|dall-?e|flux|sdxl|sd-|stable-diffusion`)
+	embeddingIDHint  = regexp.MustCompile(`(?i)embed`)
+	ttsIDHint        = regexp.MustCompile(`(?i)tts|speech|audio|voice`)
+	imageIDHint      = regexp.MustCompile(`(?i)image|imagen|dall-?e|flux|sdxl|sd-|stable-diffusion`)
+	moderationIDHint = regexp.MustCompile(`(?i)moderation`)
 )
 
 var llmModelIDCache = struct {
@@ -64,6 +65,8 @@ func isLLMModelID(modelID string) bool {
 	case ttsIDHint.MatchString(modelID):
 		v = false
 	case imageIDHint.MatchString(modelID):
+		v = false
+	case moderationIDHint.MatchString(modelID):
 		v = false
 	default:
 		v = true
@@ -105,6 +108,7 @@ var nonLLMServiceKinds = map[string]bool{
 	"stt":         true,
 	"imagetotext": true,
 	"video":       true,
+	"moderation":  true,
 }
 
 func isLLMServiceKind(kind string) bool {

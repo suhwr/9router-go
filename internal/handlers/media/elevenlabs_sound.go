@@ -10,11 +10,11 @@ import (
 
 	"9router/proxy/internal/constants"
 	"9router/proxy/internal/handlers/chat"
-	"9router/proxy/internal/handlers/shared"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
+	"9router/proxy/internal/translator"
 )
 
 // SoundGenerationRequest is the caller's body for /v1/audio/sound-generation.
@@ -50,6 +50,7 @@ func (e *elevenLabsSoundAttemptErr) write(w http.ResponseWriter) {
 }
 
 func (h *MediaHandler) HandleAudioSoundGeneration(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(handlerutil.WithServiceKind(r.Context(), "tts"))
 	defer func() {
 		_ = r.Body.Close()
 	}()
@@ -88,6 +89,7 @@ func (h *MediaHandler) HandleAudioSoundGeneration(w http.ResponseWriter, r *http
 	if strings.TrimSpace(accessModel) == "" {
 		accessModel = provider + "/" + model
 	}
+	r = r.WithContext(translator.WithRequestedModel(r.Context(), accessModel))
 	if h.ChatH != nil && !h.ChatH.EnforceModelAccess(w, r, accessModel) {
 		return
 	}
@@ -136,7 +138,9 @@ func (h *MediaHandler) HandleAudioSoundGeneration(w http.ResponseWriter, r *http
 		}
 		tried[conn.ID] = struct{}{}
 
+		h.trackMediaPending(r, provider, model, conn.ID, true, false)
 		attemptErr := h.tryElevenLabsSoundConn(w, r, body, upstreamBody, provider, model, conn, connData)
+		h.trackMediaPending(r, provider, model, conn.ID, false, attemptErr != nil)
 		if attemptErr == nil {
 			return
 		}
@@ -227,13 +231,6 @@ func (h *MediaHandler) tryElevenLabsSoundConn(
 		}
 	}
 	latencyMs := time.Since(start).Milliseconds()
-	logInfo := &shared.UsageLogInfo{
-		Provider:     provider,
-		Model:        model,
-		ConnectionID: conn.ID,
-		APIKey:       apiKey,
-		Endpoint:     "/v1/audio/sound-generation",
-	}
-	h.ChatH.LogUsage(r.Context(), logInfo, nil, latencyMs, body, nil)
+	h.logMediaUsage(r, provider, model, conn.ID, apiKey, "/v1/audio/sound-generation", latencyMs, body)
 	return nil
 }

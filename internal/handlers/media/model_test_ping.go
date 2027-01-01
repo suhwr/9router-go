@@ -121,6 +121,8 @@ func (h *MediaHandler) dispatchProbe(rec *httptest.ResponseRecorder, probe *http
 		h.HandleVideoGenerations(rec, probe)
 	case "systemone":
 		h.HandleSystemone(rec, probe)
+	case "moderation":
+		h.HandleModerations(rec, probe)
 	case "webSearch":
 		h.HandleSearch(rec, probe)
 	case "webFetch":
@@ -137,7 +139,7 @@ func (h *MediaHandler) dispatchProbe(rec *httptest.ResponseRecorder, probe *http
 // upstream pingModelByKind, which probes an unrecognized kind as chat.
 func isProbeKind(kind string) bool {
 	switch kind {
-	case "", "llm", "embedding", "image", "tts", "stt", "video", "systemone", "webSearch", "webFetch":
+	case "", "llm", "embedding", "image", "tts", "stt", "video", "systemone", "moderation", "webSearch", "webFetch":
 		return true
 	}
 	return false
@@ -157,6 +159,8 @@ func probePath(kind string) string {
 		return "/videos/generations"
 	case "systemone":
 		return "/systemone"
+	case "moderation":
+		return "/moderations"
 	case "webSearch":
 		return "/v1/search"
 	case "webFetch":
@@ -220,6 +224,8 @@ func probeFor(kind, model string) probePayload {
 				},
 			},
 		})
+	case "moderation":
+		return jsonProbe(map[string]any{"model": model, "input": "Hello, this is a moderation probe."})
 	case "webSearch":
 		return jsonProbe(map[string]any{
 			"model":       model,

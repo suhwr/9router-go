@@ -19,7 +19,6 @@ import (
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
-	"9router/proxy/internal/usagetracker"
 )
 
 // xAI file transcription, ported from upstream sttCore.js transcribeXai
@@ -354,10 +353,4 @@ func (h *MediaHandler) finishXaiSTTConn(conn *models.ProviderConnection, model s
 	if h.Repo != nil && conn != nil {
 		_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
 	}
-	usagetracker.GetTracker().PushRecent(usagetracker.RecentRequest{
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
-		Model:     model,
-		Provider:  "xai",
-		Status:    "ok",
-	}, h.Repo)
 }

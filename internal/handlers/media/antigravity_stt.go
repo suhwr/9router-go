@@ -20,7 +20,6 @@ import (
 	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
 	"9router/proxy/internal/translator"
-	"9router/proxy/internal/usagetracker"
 )
 
 func detectAudioMime(filename string) string {
@@ -312,11 +311,5 @@ func (h *MediaHandler) tryAntigravitySTTConn(w http.ResponseWriter, r *http.Requ
 			_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, model)
 		}
 	}
-	usagetracker.GetTracker().PushRecent(usagetracker.RecentRequest{
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
-		Model:     model,
-		Provider:  "antigravity",
-		Status:    "ok",
-	}, h.Repo)
 	return nil
 }

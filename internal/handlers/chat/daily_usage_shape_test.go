@@ -81,6 +81,12 @@ func TestDailyUsageRowKeepsTheStoredShape(t *testing.T) {
 				"cachedTokens": 15.0, "cost": 0.03, "errors": 1.0,
 			},
 		},
+		"byKind": map[string]any{
+			"llm": map[string]any{
+				"requests": 4.0, "promptTokens": 300.0, "completionTokens": 60.0,
+				"cachedTokens": 15.0, "cost": 0.03, "errors": 1.0,
+			},
+		},
 		"byModel": map[string]any{
 			"gpt-probe|probe-provider": map[string]any{
 				"requests": 4.0, "promptTokens": 300.0, "completionTokens": 60.0,

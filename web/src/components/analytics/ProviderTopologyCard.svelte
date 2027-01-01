@@ -92,6 +92,16 @@
     returnPath: string
     textIcon: string
     color: string
+    // Deterministic per-stream timing so concurrent streams never animate in
+    // lockstep (same phase/duration), while positions and paths stay fixed.
+    flowStyle: string
+    reverseStyle: string
+    recentStyle: string
+    packetDuration: string
+    packetBegin: string
+    trailingBegin: string
+    returnDuration: string
+    returnBegin: string
   }
 
   interface LayoutGeometry {
@@ -158,6 +168,29 @@
 
       const textIcon = (p.name || p.id || '?').slice(0, 2).toUpperCase()
 
+      // Stable per-node phase: golden-ratio spread across the orbit plus a hash
+      // of the id so both visual order and provider set stay staggered without
+      // ever using Math.random() (which would tick during reactive updates).
+      let hash = 2166136261
+      const seed = `${p.id}|${p.name || ''}`
+      for (let i = 0; i < seed.length; i++) {
+        hash ^= seed.charCodeAt(i)
+        hash = Math.imul(hash, 16777619)
+      }
+      const jitter = ((hash >>> 0) % 1000) / 1000
+      const golden = (idx * 0.6180339887498949) % 1
+      const phase = (golden * 0.72 + jitter * 0.28) % 1
+      const flowDur = 1.05 + (idx % 4) * 0.09 + jitter * 0.18
+      const reverseDur = 1.2 + (idx % 3) * 0.11 + (1 - jitter) * 0.2
+      const returnDur = flowDur + 0.15 + (idx % 3) * 0.07
+      const recentDur = 2.1 + (idx % 5) * 0.16 + jitter * 0.3
+      const flowDelay = phase * flowDur
+      const reverseDelay = ((phase + 0.37) % 1) * reverseDur
+      const recentDelay = ((phase + 0.61) % 1) * recentDur
+      const packetDur = flowDur
+      const packetDelay = phase * packetDur
+      const trailingDelay = packetDelay + packetDur * 0.48
+      const returnDelay = ((phase + 0.27) % 1) * returnDur
       return {
         ...p,
         pid,
@@ -170,6 +203,14 @@
         returnPath,
         textIcon,
         color: p.color || '#3b82f6',
+        flowStyle: `animation-duration: ${flowDur.toFixed(2)}s; animation-delay: -${flowDelay.toFixed(2)}s;`,
+        reverseStyle: `animation-duration: ${reverseDur.toFixed(2)}s; animation-delay: -${reverseDelay.toFixed(2)}s;`,
+        recentStyle: `animation-duration: ${recentDur.toFixed(2)}s; animation-delay: -${recentDelay.toFixed(2)}s;`,
+        packetDuration: `${packetDur.toFixed(2)}s`,
+        packetBegin: `-${packetDelay.toFixed(2)}s`,
+        trailingBegin: `-${(trailingDelay % (packetDur * 2)).toFixed(2)}s`,
+        returnDuration: `${returnDur.toFixed(2)}s`,
+        returnBegin: `-${returnDelay.toFixed(2)}s`,
       }
     })
 
@@ -602,6 +643,7 @@
               stroke-width="2.4"
               stroke-linecap="round"
               class={node.isActive ? 'topology-edge-flow' : ''}
+              style={node.isActive ? node.flowStyle : ''}
             />
             <!-- Emerald return data stream (animates only when active) -->
             <path
@@ -611,6 +653,7 @@
               stroke-width="1.6"
               stroke-linecap="round"
               class={node.isActive ? 'topology-edge-flow-reverse' : ''}
+              style={node.isActive ? node.reverseStyle : ''}
             />
 
             <!-- High-energy token packet dots flowing along the active curve (aliran titik lewat) -->
@@ -618,18 +661,18 @@
               <g transition:fade={{ duration: 260 }}>
                 <!-- Primary prompt packet dot (Gateway -> Provider) -->
                 <circle r="4.2" fill="#38bdf8" opacity="0">
-                  <animateMotion dur="1.1s" repeatCount="indefinite" path={node.curvePath} />
-                  <animate attributeName="opacity" values="0;0.95;0.95;0" keyTimes="0;0.12;0.88;1" dur="1.1s" repeatCount="indefinite" />
+                  <animateMotion dur={node.packetDuration} begin={node.packetBegin} repeatCount="indefinite" path={node.curvePath} />
+                  <animate attributeName="opacity" values="0;0.95;0.95;0" keyTimes="0;0.12;0.88;1" dur={node.packetDuration} begin={node.packetBegin} repeatCount="indefinite" />
                 </circle>
                 <!-- Secondary trailing token packet dot (Gateway -> Provider) -->
                 <circle r="3.2" fill="#7dd3fc" opacity="0">
-                  <animateMotion dur="1.1s" begin="0.55s" repeatCount="indefinite" path={node.curvePath} />
-                  <animate attributeName="opacity" values="0;0.85;0.85;0" keyTimes="0;0.12;0.88;1" dur="1.1s" begin="0.55s" repeatCount="indefinite" />
+                  <animateMotion dur={node.packetDuration} begin={node.trailingBegin} repeatCount="indefinite" path={node.curvePath} />
+                  <animate attributeName="opacity" values="0;0.85;0.85;0" keyTimes="0;0.12;0.88;1" dur={node.packetDuration} begin={node.trailingBegin} repeatCount="indefinite" />
                 </circle>
                 <!-- Completion response packet dot (Provider -> Gateway) -->
                 <circle r="3.6" fill="#34d399" opacity="0">
-                  <animateMotion dur="1.3s" repeatCount="indefinite" path={node.returnPath} />
-                  <animate attributeName="opacity" values="0;0.95;0.95;0" keyTimes="0;0.12;0.88;1" dur="1.3s" repeatCount="indefinite" />
+                  <animateMotion dur={node.returnDuration} begin={node.returnBegin} repeatCount="indefinite" path={node.returnPath} />
+                  <animate attributeName="opacity" values="0;0.95;0.95;0" keyTimes="0;0.12;0.88;1" dur={node.returnDuration} begin={node.returnBegin} repeatCount="indefinite" />
                 </circle>
               </g>
             {/if}
@@ -647,6 +690,7 @@
               stroke-width="1.8"
               stroke-dasharray="4 4"
               class={!node.isActive && node.isLast ? 'topology-edge-recent' : ''}
+              style={!node.isActive && node.isLast ? node.recentStyle : ''}
             />
           </g>
 

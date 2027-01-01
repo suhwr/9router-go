@@ -244,6 +244,7 @@ export const MEDIA_PROVIDER_KINDS = [
   'image',
   'tts',
   'stt',
+  'moderation',
   'video',
   'webSearch',
   'webFetch',

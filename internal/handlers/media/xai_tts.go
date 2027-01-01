@@ -233,7 +233,7 @@ func (h *MediaHandler) tryXAITTSConn(w http.ResponseWriter, r *http.Request, mod
 			_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, modelInfo.Model)
 		}
 	}
-	h.trackTTSUsage("xai", modelInfo.Model)
+	h.trackTTSUsage(r, "xai", modelInfo.Model, "/v1/audio/speech", nil)
 
 	if respFmt == "json" && !withTimestamps {
 		// Base64 envelope, the shape writeTTSResponse already serves the

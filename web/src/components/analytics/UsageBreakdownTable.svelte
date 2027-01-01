@@ -63,8 +63,22 @@
     totalTokens: number
   }
 
+  const KIND_LABELS: Record<string, string> = {
+    llm: 'LLM',
+    moderation: 'Moderation',
+    stt: 'Speech to Text',
+    tts: 'Text to Speech',
+    image: 'Text to Image',
+    video: 'Video',
+    embedding: 'Embedding',
+    webSearch: 'Web Search',
+    webFetch: 'Web Fetch',
+    systemone: 'System One',
+  }
   function rowLabel(tableView: TableView, key: string, item: UsageItem): string {
     switch (tableView) {
+      case 'kind':
+        return KIND_LABELS[key] || key
       case 'combo':
         return item.rawModel || key
       case 'account':
@@ -96,7 +110,8 @@
   let tableData = $derived.by((): ProcessedUsageRow[] => {
     if (!stats) return []
     let sourceMap: Record<string, UsageItem> = {}
-    if (tableView === 'model') sourceMap = stats.byModel || {}
+    if (tableView === 'kind') sourceMap = stats.byKind || {}
+    else if (tableView === 'model') sourceMap = stats.byModel || {}
     else if (tableView === 'combo') sourceMap = stats.byCombo || {}
     else if (tableView === 'provider') sourceMap = stats.byProvider || {}
     else if (tableView === 'account') sourceMap = stats.byAccount || {}
@@ -156,17 +171,19 @@
   )
 
   const nameHeader = $derived(
-    tableView === 'combo'
-      ? 'Combo'
-      : tableView === 'model'
-        ? 'Model'
-        : tableView === 'provider'
-          ? 'Provider'
-          : tableView === 'account'
-            ? 'Account'
-            : tableView === 'apiKey'
-              ? 'Key Name'
-              : 'Endpoint'
+    tableView === 'kind'
+      ? 'Kind'
+      : tableView === 'combo'
+        ? 'Combo'
+        : tableView === 'model'
+          ? 'Model'
+          : tableView === 'provider'
+            ? 'Provider'
+            : tableView === 'account'
+              ? 'Account'
+              : tableView === 'apiKey'
+                ? 'Key Name'
+                : 'Endpoint'
   )
 
   // A header is a button: the arrow marks the active column and its direction,
@@ -250,7 +267,7 @@
                 <span class="text-[9px]">{arrow('name')}</span>
               </button>
             </th>
-            {#if tableView !== 'provider'}
+            {#if tableView !== 'provider' && tableView !== 'kind'}
               <th class="py-2 px-3" aria-sort={sortKey === 'provider' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
                 <button type="button" class={headerClass('provider')} onclick={() => toggleSort('provider')}>
                   Provider
@@ -329,7 +346,7 @@
                   <span class="truncate">{row.label}</span>
                 </div>
               </td>
-              {#if tableView !== 'provider'}
+              {#if tableView !== 'provider' && tableView !== 'kind'}
                 <td class="py-2 px-3 max-w-[180px]">
                   <div class="flex min-w-0 items-center gap-1.5" title={resolvedProv}>
                     <Badge variant="neutral" size="sm" class="max-w-full truncate">{resolvedProv}</Badge>

@@ -250,6 +250,7 @@ describe('sidebar arrangement', () => {
       'media-tts',
       'media-image',
       'media-stt',
+      'media-moderation',
       'media-video',
       'media-systemone',
       'media-web',

@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -10,11 +11,13 @@ import (
 	"mime/multipart"
 	"net/http"
 	"strings"
+	"time"
 
 	"9router/proxy/internal/handlers/chat"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/providers"
+	"9router/proxy/internal/translator"
 )
 
 func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Request, body []byte, defaultModel, endpoint string) {
@@ -76,16 +79,32 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	if _, refused := guardMediaInput(w, r.Header.Get("Content-Type"), body); refused {
 		return
 	}
+	r = r.WithContext(translator.WithRequestedModel(r.Context(), model))
 	modelInfo, err := h.ChatH.ResolveModel(r.Context(), model)
 	if err != nil {
 		log.Warn("media", "resolve model failed", "endpoint", endpoint, "model", model, "error", err)
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if !handlerutil.IsProbeContext(r.Context()) {
+		pendingKey := &mediaPendingContext{}
+		r = r.WithContext(context.WithValue(r.Context(), mediaPendingContextKey{}, pendingKey))
+		h.trackMediaPending(r, modelInfo.Provider, modelInfo.Model, modelInfo.ConnectionID, true, false)
+		defer func() {
+			provider, concrete, connID := pendingKey.snapshot()
+			if provider == "" {
+				provider = modelInfo.Provider
+				concrete = modelInfo.Model
+				connID = modelInfo.ConnectionID
+			}
+			h.trackMediaPending(r, provider, concrete, connID, false, false)
+		}()
+	}
 	log.Debug("media", "forward request", "endpoint", endpoint, "model", model, "provider", modelInfo.Provider, "resolvedModel", modelInfo.Model)
 
 	// Handle combo routing & fallback if model is a combo
 	if len(modelInfo.ComboModels) > 0 {
+		r = r.WithContext(handlerutil.WithComboName(r.Context(), model))
 		candidates := modelInfo.ComboModels
 		if h.ChatH != nil && !h.ChatH.ComboRespectsStoredOrder(model) {
 			candidates = h.ChatH.ApplyComboStrategy(r.Context(), modelInfo.Strategy, modelInfo.ComboModels, model, modelInfo.StickyLimit)
@@ -98,8 +117,10 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 				continue
 			}
 			if endpoint == "/v1/search" {
+				h.recordMediaPendingTarget(r, subInfo.Provider, subInfo.Model, subInfo.ConnectionID)
 				if handled, dErr := h.dispatchWebSearchProvider(w, r, body, subInfo); handled {
 					if dErr == nil {
+						h.logMediaUsage(r, subInfo.Provider, subInfo.Model, subInfo.ConnectionID, "", endpoint, 0, body)
 						return
 					}
 					lastErr, lastStatus = searchErrorParts(dErr)
@@ -107,8 +128,10 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 				}
 			}
 			if endpoint == "/v1/web/fetch" || endpoint == "/v1/scrape" {
+				h.recordMediaPendingTarget(r, subInfo.Provider, subInfo.Model, subInfo.ConnectionID)
 				if handled, dErr := h.dispatchWebFetchProvider(w, r, body, subInfo); handled {
 					if dErr == nil {
+						h.logMediaUsage(r, subInfo.Provider, subInfo.Model, subInfo.ConnectionID, "", endpoint, 0, body)
 						return
 					}
 					lastErr, lastStatus = searchErrorParts(dErr)
@@ -117,7 +140,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			}
 			if (endpoint == "/v1/images/generations" || endpoint == "/images/generations" ||
 				endpoint == "/v1/images/edits" || endpoint == "/images/edits") && (subInfo.Provider == "antigravity" || subInfo.Provider == "ag") {
-				if err := h.handleAntigravityImage(w, r, body, subInfo); err == nil {
+				if err := h.runMediaLane(r, subInfo, endpoint, body, func() error {
+					return h.handleAntigravityImage(w, r, body, subInfo)
+				}); err == nil {
 					return
 				} else {
 					lastErr = err.Error()
@@ -128,7 +153,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			// the OpenAI images endpoint the generic forward would dial.
 			if (endpoint == "/v1/images/generations" || endpoint == "/images/generations" ||
 				endpoint == "/v1/images/edits" || endpoint == "/images/edits") && (subInfo.Provider == "gemini" || subInfo.Provider == "gm") {
-				if err := h.handleGeminiImage(w, r, body, subInfo); err == nil {
+				if err := h.runMediaLane(r, subInfo, endpoint, body, func() error {
+					return h.handleGeminiImage(w, r, body, subInfo)
+				}); err == nil {
 					return
 				} else {
 					lastErr = err.Error()
@@ -138,7 +165,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			// Codex image models are Responses-API models, not an image endpoint.
 			if (endpoint == "/v1/images/generations" || endpoint == "/images/generations" ||
 				endpoint == "/v1/images/edits" || endpoint == "/images/edits") && (subInfo.Provider == "codex" || subInfo.Provider == "cx") {
-				if err := h.handleCodexImage(w, r, body, subInfo); err == nil {
+				if err := h.runMediaLane(r, subInfo, endpoint, body, func() error {
+					return h.handleCodexImage(w, r, body, subInfo)
+				}); err == nil {
 					return
 				} else {
 					lastErr = err.Error()
@@ -149,7 +178,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			// generic forwarder cannot reach — dedicated lane for all of them.
 			if (endpoint == "/v1/images/generations" || endpoint == "/images/generations" ||
 				endpoint == "/v1/images/edits" || endpoint == "/images/edits") && isCloudflareImageModel(subInfo) {
-				if err := h.handleCloudflareImage(w, r, body, subInfo); err == nil {
+				if err := h.runMediaLane(r, subInfo, endpoint, body, func() error {
+					return h.handleCloudflareImage(w, r, body, subInfo)
+				}); err == nil {
 					return
 				} else {
 					lastErr = err.Error()
@@ -161,7 +192,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			// OpenAI body and raw bytes the generic forward sends.
 			if (endpoint == "/v1/images/generations" || endpoint == "/images/generations" ||
 				endpoint == "/v1/images/edits" || endpoint == "/images/edits") && isHFImageModel(subInfo) {
-				if err := h.handleHFImage(w, r, body, subInfo); err == nil {
+				if err := h.runMediaLane(r, subInfo, endpoint, body, func() error {
+					return h.handleHFImage(w, r, body, subInfo)
+				}); err == nil {
 					return
 				} else {
 					lastErr = err.Error()
@@ -170,7 +203,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			}
 
 			if (endpoint == "/v1/audio/transcriptions" || endpoint == "/audio/transcriptions") && (subInfo.Provider == "antigravity" || subInfo.Provider == "ag") {
-				if err := h.handleAntigravitySTT(w, r, body, subInfo); err == nil {
+				if err := h.runMediaLane(r, subInfo, endpoint, body, func() error {
+					return h.handleAntigravitySTT(w, r, body, subInfo)
+				}); err == nil {
 					return
 				} else {
 					lastErr = err.Error()
@@ -180,7 +215,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			// ElevenLabs Scribe: the vendor rejects the generic OpenAI-compatible
 			// multipart body (model_id / language_code / xi-api-key).
 			if (endpoint == "/v1/audio/transcriptions" || endpoint == "/audio/transcriptions") && (subInfo.Provider == "elevenlabs" || subInfo.Provider == "el") {
-				if err := h.handleElevenLabsSTT(w, r, body, subInfo); err == nil {
+				if err := h.runMediaLane(r, subInfo, endpoint, body, func() error {
+					return h.handleElevenLabsSTT(w, r, body, subInfo)
+				}); err == nil {
 					return
 				} else {
 					lastErr = err.Error()
@@ -192,7 +229,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			// hardcoded id, so a new streaming provider extends through data.
 			if isTranscriptionEndpoint(endpoint) &&
 				providers.ResolveModelTransport(subInfo.Provider, subInfo.Model) == providers.TransportGeminiLive {
-				if err := h.handleGeminiLiveSTT(w, r, body, subInfo); err == nil {
+				if err := h.runMediaLane(r, subInfo, endpoint, body, func() error {
+					return h.handleGeminiLiveSTT(w, r, body, subInfo)
+				}); err == nil {
 					return
 				} else {
 					lastErr = err.Error()
@@ -204,7 +243,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			// The generic forward dialled the OpenAI multipart route Google
 			// answers 404.
 			if isTranscriptionEndpoint(endpoint) && (subInfo.Provider == "gemini" || subInfo.Provider == "gm") {
-				if err := h.handleGeminiSTT(w, r, body, subInfo); err == nil {
+				if err := h.runMediaLane(r, subInfo, endpoint, body, func() error {
+					return h.handleGeminiSTT(w, r, body, subInfo)
+				}); err == nil {
 					return
 				} else {
 					lastErr = err.Error()
@@ -215,7 +256,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			// UC web image: the persona image API needs a minted Clerk session,
 			// not a bearer key, so the generic forward cannot reach it.
 			if isImageEndpoint(endpoint) && (subInfo.Provider == "uc-web" || subInfo.Provider == "uc") {
-				laneErr := h.handleUcWebImage(w, r, body, subInfo)
+				laneErr := h.runMediaLane(r, subInfo, endpoint, body, func() error {
+					return h.handleUcWebImage(w, r, body, subInfo)
+				})
 				if laneErr == nil {
 					return
 				}
@@ -226,7 +269,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			// UC web video: generation posts to the persona video API and polls
 			// the result URL, so it shares the image lane's session plumbing.
 			if isVideoCreateEndpoint(endpoint) && (subInfo.Provider == "uc-web" || subInfo.Provider == "uc") {
-				laneErr := h.handleUcWebVideo(w, r, body, subInfo)
+				laneErr := h.runMediaLane(r, subInfo, endpoint, body, func() error {
+					return h.handleUcWebVideo(w, r, body, subInfo)
+				})
 				if laneErr == nil {
 					return
 				}
@@ -237,7 +282,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			// veoaifree.com free tier: WordPress AJAX with a scraped CSRF
 			// nonce, not an OpenAI-compatible endpoint.
 			if isImageEndpoint(endpoint) && (subInfo.Provider == "veoaifree-web" || subInfo.Provider == "veo-free") {
-				laneErr := h.handleVeoFreeWebImage(w, r, body, subInfo)
+				laneErr := h.runMediaLane(r, subInfo, endpoint, body, func() error {
+					return h.handleVeoFreeWebImage(w, r, body, subInfo)
+				})
 				if laneErr == nil {
 					return
 				}
@@ -245,7 +292,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 				continue
 			}
 			if isVideoCreateEndpoint(endpoint) && (subInfo.Provider == "veoaifree-web" || subInfo.Provider == "veo-free") {
-				laneErr := h.handleVeoFreeWebVideo(w, r, body, subInfo)
+				laneErr := h.runMediaLane(r, subInfo, endpoint, body, func() error {
+					return h.handleVeoFreeWebVideo(w, r, body, subInfo)
+				})
 				if laneErr == nil {
 					return
 				}
@@ -257,7 +306,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			// and the assets.grok.com download live in the chat executor's
 			// transport, so the lane delegates there.
 			if isImageEndpoint(endpoint) && (subInfo.Provider == "grok-web" || subInfo.Provider == "gw") {
-				laneErr := h.handleGrokWebImage(w, r, body, subInfo)
+				laneErr := h.runMediaLane(r, subInfo, endpoint, body, func() error {
+					return h.handleGrokWebImage(w, r, body, subInfo)
+				})
 				if laneErr == nil {
 					return
 				}
@@ -265,7 +316,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 				continue
 			}
 			if isVideoCreateEndpoint(endpoint) && (subInfo.Provider == "grok-web" || subInfo.Provider == "gw") {
-				laneErr := h.handleGrokWebVideo(w, r, body, subInfo)
+				laneErr := h.runMediaLane(r, subInfo, endpoint, body, func() error {
+					return h.handleGrokWebVideo(w, r, body, subInfo)
+				})
 				if laneErr == nil {
 					return
 				}
@@ -282,7 +335,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 					lastStatus = http.StatusBadRequest
 					continue
 				}
-				laneErr := h.handleCodexSTT(w, r, body, subInfo)
+				laneErr := h.runMediaLane(r, subInfo, endpoint, body, func() error {
+					return h.handleCodexSTT(w, r, body, subInfo)
+				})
 				if laneErr == nil {
 					return
 				}
@@ -295,7 +350,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			// the OpenAI-compatible rebuild cannot serve it (upstream
 			// sttCore.js transcribeXai, daba1e00).
 			if isTranscriptionEndpoint(endpoint) && (subInfo.Provider == "xai") {
-				laneErr := h.handleXaiSTT(w, r, body, subInfo)
+				laneErr := h.runMediaLane(r, subInfo, endpoint, body, func() error {
+					return h.handleXaiSTT(w, r, body, subInfo)
+				})
 				if laneErr == nil {
 					return
 				}
@@ -432,6 +489,12 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			// so a combo search that answers 302 to a private address is
 			// refused rather than followed.
 			client = guardMediaRedirects(client)
+			connID := ""
+			if conn != nil {
+				connID = conn.ID
+			}
+			attemptStart := time.Now()
+			h.recordMediaPendingTarget(r, subInfo.Provider, subInfo.Model, connID)
 			resp, err := client.Do(req)
 			if err != nil {
 				log.Warn("media", "upstream combo request failed", "endpoint", endpoint, "provider", subInfo.Provider, "model", subInfo.Model, "conn", connIDShort, "error", err)
@@ -475,6 +538,7 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 					cooldownSec := max(classification.CooldownMs/1000, 1)
 					_ = h.Repo.LockConnectionModel(r.Context(), conn.ID, mediaFailureLockModel(endpoint, subInfo.Provider, subInfo.Model), cooldownSec, classification.NewBackoffLevel)
 				}
+				h.logMediaFailure(r, subInfo.Provider, subInfo.Model, connID, apiKey, endpoint, time.Since(attemptStart).Milliseconds(), body, fmt.Errorf("upstream status %d: %s", resp.StatusCode, snippet))
 				lastErr = fmt.Sprintf("upstream status %d: %s", resp.StatusCode, errText[:min(200, len(errText))])
 				lastStatus = resp.StatusCode
 				continue
@@ -500,6 +564,7 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 						if conn != nil {
 							_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
 						}
+						h.logMediaUsage(r, subInfo.Provider, subInfo.Model, connID, apiKey, endpoint, time.Since(attemptStart).Milliseconds(), body)
 						return
 					}
 					copyUpstreamHeaders(w.Header(), resp.Header)
@@ -509,6 +574,7 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 					if conn != nil {
 						_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
 					}
+					h.logMediaUsage(r, subInfo.Provider, subInfo.Model, connID, apiKey, endpoint, time.Since(attemptStart).Milliseconds(), body)
 					return
 				}
 			}
@@ -530,6 +596,7 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 				_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
 				h.clearMediaAccountStateOnSuccess(r, conn.ID, subInfo.Model)
 			}
+			h.logMediaUsage(r, subInfo.Provider, subInfo.Model, connID, apiKey, endpoint, time.Since(attemptStart).Milliseconds(), body)
 			return
 		}
 		handlerutil.WriteJSONError(w, lastStatus, fmt.Sprintf("all combo models failed: %s", lastErr))
@@ -540,6 +607,8 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 		if handled, dErr := h.dispatchWebSearchProvider(w, r, body, modelInfo); handled {
 			if dErr != nil {
 				writeSearchError(w, dErr)
+			} else {
+				h.logMediaUsage(r, modelInfo.Provider, modelInfo.Model, modelInfo.ConnectionID, "", endpoint, 0, body)
 			}
 			return
 		}
@@ -548,13 +617,17 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 		if handled, dErr := h.dispatchWebFetchProvider(w, r, body, modelInfo); handled {
 			if dErr != nil {
 				writeSearchError(w, dErr)
+			} else {
+				h.logMediaUsage(r, modelInfo.Provider, modelInfo.Model, modelInfo.ConnectionID, "", endpoint, 0, body)
 			}
 			return
 		}
 	}
 	if (endpoint == "/v1/images/generations" || endpoint == "/images/generations" ||
 		endpoint == "/v1/images/edits" || endpoint == "/images/edits") && (modelInfo.Provider == "antigravity" || modelInfo.Provider == "ag") {
-		if err := h.handleAntigravityImage(w, r, body, modelInfo); err != nil {
+		if err := h.runMediaLane(r, modelInfo, endpoint, body, func() error {
+			return h.handleAntigravityImage(w, r, body, modelInfo)
+		}); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
 		}
 		return
@@ -563,7 +636,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	// OpenAI images endpoint the generic forward would dial.
 	if (endpoint == "/v1/images/generations" || endpoint == "/images/generations" ||
 		endpoint == "/v1/images/edits" || endpoint == "/images/edits") && (modelInfo.Provider == "gemini" || modelInfo.Provider == "gm") {
-		if err := h.handleGeminiImage(w, r, body, modelInfo); err != nil {
+		if err := h.runMediaLane(r, modelInfo, endpoint, body, func() error {
+			return h.handleGeminiImage(w, r, body, modelInfo)
+		}); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
 		}
 		return
@@ -571,7 +646,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	// Codex image models are Responses-API models, not an image endpoint.
 	if (endpoint == "/v1/images/generations" || endpoint == "/images/generations" ||
 		endpoint == "/v1/images/edits" || endpoint == "/images/edits") && (modelInfo.Provider == "codex" || modelInfo.Provider == "cx") {
-		if err := h.handleCodexImage(w, r, body, modelInfo); err != nil {
+		if err := h.runMediaLane(r, modelInfo, endpoint, body, func() error {
+			return h.handleCodexImage(w, r, body, modelInfo)
+		}); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
 		}
 		return
@@ -581,7 +658,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	// forwarder cannot reach — dedicated lane for all of them.
 	if (endpoint == "/v1/images/generations" || endpoint == "/images/generations" ||
 		endpoint == "/v1/images/edits" || endpoint == "/images/edits") && isCloudflareImageModel(modelInfo) {
-		if err := h.handleCloudflareImage(w, r, body, modelInfo); err != nil {
+		if err := h.runMediaLane(r, modelInfo, endpoint, body, func() error {
+			return h.handleCloudflareImage(w, r, body, modelInfo)
+		}); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
 		}
 		return
@@ -591,7 +670,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	// (upstream decolua/9router#3155c4da).
 	if (endpoint == "/v1/images/generations" || endpoint == "/images/generations" ||
 		endpoint == "/v1/images/edits" || endpoint == "/images/edits") && isHFImageModel(modelInfo) {
-		if err := h.handleHFImage(w, r, body, modelInfo); err != nil {
+		if err := h.runMediaLane(r, modelInfo, endpoint, body, func() error {
+			return h.handleHFImage(w, r, body, modelInfo)
+		}); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
 		}
 		return
@@ -600,7 +681,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	// key, so the generic forward cannot reach it.
 	if (endpoint == "/v1/images/generations" || endpoint == "/images/generations" ||
 		endpoint == "/v1/images/edits" || endpoint == "/images/edits") && (modelInfo.Provider == "uc-web" || modelInfo.Provider == "uc") {
-		if err := h.handleUcWebImage(w, r, body, modelInfo); err != nil {
+		if err := h.runMediaLane(r, modelInfo, endpoint, body, func() error {
+			return h.handleUcWebImage(w, r, body, modelInfo)
+		}); err != nil {
 			writeUcMediaError(w, err)
 		}
 		return
@@ -609,7 +692,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	// UC web video: generation posts to the persona video API and polls the
 	// result URL, so it shares the image lane's session plumbing.
 	if (endpoint == "/v1/videos/generations" || endpoint == "/videos/generations") && (modelInfo.Provider == "uc-web" || modelInfo.Provider == "uc") {
-		if err := h.handleUcWebVideo(w, r, body, modelInfo); err != nil {
+		if err := h.runMediaLane(r, modelInfo, endpoint, body, func() error {
+			return h.handleUcWebVideo(w, r, body, modelInfo)
+		}); err != nil {
 			writeUcMediaError(w, err)
 		}
 		return
@@ -619,13 +704,17 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	// an OpenAI-compatible endpoint.
 	if (endpoint == "/v1/images/generations" || endpoint == "/images/generations" ||
 		endpoint == "/v1/images/edits" || endpoint == "/images/edits") && (modelInfo.Provider == "veoaifree-web" || modelInfo.Provider == "veo-free") {
-		if err := h.handleVeoFreeWebImage(w, r, body, modelInfo); err != nil {
+		if err := h.runMediaLane(r, modelInfo, endpoint, body, func() error {
+			return h.handleVeoFreeWebImage(w, r, body, modelInfo)
+		}); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
 		}
 		return
 	}
 	if (endpoint == "/v1/videos/generations" || endpoint == "/videos/generations") && (modelInfo.Provider == "veoaifree-web" || modelInfo.Provider == "veo-free") {
-		if err := h.handleVeoFreeWebVideo(w, r, body, modelInfo); err != nil {
+		if err := h.runMediaLane(r, modelInfo, endpoint, body, func() error {
+			return h.handleVeoFreeWebVideo(w, r, body, modelInfo)
+		}); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
 		}
 		return
@@ -636,19 +725,25 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	// the lane delegates there (upstream imageProvider useExecutor: true).
 	if (endpoint == "/v1/images/generations" || endpoint == "/images/generations" ||
 		endpoint == "/v1/images/edits" || endpoint == "/images/edits") && (modelInfo.Provider == "grok-web" || modelInfo.Provider == "gw") {
-		if err := h.handleGrokWebImage(w, r, body, modelInfo); err != nil {
+		if err := h.runMediaLane(r, modelInfo, endpoint, body, func() error {
+			return h.handleGrokWebImage(w, r, body, modelInfo)
+		}); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
 		}
 		return
 	}
 	if (endpoint == "/v1/videos/generations" || endpoint == "/videos/generations") && (modelInfo.Provider == "grok-web" || modelInfo.Provider == "gw") {
-		if err := h.handleGrokWebVideo(w, r, body, modelInfo); err != nil {
+		if err := h.runMediaLane(r, modelInfo, endpoint, body, func() error {
+			return h.handleGrokWebVideo(w, r, body, modelInfo)
+		}); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
 		}
 		return
 	}
 	if isTranscriptionEndpoint(endpoint) && (modelInfo.Provider == "antigravity" || modelInfo.Provider == "ag") {
-		if err := h.handleAntigravitySTT(w, r, body, modelInfo); err != nil {
+		if err := h.runMediaLane(r, modelInfo, endpoint, body, func() error {
+			return h.handleAntigravitySTT(w, r, body, modelInfo)
+		}); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
 		}
 		return
@@ -657,7 +752,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	// ElevenLabs Scribe: the vendor rejects the generic OpenAI-compatible
 	// multipart body (model_id / language_code / xi-api-key).
 	if isTranscriptionEndpoint(endpoint) && (modelInfo.Provider == "elevenlabs" || modelInfo.Provider == "el") {
-		if err := h.handleElevenLabsSTT(w, r, body, modelInfo); err != nil {
+		if err := h.runMediaLane(r, modelInfo, endpoint, body, func() error {
+			return h.handleElevenLabsSTT(w, r, body, modelInfo)
+		}); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
 		}
 		return
@@ -671,7 +768,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			handlerutil.WriteJSONError(w, http.StatusBadRequest, codexSTTModelHintMsg)
 			return
 		}
-		if err := h.handleCodexSTT(w, r, body, modelInfo); err != nil {
+		if err := h.runMediaLane(r, modelInfo, endpoint, body, func() error {
+			return h.handleCodexSTT(w, r, body, modelInfo)
+		}); err != nil {
 			var stErr *codexSTTError
 			if errors.As(err, &stErr) {
 				handlerutil.WriteJSONError(w, stErr.status, stErr.message)
@@ -686,7 +785,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	// hardcoded id, so a new streaming provider extends through data.
 	if isTranscriptionEndpoint(endpoint) &&
 		providers.ResolveModelTransport(modelInfo.Provider, modelInfo.Model) == providers.TransportGeminiLive {
-		if err := h.handleGeminiLiveSTT(w, r, body, modelInfo); err != nil {
+		if err := h.runMediaLane(r, modelInfo, endpoint, body, func() error {
+			return h.handleGeminiLiveSTT(w, r, body, modelInfo)
+		}); err != nil {
 			writeLiveSTTError(w, err)
 		}
 		return
@@ -695,7 +796,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	// Gemini STT (whole-file REST): the native generateContent lane. The
 	// generic forward dialled the OpenAI multipart route Google answers 404.
 	if isTranscriptionEndpoint(endpoint) && (modelInfo.Provider == "gemini" || modelInfo.Provider == "gm") {
-		if err := h.handleGeminiSTT(w, r, body, modelInfo); err != nil {
+		if err := h.runMediaLane(r, modelInfo, endpoint, body, func() error {
+			return h.handleGeminiSTT(w, r, body, modelInfo)
+		}); err != nil {
 			handlerutil.WriteJSONError(w, http.StatusBadGateway, err.Error())
 		}
 		return
@@ -705,7 +808,9 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 	// file-last multipart at a fixed base URL, so the OpenAI-compatible
 	// rebuild cannot serve it (upstream sttCore.js transcribeXai, daba1e00).
 	if isTranscriptionEndpoint(endpoint) && (modelInfo.Provider == "xai") {
-		if err := h.handleXaiSTT(w, r, body, modelInfo); err != nil {
+		if err := h.runMediaLane(r, modelInfo, endpoint, body, func() error {
+			return h.handleXaiSTT(w, r, body, modelInfo)
+		}); err != nil {
 			var stErr *xaiSTTError
 			if errors.As(err, &stErr) {
 				handlerutil.WriteJSONError(w, stErr.status, stErr.message)

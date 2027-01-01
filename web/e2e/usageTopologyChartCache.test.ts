@@ -20,6 +20,12 @@ const STATS_FIXTURE = {
   byProvider: {
     nanogpt: { requests: 12, promptTokens: 1000, completionTokens: 200, cachedTokens: 250, cost: 0.12 },
   },
+  byKind: {
+    llm: { requests: 9, promptTokens: 1000, completionTokens: 200, cachedTokens: 250, cost: 0.12 },
+    moderation: { requests: 3 },
+  },
+  llmTotals: { requests: 9, promptTokens: 1000, completionTokens: 200, cachedTokens: 250, cost: 0.12 },
+  mediaTotals: { requests: 3, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0 },
   byModel: {},
   byAccount: {},
   byApiKey: {},
@@ -148,6 +154,52 @@ describe('usage overview regressions', () => {
     SLOW,
   )
 
+  test(
+    'active streams are staggered instead of running in lockstep',
+    async () => {
+      streamActive = [
+        { provider: 'nanogpt', model: 'qwen/qwen3.7-flash' },
+        { provider: 'openai', model: 'gpt-5.5' },
+      ]
+      await app.page.goto(`${app.baseURL}/dashboard/usage`)
+      await app.page.getByText('Routing Topology').waitFor({ timeout: SLOW })
+      const streams = app.page.locator('[aria-label="Provider topology map"] path.topology-edge-flow')
+      await streams.first().waitFor({ timeout: SLOW })
+      const timings = await streams.evaluateAll((els) =>
+        els.map((el) => {
+          const s = getComputedStyle(el)
+          return `${s.animationDuration}|${s.animationDelay}`
+        }),
+      )
+      expect(timings.length).toBeGreaterThanOrEqual(2)
+      expect(new Set(timings).size).toBeGreaterThan(1)
+      const packets = app.page.locator('[aria-label="Provider topology map"] animateMotion')
+      const packetTimings = await packets.evaluateAll((els) =>
+        els.map((el) => `${el.getAttribute('dur')}|${el.getAttribute('begin')}`),
+      )
+      expect(packetTimings.length).toBeGreaterThanOrEqual(2)
+      expect(new Set(packetTimings).size).toBeGreaterThan(1)
+      streamActive = []
+    },
+    SLOW,
+  )
+  test(
+    'usage scope separates LLM token/cache metrics from media requests',
+    async () => {
+      streamActive = []
+      await app.page.goto(`${app.baseURL}/dashboard/usage`)
+      await app.page.getByRole('group', { name: 'Usage scope' }).waitFor({ timeout: SLOW })
+      await app.page.getByRole('button', { name: 'Media Only' }).click()
+      await app.page.getByText('Not applicable to media').first().waitFor({ timeout: SLOW })
+      await app.page.getByText('Media lanes do not use prompt cache').waitFor({ timeout: SLOW })
+      await app.page.getByRole('button', { name: 'LLM Only' }).click()
+      await app.page.getByText('25% of input tokens').first().waitFor({ timeout: SLOW })
+      const breakdown = app.page.getByLabel('Breakdown dimension')
+      await breakdown.selectOption('kind')
+      await app.page.getByText('Moderation', { exact: true }).first().waitFor({ timeout: SLOW })
+    },
+    SLOW,
+  )
   test(
     'stacked chart bands use smooth curves instead of sharp peaks',
     async () => {

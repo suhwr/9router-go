@@ -110,6 +110,7 @@ export const NAV_GROUPS: NavGroup[] = [
           { kind: 'link', id: 'media-image', label: 'Text to Image', icon: 'brush' },
           { kind: 'link', id: 'media-tts', label: 'Text To Speech', icon: 'record_voice_over' },
           { kind: 'link', id: 'media-stt', label: 'Speech To Text', icon: 'mic' },
+          { kind: 'link', id: 'media-moderation', label: 'Moderation', icon: 'shield' },
           { kind: 'link', id: 'media-video', label: 'Video', icon: 'movie' },
           { kind: 'link', id: 'media-systemone', label: 'System One', icon: 'psychology' },
           { kind: 'link', id: 'media-web', label: 'Web Fetch & Search', icon: 'travel_explore' },

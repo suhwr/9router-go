@@ -2,7 +2,7 @@ import type { Combo } from '../api/client'
 import { getComboModels } from '../components/combos/types'
 
 /** Media combo kinds shown on the dedicated Media Combos page. */
-export const MEDIA_COMBO_KINDS = ['stt', 'tts', 'image', 'embedding', 'video', 'systemone'] as const
+export const MEDIA_COMBO_KINDS = ['stt', 'tts', 'image', 'embedding', 'moderation', 'video', 'systemone'] as const
 export type MediaComboKind = (typeof MEDIA_COMBO_KINDS)[number]
 
 export interface MediaComboKindMeta {
@@ -34,6 +34,13 @@ export const MEDIA_COMBO_KIND_META: Record<MediaComboKind, MediaComboKindMeta> =
     singular: 'Image',
     description: 'Ordered image-generation fallback chains.',
     icon: 'brush',
+  },
+  moderation: {
+    kind: 'moderation',
+    label: 'Moderation',
+    singular: 'Moderation',
+    description: 'Ordered content-moderation fallback chains.',
+    icon: 'shield',
   },
   embedding: {
     kind: 'embedding',

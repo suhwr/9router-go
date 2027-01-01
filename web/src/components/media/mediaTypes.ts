@@ -1,6 +1,6 @@
 import type { ProviderConnection } from '../../api/client'
 
-export type MediaKind = 'embedding' | 'image' | 'tts' | 'stt' | 'video' | 'systemone' | 'webSearch' | 'webFetch'
+export type MediaKind = 'embedding' | 'image' | 'tts' | 'stt' | 'moderation' | 'video' | 'systemone' | 'webSearch' | 'webFetch'
 
 export interface MediaKindInfo {
   kind: MediaKind
@@ -38,6 +38,13 @@ export const MEDIA_KIND_INFO: Record<MediaKind, MediaKindInfo> = {
     singular: 'Speech To Text',
     description: 'Speech recognition, audio transcription, and multilingual captioning endpoints.',
     emptyMessage: 'No speech-to-text providers found.',
+  },
+  moderation: {
+    kind: 'moderation',
+    title: 'Moderation Models & Providers',
+    singular: 'Moderation',
+    description: 'Content safety and policy classification models for text and multimodal moderation.',
+    emptyMessage: 'No moderation providers found.',
   },
   video: {
     kind: 'video',

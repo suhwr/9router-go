@@ -3,7 +3,6 @@ package media
 import (
 	"bytes"
 	"strings"
-	"time"
 
 	json "encoding/json/v2"
 	"fmt"
@@ -11,12 +10,11 @@ import (
 	"net/http"
 
 	"9router/proxy/internal/handlers/chat"
-	"9router/proxy/internal/handlers/shared"
 	"9router/proxy/internal/handlerutil"
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/models"
 	"9router/proxy/internal/providers"
-	"9router/proxy/internal/usagetracker"
+	"9router/proxy/internal/translator"
 )
 
 // MusicGenerationRequest is the request body for ElevenLabs music generation.
@@ -28,6 +26,7 @@ type MusicGenerationRequest struct {
 }
 
 func (h *MediaHandler) HandleAudioMusic(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(handlerutil.WithServiceKind(r.Context(), "tts"))
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "failed to read request body")
@@ -69,6 +68,11 @@ func (h *MediaHandler) HandleAudioMusic(w http.ResponseWriter, r *http.Request) 
 	// Reserve a non-empty lockModel for cooldown locks while passing req.Model
 	// to GetBestConnectionWithContext so model-less requests are not filtered out
 	// under StrictModelAssignment.
+	requested := req.Model
+	if strings.TrimSpace(requested) == "" {
+		requested = accessModel
+	}
+	r = r.WithContext(translator.WithRequestedModel(r.Context(), requested))
 	lockModel := req.Model
 	if lockModel == "" {
 		lockModel = "music"
@@ -119,7 +123,9 @@ func (h *MediaHandler) HandleAudioMusic(w http.ResponseWriter, r *http.Request) 
 		}
 		tried[conn.ID] = struct{}{}
 
+		h.trackMediaPending(r, provider, requested, conn.ID, true, false)
 		status, msg, retryable, ok := h.tryElevenLabsMusicConn(w, r, body, upstreamBody, &req, lockModel, conn, connData)
+		h.trackMediaPending(r, provider, requested, conn.ID, false, !ok)
 		if ok {
 			return
 		}
@@ -216,19 +222,11 @@ func (h *MediaHandler) tryElevenLabsMusicConn(
 		if !handlerutil.IsProbeContext(r.Context()) {
 			_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, lockModel)
 		}
-		h.ChatH.LogUsage(r.Context(), &shared.UsageLogInfo{
-			Provider:     "elevenlabs",
-			Model:        req.Model,
-			ConnectionID: conn.ID,
-			APIKey:       apiKey,
-			Endpoint:     "/v1/audio/music",
-		}, nil, 0, body, nil)
+		model := req.Model
+		if strings.TrimSpace(model) == "" {
+			model = lockModel
+		}
+		h.logMediaUsage(r, "elevenlabs", model, conn.ID, apiKey, "/v1/audio/music", 0, body)
 	}
-	usagetracker.GetTracker().PushRecent(usagetracker.RecentRequest{
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
-		Model:     req.Model,
-		Provider:  "elevenlabs",
-		Status:    "ok",
-	}, h.Repo)
 	return 0, "", false, true
 }

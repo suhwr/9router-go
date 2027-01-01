@@ -39,6 +39,7 @@
     embedding: 'Embedding',
     tts: 'Text To Speech',
     stt: 'Speech To Text',
+    moderation: 'Moderation',
     image: 'Text to Image',
     systemone: 'System One',
     webSearch: 'Web Search',
@@ -50,6 +51,7 @@
     embedding: '/dashboard/media-providers/embedding',
     tts: '/dashboard/media-providers/tts',
     stt: '/dashboard/media-providers/stt',
+    moderation: '/dashboard/media-providers/moderation',
     image: '/dashboard/media-providers/image',
     systemone: '/dashboard/media-providers/systemone',
     webSearch: '/dashboard/media-providers/web',
@@ -364,6 +366,9 @@
     if (kind === 'embedding') {
       return (provider as any).embeddingConfig || null
     }
+    if (kind === 'moderation') {
+      return { mode: 'chat-completions', defaultModel: mediaModels[0]?.id || provider.alias || provider.id }
+    }
     if (kind === 'systemone') {
       return (provider as any).systemoneConfig || null
     }
@@ -431,6 +436,8 @@
       exampleInput = 'audio.mp3'
     } else if (kind === 'embedding') {
       exampleInput = 'The quick brown fox jumps over the lazy dog'
+    } else if (kind === 'moderation') {
+      exampleInput = 'Hello, this is a moderation test.'
     } else if (kind === 'systemone') {
       exampleInput = 'My payments have failed for three days and I am losing sales. Please help now.'
     } else if (kind === 'webSearch') {
@@ -459,6 +466,7 @@
     if (kind === 'tts') return `${origin}/v1/audio/speech`
     if (kind === 'stt') return `${origin}/v1/audio/transcriptions`
     if (kind === 'embedding') return `${origin}/v1/embeddings`
+    if (kind === 'moderation') return `${origin}/v1/moderations`
     if (kind === 'systemone') return `${origin}/v1/systemone`
     if (kind === 'webSearch') return `${origin}/v1/search`
     return `${origin}/v1/web/fetch`
@@ -478,6 +486,9 @@
     }
     if (kind === 'embedding') {
       return `curl -X POST ${origin}/v1/embeddings \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer ${key}" \\\n  -d '{"model":"${qualifiedModel}","input":"${exampleInput || 'The quick brown fox jumps over the lazy dog'}"}'`
+    }
+    if (kind === 'moderation') {
+      return `curl -X POST ${origin}/v1/moderations \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer ${key}" \\\n  -d '{"model":"${qualifiedModel}","input":"${exampleInput || 'Hello, this is a moderation test.'}"}'`
     }
     if (kind === 'tts') {
       return `curl -X POST ${origin}/v1/audio/speech \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer ${key}" \\\n  -d '{"model":"${qualifiedModel}/${selectedVoice || 'alloy'}","input":"${exampleInput || 'Hello, this is a text to speech test.'}"}' \\\n  --output speech.mp3`
@@ -523,6 +534,7 @@
     if (kind === 'tts') return `// Audio generated (binary MP3)\n// Or response_format=json:\n{\n  "format": "mp3",\n  "audio": "//NExAANa..."\n}`
     if (kind === 'stt') return `{\n  "text": "Hello world..."\n}`
     if (kind === 'embedding') return `{\n  "object": "list",\n  "data": [{\n    "object": "embedding",\n    "index": 0,\n    "embedding": [0.002301, -0.019212, 0.004815, ...]\n  }],\n  "model": "${selectedModelId || 'default'}",\n  "usage": { "prompt_tokens": 9, "total_tokens": 9 }\n}`
+    if (kind === 'moderation') return `{\n  "id": "modr-1",\n  "model": "${selectedModelId || 'omni-moderation-latest'}",\n  "results": [{\n    "flagged": false,\n    "categories": { "violence": false },\n    "category_scores": { "violence": 0.0001 }\n  }]\n}`
     if (kind === 'systemone') return `{\n  "model": "${selectedModelId || 'jev-1.13'}",\n  "answers": {\n    "is_urgent": { "type": "noul", "noul": 0.99 }\n  },\n  "usage": { "input_tokens": 312, "output_tokens": 48 }\n}`
     if (kind === 'webSearch') return `{\n  "results": [\n    { "title": "Example Domain", "url": "https://example.com", "snippet": "Hello world..." }\n  ]\n}`
     return `{\n  "title": "Example Domain",\n  "text": "Hello world..."\n}`
@@ -600,6 +612,14 @@
       } else if (kind === 'embedding') {
         headers['Content-Type'] = 'application/json'
         res = await fetch('/v1/embeddings', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers,
+          body: JSON.stringify({ model: qualifiedModel, input: exampleInput })
+        })
+      } else if (kind === 'moderation') {
+        headers['Content-Type'] = 'application/json'
+        res = await fetch('/v1/moderations', {
           method: 'POST',
           credentials: 'same-origin',
           headers,
@@ -1073,7 +1093,7 @@
             {/if}
           </div>
         </div>
-      {:else if kind === 'embedding'}
+      {:else if kind === 'embedding' || kind === 'moderation'}
         <div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
           <span class="w-full text-xs font-medium text-text-muted sm:w-20 sm:shrink-0">Input</span>
           <div class="w-full min-w-0 flex-1 relative">
