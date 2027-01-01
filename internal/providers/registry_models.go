@@ -326,7 +326,7 @@ var ProviderModels = map[string][]string{
 	// Requesty serves 300+ models under provider/model ids; /v1/models is
 	// authoritative and passthroughModels accepts any model id on the account.
 	"nanogpt":  {"google/gemma-4-26b-a4b-it", "qwen/qwen3.7-flash", "qwen/qwen3.8-flash", "openai/gpt-6-luna", "anthropic/claude-sonnet-5.5", "deepseek/deepseek-v4.1-flash", "moonshotai/kimi-k2.6", "zai-org/glm-5.3-flash"},
-	"requesty": {"anthropic/claude-sonnet-4-5", "anthropic/claude-haiku-4-5", "openai/gpt-4o", "openai/gpt-4o-mini", "google/gemini-2.5-flash", "deepseek/deepseek-chat"},
+	"requesty": {"anthropic/claude-sonnet-4-5", "anthropic/claude-haiku-4-5", "openai/gpt-4o", "openai/gpt-4o-mini", "google/gemini-2.5-flash", "deepseek/deepseek-chat", "deepinfra/openai/whisper-large-v3", "deepinfra/openai/whisper-large-v3-turbo", "scaleway/whisper-large-v3"},
 }
 
 // ProviderModelKinds maps provider alias/ID → model id → service kind for the
@@ -895,6 +895,11 @@ var ProviderModelKinds = map[string]map[string]string{
 	"recraft": {
 		"recraftv2": "image",
 		"recraftv3": "image",
+	},
+	"requesty": {
+		"deepinfra/openai/whisper-large-v3":       "stt",
+		"deepinfra/openai/whisper-large-v3-turbo": "stt",
+		"scaleway/whisper-large-v3":               "stt",
 	},
 	"runway": {
 		"gen3a_turbo":      "video",

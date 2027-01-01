@@ -144,7 +144,7 @@ func isEngineAPIPath(method, path string) bool {
 // below them. The same routes also answer under /v1 and /v1beta.
 var enginePaths = []string{
 	"/audio", "/batches", "/changelog", "/chat/completions", "/embeddings", "/files",
-	"/images", "/mcp", "/me", "/messages", "/models", "/multimodal-embeddings", "/rerank",
+	"/images", "/mcp", "/me", "/messages", "/moderations", "/models", "/multimodal-embeddings", "/rerank",
 	"/responses", "/scrape", "/search", "/systemone", "/tags", "/videos", "/web/fetch",
 }
 

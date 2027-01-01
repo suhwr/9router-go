@@ -550,6 +550,7 @@ func TestRequireDashboardAuthRejectsExpiredApiKey(t *testing.T) {
 func TestIsEnginePath(t *testing.T) {
 	for path, want := range map[string]bool{
 		"/chat/completions": true, "/v1/chat/completions": true, "/v1/v1/models": true,
+		"/moderations": true, "/v1/moderations": true,
 		"/v1beta/models/gemini:generateContent": true, "/models/openai/gpt": true,
 		"/headroom/start": false, "/v1/headroom/extras": false, "/v1/api/settings": false,
 		"/cli-tools/all-statuses": false, "/modelsx": false, "/": false, "/v1/": false,

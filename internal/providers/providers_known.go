@@ -1457,10 +1457,12 @@ var KnownProviders = map[string]ProviderConfig{
 		AuthHeader: "Authorization",
 		AuthScheme: "bearer",
 	},
-	// Requesty (router.requesty.ai) is an OpenAI-compatible multi-provider LLM
-	// gateway with unified routing, prompt caching, and a live /v1/models feed.
+	// Requesty (router.requesty.ai) is an OpenAI-compatible multi-provider
+	// gateway with unified routing, prompt caching, a live /v1/models feed, and
+	// a separate /v1/audio/transcriptions endpoint for speech-to-text models.
 	"requesty": {
 		BaseURL:    "https://router.requesty.ai/v1/chat/completions",
+		STTURL:     "https://router.requesty.ai/v1/audio/transcriptions",
 		AuthHeader: "Authorization",
 		AuthScheme: "bearer",
 	},

@@ -72,6 +72,8 @@ func kindFromEndpoint(endpoint string) string {
 		return "webSearch"
 	case endpoint == "/v1/web/fetch" || endpoint == "/v1/scrape" || endpoint == "/scrape":
 		return "webFetch"
+	case endpoint == "/v1/moderations" || endpoint == "/moderations":
+		return "moderation"
 	default:
 		return "media"
 	}

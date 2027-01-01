@@ -346,6 +346,13 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			}
 
 			finalBody := handlerutil.UpdateModelInBody(body, subInfo.Model)
+			if isMultipartRequest(r) && model != "" && model != subInfo.Model {
+				if rebuilt, err := rewriteMultipartModelPart(body, r.Header.Get("Content-Type"), model, subInfo.Model); err == nil {
+					finalBody = rebuilt
+				} else {
+					log.Warn("media", "combo multipart model rewrite skipped", "endpoint", endpoint, "error", err)
+				}
+			}
 			if isVideoCreateEndpoint(endpoint) && isXAIVideoProvider(subInfo.Provider) {
 				finalBody = formatXAIVideoPayload(finalBody)
 			}

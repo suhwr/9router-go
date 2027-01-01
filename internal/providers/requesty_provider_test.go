@@ -1,6 +1,9 @@
 package providers
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestRequestyProvider_Config(t *testing.T) {
 	cfg, ok := KnownProviders["requesty"]
@@ -12,6 +15,9 @@ func TestRequestyProvider_Config(t *testing.T) {
 	}
 	if cfg.AuthHeader != "Authorization" || cfg.AuthScheme != "bearer" {
 		t.Errorf("requesty auth = %s/%s, want Authorization/bearer", cfg.AuthHeader, cfg.AuthScheme)
+	}
+	if cfg.STTURL != "https://router.requesty.ai/v1/audio/transcriptions" {
+		t.Errorf("requesty STTURL = %q, want https://router.requesty.ai/v1/audio/transcriptions", cfg.STTURL)
 	}
 }
 
@@ -35,6 +41,9 @@ func TestRequestyProvider_Registry(t *testing.T) {
 	if len(meta.ServiceKinds) == 0 {
 		t.Error("requesty must publish at least one service kind")
 	}
+	if !slices.Contains(meta.ServiceKinds, "stt") {
+		t.Errorf("requesty ServiceKinds = %v, want stt", meta.ServiceKinds)
+	}
 }
 
 func TestRequestyProvider_ModelsAndAlias(t *testing.T) {
@@ -46,6 +55,9 @@ func TestRequestyProvider_ModelsAndAlias(t *testing.T) {
 			"openai/gpt-4o",
 			"google/gemini-2.5-flash",
 			"deepseek/deepseek-chat",
+			"deepinfra/openai/whisper-large-v3",
+			"deepinfra/openai/whisper-large-v3-turbo",
+			"scaleway/whisper-large-v3",
 		} {
 			found := false
 			for _, m := range models {

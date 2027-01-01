@@ -124,6 +124,8 @@ func SetupRoutes(r interface {
 	r.Post("/audio/transcriptions", mediaH.HandleAudioTranscriptions)
 	r.Post("/audio/translations", mediaH.HandleAudioTranslations)
 	r.Post("/v1/audio/translations", mediaH.HandleAudioTranslations)
+	r.Post("/moderations", mediaH.HandleModerations)
+	r.Post("/v1/moderations", mediaH.HandleModerations)
 	r.Post("/audio/sound-generation", mediaH.HandleAudioSoundGeneration)
 	r.Post("/v1/audio/sound-generation", mediaH.HandleAudioSoundGeneration)
 	r.Post("/videos/generations", mediaH.HandleVideoGenerations)
