@@ -918,66 +918,98 @@ func (h *ChatHandler) tryForwardWithConnection(f forwardRequestParams) error {
 		}
 	}
 
-	if exec := resolveExecutor(provider, wireModel, providerCfg, claudeNative, upstreamClaude, connData); exec != nil {
-		execReq := &executor.Request{
-			Ctx:          ctx,
-			Client:       httpClient,
-			Config:       providerCfg,
-			Provider:     provider,
-			APIKey:       apiKey,
-			Body:         pipedBody,
-			IsStream:     isStream,
-			ConnectionID: connectionID,
-			AuthType:     authType,
-			APIKeyID: func() string {
-				if k := requestKeyFromContext(ctx); k != nil {
-					return k.ID
+	dispatch := func() {
+		if exec := resolveExecutor(provider, wireModel, providerCfg, claudeNative, upstreamClaude, connData); exec != nil {
+			execReq := &executor.Request{
+				Ctx:          ctx,
+				Client:       httpClient,
+				Config:       providerCfg,
+				Provider:     provider,
+				APIKey:       apiKey,
+				Body:         pipedBody,
+				IsStream:     isStream,
+				ConnectionID: connectionID,
+				AuthType:     authType,
+				APIKeyID: func() string {
+					if k := requestKeyFromContext(ctx); k != nil {
+						return k.ID
+					}
+					return ""
+				}(),
+				SessionID:            sessionID,
+				RateLimitMaxCooldown: rateLimitMaxCooldown,
+				ToolNameMap:          claudeToolMap,
+				ClaudeClient:         endpoint == "/v1/v1/messages" || endpoint == "/v1/messages",
+				TranslateResp:        translateResponse,
+				UpstreamClaude:       upstreamClaude && !claudeNative,
+				ResponseBuf:          &streamNoteWriter{w: &metrics.ResponseBuf, note: metrics.NoteOutput},
+				StartTime:            start,
+				TTFT:                 &metrics.TTFT,
+				ProxyURL:             subprocessProxyURL(connData),
+				WebSearch:            h.WebSearch,
+				WebFetch:             h.WebFetch,
+			}
+			if provider == "agy-acp" {
+				acpData := map[string]any{}
+				if connData != nil {
+					if raw, jerr := json.Marshal(connData); jerr == nil {
+						_ = json.Unmarshal(raw, &acpData)
+					}
 				}
-				return ""
-			}(),
-			SessionID:            sessionID,
-			RateLimitMaxCooldown: rateLimitMaxCooldown,
-			ToolNameMap:          claudeToolMap,
-			ClaudeClient:         endpoint == "/v1/v1/messages" || endpoint == "/v1/messages",
-			TranslateResp:        translateResponse,
-			UpstreamClaude:       upstreamClaude && !claudeNative,
-			ResponseBuf:          &streamNoteWriter{w: &metrics.ResponseBuf, note: metrics.NoteOutput},
-			StartTime:            start,
-			TTFT:                 &metrics.TTFT,
-			ProxyURL:             subprocessProxyURL(connData),
-			WebSearch:            h.WebSearch,
-			WebFetch:             h.WebFetch,
-		}
-		if provider == "agy-acp" {
-			acpData := map[string]any{}
-			if connData != nil {
-				if raw, jerr := json.Marshal(connData); jerr == nil {
-					_ = json.Unmarshal(raw, &acpData)
+				execReq.ACPCredentials = func(ctx context.Context, _ map[string]any, cid string) (string, string, time.Time, error) {
+					return h.resolveACPCredentials(ctx, acpData, cid)
 				}
 			}
-			execReq.ACPCredentials = func(ctx context.Context, _ map[string]any, cid string) (string, string, time.Time, error) {
-				return h.resolveACPCredentials(ctx, acpData, cid)
+			// client_id cloaking: hand the connection's providerSpecificData
+			// (fingerprintId) to executors that mimic an official client.
+			if connData != nil && len(connData.ProviderSpecificData) > 0 {
+				execReq.ConnData = connData.ProviderSpecificData
 			}
+			// Cross-process session coordination (e.g. Freebuff leases): nil
+			// when no repo (tests), so executors fall back to memory only.
+			if h.Repo != nil {
+				execReq.Leases = h.Repo
+			}
+			if provider == "autoclaw" && h.Repo != nil {
+				execReq.PersistCredentials = h.persistAutoclawCredentials
+			}
+			fwdErr = exec(w, execReq)
+			execReq.Release()
+		} else if providerCfg.IsGeminiNative() {
+			fwdErr = h.forwardGeminiNativeRequest(ctx, w, provider, providerCfg, apiKey, connectionID, pipedBody, isStream, translateResponse, metrics, httpClient, start)
+		} else {
+			fwdErr = h.forwardRequest(ctx, w, providerCfg, apiKey, pipedBody, isStream, translateResponse, metrics, httpClient, provider, upstreamClaude, claudeNative)
 		}
-		// client_id cloaking: hand the connection's providerSpecificData
-		// (fingerprintId) to executors that mimic an official client.
-		if connData != nil && len(connData.ProviderSpecificData) > 0 {
-			execReq.ConnData = connData.ProviderSpecificData
+	}
+	dispatch()
+
+	// A model that refuses part of the request (unsupported_capability,
+	// invalid_output_budget) refuses it on every connection, and failing over
+	// to another model is not what the operator asked for: serve the same model
+	// with the offending fields removed. Each step removes more; the refusal is
+	// answered before any byte reaches the client, so the replay is clean.
+	if !claudeNative && !upstreamClaude {
+		for step := 1; step <= maxCapabilityDegradeSteps; step++ {
+			var rej *upstreamError
+			if !errors.As(fwdErr, &rej) {
+				break
+			}
+			kind := capabilityRejection(rej.StatusCode, rej.Body)
+			if kind == "" {
+				break
+			}
+			next := degradeChatBody(pipedBody, kind, step)
+			if next == nil && kind == "capability" && step == 1 {
+				next = degradeChatBody(pipedBody, kind, 2)
+			}
+			if next == nil {
+				break
+			}
+			log.Info("fallback", "upstream refused a capability, retrying same model degraded",
+				"provider", provider, "model", model, "kind", kind, "step", step)
+			pipedBody = next
+			dispatch()
 		}
-		// Cross-process session coordination (e.g. Freebuff leases): nil
-		// when no repo (tests), so executors fall back to memory only.
-		if h.Repo != nil {
-			execReq.Leases = h.Repo
-		}
-		if provider == "autoclaw" && h.Repo != nil {
-			execReq.PersistCredentials = h.persistAutoclawCredentials
-		}
-		fwdErr = exec(w, execReq)
-		execReq.Release()
-	} else if providerCfg.IsGeminiNative() {
-		fwdErr = h.forwardGeminiNativeRequest(ctx, w, provider, providerCfg, apiKey, connectionID, pipedBody, isStream, translateResponse, metrics, httpClient, start)
-	} else {
-		fwdErr = h.forwardRequest(ctx, w, providerCfg, apiKey, pipedBody, isStream, translateResponse, metrics, httpClient, provider, upstreamClaude, claudeNative)
 	}
 
 	// A tap that cut the stream must win over whatever the dispatch returned:

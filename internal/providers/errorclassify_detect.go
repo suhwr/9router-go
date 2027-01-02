@@ -266,6 +266,12 @@ var ModelFitErrorPatterns = []string{
 	"image input not supported",
 	"images are not supported",
 	"does not accept images",
+	// A model that lacks a capability the request needs (tools, reasoning,
+	// vision) or caps output below the requested max_tokens refuses it the same
+	// way on every connection, so the combo must advance to the next member.
+	// Weize spells these as typed codes with a generic message.
+	"unsupported_capability",
+	"invalid_output_budget",
 }
 
 // ModelFitStatusCodes are the statuses an upstream uses to reject an oversized

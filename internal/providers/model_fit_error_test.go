@@ -36,6 +36,18 @@ func TestIsModelFitError(t *testing.T) {
 			want:       true,
 		},
 		{
+			name:       "weize unsupported_capability 422",
+			statusCode: http.StatusUnprocessableEntity,
+			body:       `{"error":{"code":"unsupported_capability","message":"unsupported capability","type":"invalid_request_error"}}`,
+			want:       true,
+		},
+		{
+			name:       "weize invalid_output_budget 400",
+			statusCode: http.StatusBadRequest,
+			body:       `{"error":{"code":"invalid_output_budget","message":"invalid output budget","type":"invalid_request_error"}}`,
+			want:       true,
+		},
+		{
 			name:       "case and prose do not matter",
 			statusCode: http.StatusBadRequest,
 			body:       `{"error":{"message":"Please reduce the length of the messages."}}`,
