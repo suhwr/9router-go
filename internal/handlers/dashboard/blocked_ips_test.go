@@ -6,11 +6,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"9router/proxy/internal/db"
+	"9router/proxy/internal/middleware"
 )
 
 func TestHandleBlockedIPsRoutes(t *testing.T) {
+	middleware.DefaultAutoBan().Reset()
+	t.Cleanup(middleware.DefaultAutoBan().Reset)
+
 	repo, cleanup := setupTestDB(t)
 	defer cleanup()
 	h := NewDashboardHandler(repo)
@@ -47,7 +52,10 @@ func TestHandleBlockedIPsRoutes(t *testing.T) {
 		t.Errorf("created entry = %+v, want ip=203.0.113.19 country=US reason=scraping", created)
 	}
 
-	// List contains exactly the blocked IP.
+	// Also seed an active auto-ban and verify GET /api/blocked-ips surfaces
+	// both manual and autoban entries with their source populated.
+	middleware.DefaultAutoBan().RecordLoginLockout("198.51.100.44", time.Now())
+
 	req3 := httptest.NewRequest(http.MethodGet, "/api/blocked-ips", nil)
 	rec3 := httptest.NewRecorder()
 	h.HandleListBlockedIPs(rec3, req3)
@@ -60,8 +68,18 @@ func TestHandleBlockedIPsRoutes(t *testing.T) {
 	if err := json.Unmarshal(rec3.Body.Bytes(), &listed); err != nil {
 		t.Fatalf("decode list: %v", err)
 	}
-	if len(listed.Blocked) != 1 || listed.Blocked[0].IP != "203.0.113.19" {
-		t.Errorf("list = %+v, want one entry 203.0.113.19", listed.Blocked)
+	if len(listed.Blocked) != 2 {
+		t.Fatalf("list = %+v, want 2 entries (1 manual + 1 autoban)", listed.Blocked)
+	}
+	byIP := map[string]db.BlockedIPEntry{}
+	for _, e := range listed.Blocked {
+		byIP[e.IP] = e
+	}
+	if byIP["203.0.113.19"].Source != "manual" {
+		t.Errorf("manual entry source = %q, want manual", byIP["203.0.113.19"].Source)
+	}
+	if byIP["198.51.100.44"].Source != "autoban" || byIP["198.51.100.44"].ExpiresAt == "" {
+		t.Errorf("autoban entry = %+v, want source=autoban with expiresAt", byIP["198.51.100.44"])
 	}
 
 	// Unblock IP: the response names the canonical IP that was removed.
@@ -79,5 +97,16 @@ func TestHandleBlockedIPsRoutes(t *testing.T) {
 	}
 	if unblocked.Unblocked != "203.0.113.19" {
 		t.Errorf("unblocked = %q, want 203.0.113.19", unblocked.Unblocked)
+	}
+
+	// DELETE ?all=true clears remaining auto-bans as well.
+	req5 := httptest.NewRequest(http.MethodDelete, "/api/blocked-ips?all=true", nil)
+	rec5 := httptest.NewRecorder()
+	h.HandleUnblockIP(rec5, req5)
+	if rec5.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/blocked-ips?all=true got %d, want 200: %s", rec5.Code, rec5.Body.String())
+	}
+	if middleware.DefaultAutoBan().IsBanned("198.51.100.44", time.Now()) {
+		t.Fatal("expected ?all=true to clear auto-ban")
 	}
 }

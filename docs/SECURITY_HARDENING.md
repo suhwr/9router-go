@@ -28,6 +28,10 @@ Limits worth knowing:
   cases, guardrail findings, and the configuration files other programs read
   (CLI tools, agy, opencode, the MITM certificate key). They are readable by the
   service user only.
+- Client gateway API keys are stored hash-only (`lookupHash` + Argon2id
+  `keyHash`) and never written back in plaintext once created or rotated.
+  A raw database copy therefore does not expose client secrets; keep backups
+  protected anyway because they contain operational metadata and sealed rows.
 
 ## What the web interface gives away
 
@@ -78,6 +82,29 @@ SSO admits nobody until `Settings > Single Sign-On > Allowed users` lists them:
 an address, a domain (`@example.com`), or a provider account id (`sub:...`).
 Everyone listed administers the gateway.
 
+## Reverse proxy & client IP trust
+
+When a reverse proxy (Caddy, Nginx, Traefik, or Cloudflare) stands in front of
+`9router-go`, you **must** configure `TRUSTED_PROXIES` (or `TRUST_PROXY=true`
+for a local loopback proxy, plus `TRUST_CLOUDFLARE=true` behind Cloudflare).
+Without proxy trust, all forwarded traffic shares `127.0.0.1`, which collapses
+per-IP login lockouts, per-IP rate limits, and automatic IP bans into one
+shared bucket.
+
+Example systemd user drop-in (`~/.config/systemd/user/9router.service.d/client-ip.conf`):
+
+```ini
+[Service]
+Environment=TRUSTED_PROXIES=127.0.0.1/32,::1/128
+Environment=TRUST_CLOUDFLARE=true
+```
+
+Reload and restart after adding the drop-in:
+
+```sh
+systemctl --user daemon-reload && systemctl --user restart 9router
+```
+
 ## Commands for the machine's owner
 
 Run these on the machine itself, as the user that runs the gateway.
@@ -86,6 +113,7 @@ Run these on the machine itself, as the user that runs the gateway.
 |---|---|
 | `9router-go reset-password` | prints a new password (or reads yours with `--stdin`) and ends every session |
 | `9router-go disable-totp` | lost authenticator, or damaged authenticator data |
+| `9router-go unban [ip\|--all]` | list active manual/auto IP bans, lift one IP/CIDR/`loopback`, or clear all bans without waiting for expiry |
 | `9router-go allow-web-changes` | permit the changes above for 15 minutes (`--minutes`, at most 60; `--stop` ends it) |
 | `9router-go rotate-key --env-file <file>` | replace the master key. Stop the gateway first and name the file that sets `ROUTER_MASTER_KEY`; without one the key in the data directory is replaced |
 | `9router-go open-backup <file> <output>` | decrypt a backup with the master key |

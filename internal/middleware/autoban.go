@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"9router/proxy/internal/auth"
 )
 
 const (
@@ -66,11 +68,17 @@ func (b *AutoBan) Reset() {
 
 // autoBanKey normalizes an IP address for ban bucketing. Non-loopback IPv6
 // addresses collapse to their /64 prefix so host-bit rotation inside a /64
-// cannot evade a temporary ban. Loopback and invalid addresses return "".
+// cannot evade a temporary ban. When proxy trust is configured, loopback
+// addresses stay exempt (""); when proxy trust is empty, loopback collapses to
+// a stable "loopback" key so brute-force/scanning bursts still trigger an
+// active ban entry instead of leaving autoban inert.
 func autoBanKey(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "unknown" {
 		return ""
+	}
+	if raw == "loopback" {
+		return "loopback"
 	}
 	if strings.Contains(raw, "/") {
 		p, err := netip.ParsePrefix(raw)
@@ -78,6 +86,9 @@ func autoBanKey(raw string) string {
 			return ""
 		}
 		if p.Addr().Unmap().IsLoopback() {
+			if !auth.HasTrustedProxy() {
+				return "loopback"
+			}
 			return ""
 		}
 		return p.Masked().String()
@@ -88,6 +99,9 @@ func autoBanKey(raw string) string {
 	}
 	addr = addr.Unmap()
 	if addr.IsLoopback() {
+		if !auth.HasTrustedProxy() {
+			return "loopback"
+		}
 		return ""
 	}
 	if addr.Is6() {
@@ -209,23 +223,36 @@ func (b *AutoBan) RecordUnauthorized(ip string, now time.Time) bool {
 	return false
 }
 
-// IsBanned reports whether ip (or its IPv6 /64 prefix) currently holds an
-// active temporary ban.
-func (b *AutoBan) IsBanned(ip string, now time.Time) bool {
+// Lookup returns the active temporary ban entry for ip (or its IPv6 /64 prefix).
+func (b *AutoBan) Lookup(ip string, now time.Time) (AutoBanEntry, bool) {
 	key := autoBanKey(ip)
 	if key == "" {
-		return false
+		return AutoBanEntry{}, false
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	rec, ok := b.records[key]
-	if !ok {
-		return false
+	if !ok || rec.expiresAt.IsZero() || !now.Before(rec.expiresAt) {
+		return AutoBanEntry{}, false
 	}
-	return !rec.expiresAt.IsZero() && now.Before(rec.expiresAt)
+	return AutoBanEntry{
+		Key:       rec.key,
+		IP:        rec.lastIP,
+		Reason:    rec.reason,
+		Strikes:   rec.strikes,
+		BannedAt:  rec.bannedAt.UTC(),
+		ExpiresAt: rec.expiresAt.UTC(),
+	}, true
 }
 
-// Unban lifts any active auto-ban for an IP or IPv6 /64 prefix.
+// IsBanned reports whether ip (or its IPv6 /64 prefix) currently holds an
+// active temporary ban.
+func (b *AutoBan) IsBanned(ip string, now time.Time) bool {
+	_, ok := b.Lookup(ip, now)
+	return ok
+}
+
+// Unban lifts any active auto-ban for an IP, IPv6 /64 prefix, or "loopback".
 func (b *AutoBan) Unban(raw string) bool {
 	key := autoBanKey(raw)
 	if key == "" {
@@ -238,6 +265,20 @@ func (b *AutoBan) Unban(raw string) bool {
 	}
 	delete(b.records, key)
 	return true
+}
+
+// ClearAll lifts every active auto-ban and returns how many active bans were removed.
+func (b *AutoBan) ClearAll(now time.Time) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, r := range b.records {
+		if !r.expiresAt.IsZero() && now.Before(r.expiresAt) {
+			n++
+		}
+	}
+	clear(b.records)
+	return n
 }
 
 // List returns all currently active auto-bans, newest first.

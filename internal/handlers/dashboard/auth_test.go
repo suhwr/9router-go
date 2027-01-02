@@ -116,11 +116,16 @@ func TestHandleAuthStatus_SessionRoundTrip(t *testing.T) {
 	if status["authenticated"] != false {
 		t.Errorf("expected authenticated false, got %v", status["authenticated"])
 	}
-	if status["hasPassword"] != true {
-		t.Errorf("expected hasPassword true, got %v", status["hasPassword"])
+	if status["needsSetup"] != false {
+		t.Errorf("expected needsSetup false once password stored, got %v", status["needsSetup"])
+	}
+	for _, hidden := range []string{"hasPassword", "initialPasswordSet", "authMode", "requestIsLocal", "appTagline", "footerText"} {
+		if _, leaked := status[hidden]; leaked {
+			t.Errorf("anonymous /api/auth/status leaked post-auth field %q = %v", hidden, status[hidden])
+		}
 	}
 
-	// With the login cookie, the same endpoint reports authenticated.
+	// With the login cookie, the same endpoint reports authenticated and full details.
 	login := postLogin(t, h, "s3cret-pass")
 	req := httptest.NewRequest(http.MethodGet, "/api/auth/status", nil)
 	for _, c := range login.Result().Cookies() {
@@ -128,9 +133,16 @@ func TestHandleAuthStatus_SessionRoundTrip(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	h.HandleAuthStatus(rec, req)
+	status = map[string]any{}
 	_ = json.Unmarshal(rec.Body.Bytes(), &status)
 	if status["authenticated"] != true {
 		t.Errorf("expected authenticated true with cookie, got %v", status["authenticated"])
+	}
+	if status["hasPassword"] != true {
+		t.Errorf("expected authenticated status hasPassword true, got %v", status["hasPassword"])
+	}
+	if status["authMode"] != "password" {
+		t.Errorf("expected authenticated status authMode password, got %v", status["authMode"])
 	}
 }
 

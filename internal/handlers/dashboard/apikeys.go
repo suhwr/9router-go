@@ -19,7 +19,8 @@ import (
 func (h *DashboardHandler) HandleGetApiKeys(w http.ResponseWriter, r *http.Request) {
 	keys, err := h.Repo.GetApiKeys()
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+		log.Error("apikeys", "list api keys failed", "error", err)
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "failed to load api keys")
 		return
 	}
 	// Access is a second table, so it is read in one query for the whole list
@@ -82,7 +83,7 @@ func (h *DashboardHandler) HandleGetApiKeys(w http.ResponseWriter, r *http.Reque
 			// the gate enforces and what an operator reading the list means by
 			// "what may this key call".
 			"access": access,
-			"id":     k.ID, "key": "", "keyDisplay": apiKeyDisplay(k), "name": k.Name,
+			"id":       k.ID, "key": "", "keyDisplay": apiKeyDisplay(k), "hashOnly": db.IsHashedKeyRow(k), "name": k.Name,
 			"machineId": k.MachineID, "isActive": k.IsActive, "createdAt": k.CreatedAt,
 			// The governance columns belong in the list, not only behind a
 			// per-key fetch: the dashboard has to tell a constrained key from
@@ -277,7 +278,8 @@ func (h *DashboardHandler) HandleCreateApiKey(w http.ResponseWriter, r *http.Req
 		BudgetPeriod: req.BudgetPeriod,
 	}
 	if err := h.Repo.CreateApiKeyWithLimits(r.Context(), params); err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+		log.Error("apikeys", "create api key failed", "error", err)
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "failed to create api key")
 		return
 	}
 
@@ -296,7 +298,8 @@ func (h *DashboardHandler) HandleRotateApiKey(w http.ResponseWriter, r *http.Req
 	}
 	existing, err := h.Repo.GetApiKeyByID(id)
 	if err != nil {
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+		log.Error("apikeys", "rotate: lookup api key failed", "error", err, "apiKeyId", id)
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "failed to load api key")
 		return
 	}
 	if existing == nil {
@@ -310,7 +313,7 @@ func (h *DashboardHandler) HandleRotateApiKey(w http.ResponseWriter, r *http.Req
 	plaintext := "sk-" + strings.ReplaceAll(uuid.New().String(), "-", "")
 	if err := h.Repo.RotateApiKeySecret(id, plaintext, keikey.Mask(plaintext)); err != nil {
 		log.Error("apikeys", "rotate: store secret failed", "error", err)
-		handlerutil.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+		handlerutil.WriteJSONError(w, http.StatusInternalServerError, "failed to rotate api key")
 		return
 	}
 	// The old key is live in the auth cache for its TTL; without this the

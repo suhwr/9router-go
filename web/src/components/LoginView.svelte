@@ -25,6 +25,9 @@
   let hasPassword = $state<boolean | null>(null)
   let authMode = $state('password')
   let ssoType = $state('oidc')
+  let passwordDisabled = $state<boolean | null>(null)
+  let serverOidcAvailable = $state<boolean | null>(null)
+  let serverSamlAvailable = $state<boolean | null>(null)
   let oidcConfigured = $state(false)
   let oidcLoginLabel = $state('Sign in with OIDC')
   let samlConfigured = $state(false)
@@ -104,24 +107,22 @@
           }
           return
         }
-        hasPassword = !!data.hasPassword
+        firstRun =
+          typeof data.needsSetup === 'boolean'
+            ? data.needsSetup
+            : !data.hasPassword &&
+              data.initialPasswordSet !== true &&
+              data.requestIsLocal === true &&
+              data.requireLogin !== false
+        hasPassword = typeof data.hasPassword === 'boolean' ? data.hasPassword : !firstRun
         // Resume the 2FA step if the browser tab was killed/reloaded while
         // the user switched to their authenticator app on a low-end phone.
         if (data.totpPending === true) {
           totpRequired = true
         }
-        // The wizard applies only on a fresh install opened from the machine
-        // itself: no stored hash, no INITIAL_PASSWORD, loopback peer. A remote
-        // browser on a fresh install sees the normal login (the server refuses
-        // its setup POST anyway), so hiding the form would lock the operator
-        // out entirely.
-        firstRun =
-          !data.hasPassword &&
-          data.initialPasswordSet !== true &&
-          data.requestIsLocal === true &&
-          // A gateway whose operator turned the login requirement off is
-          // configured, not unfinished: showing the wizard would re-enable it.
-          data.requireLogin !== false
+        if (typeof data.passwordDisabled === 'boolean') passwordDisabled = data.passwordDisabled
+        if (typeof data.oidcAvailable === 'boolean') serverOidcAvailable = data.oidcAvailable
+        if (typeof data.samlAvailable === 'boolean') serverSamlAvailable = data.samlAvailable
         authMode = data.authMode || 'password'
         ssoType = data.ssoType || 'oidc'
         oidcConfigured = data.oidcConfigured === true
@@ -375,10 +376,16 @@
 
   const isSsoEnabled = $derived(['sso', 'oidc', 'saml', 'both'].includes(authMode))
   const activeSsoType = $derived(ssoType || (authMode === 'saml' ? 'saml' : 'oidc'))
-  const samlAvailable = $derived(isSsoEnabled && activeSsoType === 'saml' && samlConfigured)
-  const oidcAvailable = $derived(isSsoEnabled && activeSsoType === 'oidc' && oidcConfigured)
+  const samlAvailable = $derived(
+    serverSamlAvailable !== null ? serverSamlAvailable : isSsoEnabled && activeSsoType === 'saml' && samlConfigured
+  )
+  const oidcAvailable = $derived(
+    serverOidcAvailable !== null ? serverOidcAvailable : isSsoEnabled && activeSsoType === 'oidc' && oidcConfigured
+  )
   const ssoAvailable = $derived(samlAvailable || oidcAvailable)
-  const passwordAvailable = $derived(authMode === 'password' || authMode === 'both' || !ssoAvailable)
+  const passwordAvailable = $derived(
+    passwordDisabled !== null ? !passwordDisabled : authMode === 'password' || authMode === 'both' || !ssoAvailable
+  )
 </script>
 
 <div class="min-h-screen flex items-center justify-center bg-bg p-4 relative overflow-hidden">

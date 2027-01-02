@@ -200,6 +200,12 @@ func proxyTrustFromEnv() (trusted []netip.Prefix, trustCloudflare bool) {
 	return trusted, strings.EqualFold(strings.TrimSpace(os.Getenv("TRUST_CLOUDFLARE")), "true")
 }
 
+// HasTrustedProxy reports whether TRUST_PROXY or TRUSTED_PROXIES is configured.
+func HasTrustedProxy() bool {
+	trusted, _ := proxyTrustFromEnv()
+	return len(trusted) > 0
+}
+
 // RequestIsFromTrustedProxy reports whether the direct socket peer of r is
 // listed in TRUSTED_PROXIES (or is on this machine when
 // TRUST_PROXY=true). Only then may X-Forwarded-* headers be trusted.
@@ -286,16 +292,13 @@ func ClientCountry(r *http.Request) string {
 }
 
 // LoginClientKey is the bucket that counts wrong passwords for this request.
-// Visitors behind a proxy nobody configured all carry the proxy's address, so
-// they share a bucket of their own: their guesses must not lock out the owner
-// who signs in on this machine. Non-loopback IPv6 addresses are normalized to
+// It depends strictly on the resolved client IP (never on the mere presence of
+// an untrusted X-Forwarded-For header, so toggling headers cannot split or
+// double the lockout budget). Non-loopback IPv6 addresses are normalized to
 // their /64 prefix so rotating host bits inside a single /64 cannot evade the
 // login lockout.
 func LoginClientKey(r *http.Request) string {
 	ip := LoginClientIP(r)
-	if HidesClientBehindProxy(r, ip) {
-		return "proxy " + ip
-	}
 	if addr, err := netip.ParseAddr(ip); err == nil {
 		addr = addr.Unmap()
 		if addr.Is6() && !addr.IsLoopback() {

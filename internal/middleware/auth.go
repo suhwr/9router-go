@@ -143,12 +143,10 @@ func authenticateApiKey(ctx context.Context, repo *db.Repo, lookup, plaintext st
 	return &cp, nil
 }
 
-// resolveApiKey finds the row for an incoming key. Since issue #199 the
-// plaintext column is the primary path again, matching upstream; the argon2id
-// lookup remains only so a row created under F-6 keeps authenticating after the
-// upgrade. There is no self-heal in either direction: rewriting a row would
-// destroy the one property the dashboard now depends on, which is that the
-// secret can be read back.
+// resolveApiKey finds the row for an incoming client API key. All newly
+// created, imported, and rotated keys are stored hash-only (lookupHash +
+// argon2id keyHash), so the indexed lookupHash query runs first, with a legacy
+// fallback to GetApiKeyByKeyContext for any pre-migration plaintext rows.
 func resolveApiKey(ctx context.Context, repo *db.Repo, lookup, plaintext string) (*models.APIKey, bool, error) {
 	if cached, ok := keikey.DefaultAuthCache().Get(lookup); ok {
 		if k, ok := cached.(*models.APIKey); ok && k != nil {
@@ -156,15 +154,14 @@ func resolveApiKey(ctx context.Context, repo *db.Repo, lookup, plaintext string)
 			return &cp, true, nil
 		}
 	}
-	apiKey, err := repo.GetApiKeyByKeyContext(ctx, plaintext)
-	if err != nil || apiKey == nil {
-		if err != nil {
-			return nil, false, err
-		}
+	if lookup != "" {
 		k, err := repo.FindApiKeyByLookupContext(ctx, lookup)
-		return k, false, err
+		if err != nil || k != nil {
+			return k, false, err
+		}
 	}
-	return apiKey, false, nil
+	apiKey, err := repo.GetApiKeyByKeyContext(ctx, plaintext)
+	return apiKey, false, err
 }
 
 func verifyApiKey(plaintext string, apiKey *models.APIKey) bool {

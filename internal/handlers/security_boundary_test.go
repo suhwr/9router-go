@@ -47,6 +47,8 @@ var publicRoutes = map[string]bool{
 	"/uploads/*":                  true,
 	"/health":                     true,
 	"/api/health":                 true,
+	"/robots.txt":                 true,
+	"/.well-known/security.txt":   true,
 	"/version":                    true,
 	"/api/version":                true,
 	"/api/hello":                  true,

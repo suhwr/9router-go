@@ -17,6 +17,7 @@ import (
 	"9router/proxy/internal/auth"
 	"9router/proxy/internal/db"
 	"9router/proxy/internal/handlerutil"
+	"9router/proxy/internal/keikey"
 	"9router/proxy/internal/log"
 	"9router/proxy/internal/outboundproxy"
 	"9router/proxy/internal/vault"
@@ -668,19 +669,32 @@ func (h *DashboardHandler) importDatabase(ctx context.Context, payload map[strin
 			return nil, fmt.Errorf("api key %s has no key value", keyID)
 		}
 		storedKey, lookupHash := db.StoredKeyParts(secret)
+		keyHash, _ := k["keyHash"].(string)
+		if keyHash == "" && !strings.HasPrefix(secret, handlerutil.HashedKeyPrefix) {
+			hashed, hashErr := keikey.Hash(secret)
+			if hashErr != nil {
+				return nil, fmt.Errorf("hash api key %s: %w", keyID, hashErr)
+			}
+			keyHash = hashed
+		}
+		keyDisplay, _ := k["keyDisplay"].(string)
+		if keyDisplay == "" && !strings.HasPrefix(secret, handlerutil.HashedKeyPrefix) {
+			keyDisplay = keikey.Mask(secret)
+		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO apiKeys(id, key, lookupHash, name, note, machineId, isActive, createdAt,
+			`INSERT INTO apiKeys(id, key, lookupHash, keyHash, keyDisplay, name, note, machineId, isActive, createdAt,
 			        rateLimitRPM, rateLimitTPM, rateLimitConcurrency, tokenQuota, queueTimeoutMs,
 			        limitMicros, limitTokens, budgetPeriod, alertPct, hardCutoff)
-			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(id) DO UPDATE SET
-			 key=excluded.key, lookupHash=excluded.lookupHash, name=excluded.name, note=excluded.note, machineId=excluded.machineId, isActive=excluded.isActive,
+			 key=excluded.key, lookupHash=excluded.lookupHash, keyHash=excluded.keyHash, keyDisplay=excluded.keyDisplay,
+			 name=excluded.name, note=excluded.note, machineId=excluded.machineId, isActive=excluded.isActive,
 			 createdAt=excluded.createdAt, rateLimitRPM=excluded.rateLimitRPM, rateLimitTPM=excluded.rateLimitTPM,
 			 rateLimitConcurrency=excluded.rateLimitConcurrency, tokenQuota=excluded.tokenQuota,
 			 queueTimeoutMs=excluded.queueTimeoutMs, limitMicros=excluded.limitMicros,
 			 limitTokens=excluded.limitTokens, budgetPeriod=excluded.budgetPeriod,
 			 alertPct=excluded.alertPct, hardCutoff=excluded.hardCutoff`,
-			k["id"], storedKey, lookupHash, stringDefault(k["name"], nil), stringDefault(k["note"], nil), stringDefault(k["machineId"], nil),
+			k["id"], storedKey, lookupHash, stringDefault(keyHash, nil), stringDefault(keyDisplay, nil), stringDefault(k["name"], nil), stringDefault(k["note"], nil), stringDefault(k["machineId"], nil),
 			boolValue(k["isActive"]), stringDefault(k["createdAt"], nowISO()),
 			// A restored key must come back with the limits it had: a backup
 			// that silently lifted every rate limit and token quota would turn

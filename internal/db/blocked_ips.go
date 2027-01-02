@@ -20,6 +20,8 @@ type BlockedIPEntry struct {
 	BlockedAt string `json:"blockedAt"`
 	Reason    string `json:"reason"`
 	BlockedBy string `json:"blockedBy"`
+	Source    string `json:"source,omitempty"`
+	ExpiresAt string `json:"expiresAt,omitempty"`
 }
 
 func normalizeBlockedIP(raw string) (string, error) {
@@ -115,6 +117,22 @@ func (r *Repo) UnblockIP(ip string) error {
 	}
 	r.invalidateBlockedIPCache()
 	return nil
+}
+
+// UnblockAllIPs removes every manual entry from the blocked-IP blacklist and
+// returns how many rows were removed.
+func (r *Repo) UnblockAllIPs() (int, error) {
+	entries, err := r.ListBlockedIPs()
+	if err != nil {
+		return 0, err
+	}
+	for _, e := range entries {
+		if err := r.DeleteKV(ScopeBlockedIPs, e.IP); err != nil {
+			return 0, err
+		}
+	}
+	r.invalidateBlockedIPCache()
+	return len(entries), nil
 }
 
 func (r *Repo) IsIPBlocked(ip string) (bool, error) {

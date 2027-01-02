@@ -140,6 +140,7 @@ func buildApp(self string) *cli.App {
 			openBackupCommand(),
 			allowWebChangesCommand(),
 			rotateKeyCommand(),
+			unbanCommand(),
 			{
 				Name:  "version",
 				Usage: "Display version details and check for updates",

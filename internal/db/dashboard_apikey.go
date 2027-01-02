@@ -69,9 +69,11 @@ func (r *Repo) CreateApiKeyWithLimits(ctx context.Context, p CreateApiKeyParams)
 	}
 	var keyHash string
 	if p.Key != "" && !strings.HasPrefix(p.Key, hashedKeyPrefix) {
-		if h, hashErr := keikey.Hash(p.Key); hashErr == nil {
-			keyHash = h
+		h, hashErr := keikey.Hash(p.Key)
+		if hashErr != nil {
+			return fmt.Errorf("hash api key %s: %w", p.ID, hashErr)
 		}
+		keyHash = h
 	}
 
 	tx, err := r.db.BeginTx(ctx, nil)

@@ -144,6 +144,7 @@ func mountOAuthRoutes(r interface {
 // the gateway from building a second handler for the scheduler — see the
 // warning on SetupRoutes about the two PersistentStores.
 func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.ChatHandler {
+	r.Use(middleware.HeadToGet)
 	// Public (unauthenticated) endpoints
 	healthH := func(w http.ResponseWriter, r *http.Request) {
 		// The browser probes this endpoint from the dashboard's tunnel and
@@ -174,6 +175,23 @@ func SetupServerRouter(r chi.Router, repo *db.Repo, ts *TokenSaverConfig) *chat.
 	// Upstream serves the same answer under /api as well, and an older
 	// dashboard build polls that path.
 	r.Get("/api/health", healthH)
+	r.Get("/robots.txt", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(constants.HeaderContentType, "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte("User-agent: *\nDisallow: /api/\nDisallow: /v1/\nDisallow: /v1beta/\nDisallow: /admin/\nDisallow: /dashboard/\nDisallow: /debug/\nAllow: /.well-known/security.txt\n"))
+	})
+	r.Get("/.well-known/security.txt", func(w http.ResponseWriter, r *http.Request) {
+		contact := strings.TrimSpace(os.Getenv("SECURITY_TXT_CONTACT"))
+		if contact == "" {
+			contact = "https://github.com/suhwr/9router-go/security/advisories/new"
+		}
+		policy := strings.TrimSpace(os.Getenv("SECURITY_TXT_POLICY"))
+		if policy == "" {
+			policy = "https://github.com/suhwr/9router-go/blob/main/SECURITY.md"
+		}
+		expires := time.Now().UTC().AddDate(1, 0, 0).Format(time.RFC3339)
+		w.Header().Set(constants.HeaderContentType, "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte("Contact: " + contact + "\nExpires: " + expires + "\nPreferred-Languages: en, id\nPolicy: " + policy + "\n"))
+	})
 	// Preflights live here, not in the API-key group: an OPTIONS request never
 	// carries credentials, so answering it behind RequireApiKey would 401 and
 	// the browser would never send the real request. Registered per path rather

@@ -28,16 +28,22 @@ var personalModeHiddenNav = []string{"plans", "jailbreak"}
 
 func (h *DashboardHandler) HandleGetSetup(w http.ResponseWriter, r *http.Request) {
 	raw := settingsOrEmpty(h)
+	completed := setupCompleted(raw)
+	isLocal := nodeRequestIsLocal(r)
+	available := !completed && isLocal
 	noStore(w)
-	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
-		// The wizard applies only while setup is incomplete: no stored hash,
-		// no INITIAL_PASSWORD, and no "skip" recorded. Aligns with the POST
-		// gate below, so the form never offers itself when the server would
-		// refuse it.
-		"status":         !setupCompleted(raw),
-		"databaseType":   string(db.CurrentEngine()),
-		"requestIsLocal": nodeRequestIsLocal(r),
-	})
+	out := map[string]any{
+		// Aligns strictly with HandlePostSetup's rejection branches: status is
+		// true if and only if setup is incomplete AND this request came from
+		// the local machine.
+		"status":         available,
+		"completed":      completed,
+		"requestIsLocal": isLocal,
+	}
+	if available || auth.SessionValid(r) {
+		out["databaseType"] = string(db.CurrentEngine())
+	}
+	handlerutil.WriteJSON(w, http.StatusOK, out)
 }
 
 func (h *DashboardHandler) HandlePostSetup(w http.ResponseWriter, r *http.Request) {
@@ -100,7 +106,7 @@ func (h *DashboardHandler) HandlePostSetup(w http.ResponseWriter, r *http.Reques
 			noStore(w)
 			handlerutil.WriteJSON(w, http.StatusInternalServerError, map[string]any{
 				"success": false,
-				"error":   err.Error(),
+				"error":   "Failed to save setup settings",
 			})
 			return
 		}

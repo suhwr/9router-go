@@ -157,8 +157,9 @@ func verifyOIDCIDToken(ctx context.Context, idToken, issuer, audience, jwksURI, 
 		pub = keys[header.Kid]
 	}
 	if pub == nil {
-		if len(keys) == 1 {
-			// A single-key set is unambiguous even when the kid is missing.
+		if len(keys) == 1 && header.Kid == "" {
+			// A single-key set is unambiguous only when the token omitted kid;
+			// an explicit unknown kid must never silently fall back.
 			for _, k := range keys {
 				pub = k
 			}

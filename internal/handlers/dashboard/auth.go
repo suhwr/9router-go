@@ -335,57 +335,47 @@ func (h *DashboardHandler) HandleAuthLogout(w http.ResponseWriter, r *http.Reque
 	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{"success": true})
 }
 
-// HandleAuthStatus handles GET /api/auth/status (upstream parity).
+// HandleAuthStatus handles GET /api/auth/status.
+// Unauthenticated callers receive only the minimal fields required to render
+// the login screen (no internal authMode/initialPasswordSet/requestIsLocal
+// configuration fingerprinting). Authenticated sessions (or open local mode
+// when login is disabled) receive the full status payload.
 func (h *DashboardHandler) HandleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	raw := settingsOrEmpty(h)
 	h.refreshSessionEpoch()
 	claims := auth.SessionClaimSet(r)
-	displayName, loginMethod := "Password user", "Password"
-	var oidcName, oidcEmail, samlName, samlEmail *string
-	var oidcLogin, samlLogin bool
-	if claims != nil {
-		switch {
-		case claims.Saml:
-			samlLogin = true
-			loginMethod = "SAML"
-			samlName, samlEmail = strPtr(claims.SamlName), strPtr(claims.SamlEmail)
-			displayName = firstNonEmptyStr(claims.SamlName, claims.SamlEmail, "SAML user")
-		case claims.Oidc:
-			oidcLogin = true
-			loginMethod = "OIDC"
-			oidcName, oidcEmail = strPtr(claims.OidcName), strPtr(claims.OidcEmail)
-			displayName = firstNonEmptyStr(claims.OidcName, claims.OidcEmail, "OIDC user")
-		}
-	}
-	noStore(w)
-	handlerutil.WriteJSON(w, http.StatusOK, map[string]any{
-		"requireLogin":   auth.LoginRequiredFor(h.Repo, r),
-		"authMode":       stringOr(raw, "authMode", "password"),
-		"ssoType":        stringOr(raw, "ssoType", "oidc"),
-		"oidcConfigured": oidcConfigured(raw) && sso.AllowlistConfigured(raw),
-		"oidcLoginLabel": loginLabel(raw, "oidcLoginLabel", "Sign in with OIDC"),
-		"samlConfigured": samlConfigured(raw) && sso.AllowlistConfigured(raw),
-		"samlLoginLabel": loginLabel(raw, "samlLoginLabel", "Sign in with SAML SSO"),
-		"hasPassword":    hasStoredPassword(raw),
-		"requestIsLocal": nodeRequestIsLocal(r),
-		// INITIAL_PASSWORD is a configured password path: when it is set, the
-		// operator already chose how the first login authenticates, so the
-		// first-run setup wizard must not replace the login form.
-		"initialPasswordSet":           config.LoadConfig().InitialPassword != "",
-		"displayName":                  displayName,
-		"loginMethod":                  loginMethod,
-		"authenticated":                claims != nil,
-		"totpPending":                  claims == nil && auth.TotpEnabled(h.Repo) && hasValidLoginPending(r),
-		"oidcName":                     oidcName,
-		"oidcEmail":                    oidcEmail,
-		"oidcLogin":                    oidcLogin,
-		"samlName":                     samlName,
-		"samlEmail":                    samlEmail,
-		"samlLogin":                    samlLogin,
+	authenticated := claims != nil
+	requireLogin := auth.LoginRequiredFor(h.Repo, r)
+	hasPwd := hasStoredPassword(raw)
+	initialPwdSet := config.LoadConfig().InitialPassword != ""
+	isLocal := nodeRequestIsLocal(r)
+	needsSetup := !hasPwd && !initialPwdSet && isLocal && requireLogin
+
+	authMode := stringOr(raw, "authMode", "password")
+	ssoType := stringOr(raw, "ssoType", "oidc")
+	allowlistOK := sso.AllowlistConfigured(raw)
+	oidcReady := oidcConfigured(raw) && allowlistOK
+	samlReady := samlConfigured(raw) && allowlistOK
+	isSsoEnabled := authMode == "sso" || authMode == "oidc" || authMode == "saml" || authMode == "both"
+	activeSsoType := ssoTypeOf(raw, authMode)
+	oidcAvail := isSsoEnabled && activeSsoType == "oidc" && oidcReady
+	samlAvail := isSsoEnabled && activeSsoType == "saml" && samlReady
+	_, passwordDisabled := ssoPasswordDisabled(raw)
+
+	out := map[string]any{
+		"requireLogin":                 requireLogin,
+		"authenticated":                authenticated,
+		"needsSetup":                   needsSetup,
+		"passwordDisabled":             passwordDisabled,
+		"totpPending":                  !authenticated && auth.TotpEnabled(h.Repo) && hasValidLoginPending(r),
+		"oidcConfigured":               oidcReady,
+		"oidcAvailable":                oidcAvail,
+		"oidcLoginLabel":               loginLabel(raw, "oidcLoginLabel", "Sign in with OIDC"),
+		"samlConfigured":               samlReady,
+		"samlAvailable":                samlAvail,
+		"samlLoginLabel":               loginLabel(raw, "samlLoginLabel", "Sign in with SAML SSO"),
 		"appName":                      stringOr(raw, appNameSettingKey, ""),
-		"appTagline":                   stringOr(raw, appTaglineSettingKey, ""),
 		"loginLogo":                    stringOr(raw, loginLogoSettingKey, ""),
-		"appSubtitle":                  stringOr(raw, appSubtitleSettingKey, ""),
 		"appLogoUrl":                   stringOr(raw, appLogoUrlSettingKey, ""),
 		"faviconUrl":                   stringOr(raw, faviconUrlSettingKey, ""),
 		"loginTitle":                   stringOr(raw, loginTitleSettingKey, ""),
@@ -394,10 +384,48 @@ func (h *DashboardHandler) HandleAuthStatus(w http.ResponseWriter, r *http.Reque
 		"loginBgBlur":                  boolOr(raw, loginBgBlurSettingKey, false),
 		"loginHideDefaultPasswordHint": boolOr(raw, loginHideDefaultPasswordKey, false),
 		"hideBrandFooter":              boolOr(raw, hideBrandFooterSettingKey, false),
-		"footerText":                   stringOr(raw, footerTextSettingKey, ""),
 		"accentColor":                  stringOr(raw, accentColorSettingKey, ""),
 		"loginCardStyle":               stringOr(raw, loginCardStyleSettingKey, "glass"),
-	})
+	}
+
+	if authenticated || !requireLogin {
+		displayName, loginMethod := "Password user", "Password"
+		var oidcName, oidcEmail, samlName, samlEmail *string
+		var oidcLogin, samlLogin bool
+		if claims != nil {
+			switch {
+			case claims.Saml:
+				samlLogin = true
+				loginMethod = "SAML"
+				samlName, samlEmail = strPtr(claims.SamlName), strPtr(claims.SamlEmail)
+				displayName = firstNonEmptyStr(claims.SamlName, claims.SamlEmail, "SAML user")
+			case claims.Oidc:
+				oidcLogin = true
+				loginMethod = "OIDC"
+				oidcName, oidcEmail = strPtr(claims.OidcName), strPtr(claims.OidcEmail)
+				displayName = firstNonEmptyStr(claims.OidcName, claims.OidcEmail, "OIDC user")
+			}
+		}
+		out["authMode"] = authMode
+		out["ssoType"] = ssoType
+		out["hasPassword"] = hasPwd
+		out["requestIsLocal"] = isLocal
+		out["initialPasswordSet"] = initialPwdSet
+		out["displayName"] = displayName
+		out["loginMethod"] = loginMethod
+		out["oidcName"] = oidcName
+		out["oidcEmail"] = oidcEmail
+		out["oidcLogin"] = oidcLogin
+		out["samlName"] = samlName
+		out["samlEmail"] = samlEmail
+		out["samlLogin"] = samlLogin
+		out["appTagline"] = stringOr(raw, appTaglineSettingKey, "")
+		out["appSubtitle"] = stringOr(raw, appSubtitleSettingKey, "")
+		out["footerText"] = stringOr(raw, footerTextSettingKey, "")
+	}
+
+	noStore(w)
+	handlerutil.WriteJSON(w, http.StatusOK, out)
 }
 
 // HandleRequireLogin handles GET /api/settings/require-login. Unlike upstream
@@ -406,11 +434,11 @@ func (h *DashboardHandler) HandleAuthStatus(w http.ResponseWriter, r *http.Reque
 func (h *DashboardHandler) HandleRequireLogin(w http.ResponseWriter, r *http.Request) {
 	raw := settingsOrEmpty(h)
 	requireLogin := auth.LoginRequiredFor(h.Repo, r)
+	authenticated := auth.SessionValid(r)
 	out := map[string]any{
 		"requireLogin":                 requireLogin,
-		"authenticated":                auth.SessionValid(r),
+		"authenticated":                authenticated,
 		"appName":                      stringOr(raw, "appName", ""),
-		"appSubtitle":                  stringOr(raw, "appSubtitle", ""),
 		"appLogoUrl":                   stringOr(raw, "appLogoUrl", ""),
 		"faviconUrl":                   stringOr(raw, "faviconUrl", ""),
 		"loginTitle":                   stringOr(raw, "loginTitle", ""),
@@ -419,12 +447,13 @@ func (h *DashboardHandler) HandleRequireLogin(w http.ResponseWriter, r *http.Req
 		"loginBgBlur":                  boolOr(raw, "loginBgBlur", false),
 		"loginHideDefaultPasswordHint": boolOr(raw, "loginHideDefaultPasswordHint", false),
 		"hideBrandFooter":              boolOr(raw, "hideBrandFooter", false),
-		"footerText":                   stringOr(raw, "footerText", ""),
 		"accentColor":                  stringOr(raw, "accentColor", ""),
 		"loginCardStyle":               stringOr(raw, "loginCardStyle", "glass"),
 	}
-	if !requireLogin || auth.SessionValid(r) {
-		// Where the dashboard is reachable from outside is not for visitors.
+	if !requireLogin || authenticated {
+		// Post-auth details and external addresses are not for anonymous visitors.
+		out["appSubtitle"] = stringOr(raw, "appSubtitle", "")
+		out["footerText"] = stringOr(raw, "footerText", "")
 		out["tunnelDashboardAccess"] = boolOr(raw, "tunnelDashboardAccess", false)
 		out["tunnelUrl"] = stringOr(raw, "tunnelUrl", "")
 		out["tailscaleUrl"] = stringOr(raw, "tailscaleUrl", "")

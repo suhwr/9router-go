@@ -105,6 +105,7 @@ func TestHandleGetSetup_ReportsFreshAndConfigured(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/setup", nil)
 	req.RemoteAddr = "127.0.0.1:51000"
+	req.Host = "127.0.0.1:20130"
 	rec := httptest.NewRecorder()
 	h.HandleGetSetup(rec, req)
 	if rec.Code != http.StatusOK {
@@ -112,16 +113,34 @@ func TestHandleGetSetup_ReportsFreshAndConfigured(t *testing.T) {
 	}
 	var got struct {
 		Status       bool   `json:"status"`
+		Completed    bool   `json:"completed"`
 		DatabaseType string `json:"databaseType"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if !got.Status {
-		t.Fatalf("fresh install reported status=false")
+	if !got.Status || got.Completed {
+		t.Fatalf("fresh local install reported status=%v completed=%v, want true/false", got.Status, got.Completed)
 	}
 	if got.DatabaseType != "sqlite" {
 		t.Fatalf("databaseType = %q, want sqlite", got.DatabaseType)
+	}
+
+	// A remote peer on a fresh install is refused by POST /api/setup, so GET must
+	// also report status=false (T-07 alignment).
+	remoteReq := httptest.NewRequest(http.MethodGet, "/api/setup", nil)
+	remoteReq.RemoteAddr = "192.0.2.10:51000"
+	remoteRec := httptest.NewRecorder()
+	h.HandleGetSetup(remoteRec, remoteReq)
+	var gotRemote struct {
+		Status    bool `json:"status"`
+		Completed bool `json:"completed"`
+	}
+	if err := json.Unmarshal(remoteRec.Body.Bytes(), &gotRemote); err != nil {
+		t.Fatalf("decode remote response: %v", err)
+	}
+	if gotRemote.Status {
+		t.Fatalf("remote peer fresh install reported status=true, want false")
 	}
 
 	// Once a password exists the wizard is done.
@@ -129,13 +148,14 @@ func TestHandleGetSetup_ReportsFreshAndConfigured(t *testing.T) {
 	rec2 := httptest.NewRecorder()
 	h.HandleGetSetup(rec2, req)
 	var got2 struct {
-		Status bool `json:"status"`
+		Status    bool `json:"status"`
+		Completed bool `json:"completed"`
 	}
 	if err := json.Unmarshal(rec2.Body.Bytes(), &got2); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if got2.Status {
-		t.Fatalf("configured install reported status=true")
+	if got2.Status || !got2.Completed {
+		t.Fatalf("configured install reported status=%v completed=%v, want false/true", got2.Status, got2.Completed)
 	}
 }
 
@@ -148,6 +168,7 @@ func TestHandleGetSetup_ReportsFreshWhenInitialPasswordUnset(t *testing.T) {
 	h := NewDashboardHandler(repo)
 	req := httptest.NewRequest(http.MethodGet, "/api/setup", nil)
 	req.RemoteAddr = "127.0.0.1:51000"
+	req.Host = "127.0.0.1:20130"
 	rec := httptest.NewRecorder()
 	h.HandleGetSetup(rec, req)
 	if rec.Code != http.StatusOK {
@@ -203,17 +224,21 @@ func TestHandleAuthStatus_ReportsRequestIsLocal(t *testing.T) {
 	h.HandleAuthStatus(rec, local)
 	var status map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &status)
-	if status["requestIsLocal"] != true {
-		t.Errorf("loopback peer: requestIsLocal = %v, want true", status["requestIsLocal"])
+	if status["needsSetup"] != true {
+		t.Errorf("loopback peer fresh install: needsSetup = %v, want true", status["needsSetup"])
+	}
+	if _, leaked := status["requestIsLocal"]; leaked {
+		t.Errorf("anonymous /api/auth/status leaked requestIsLocal = %v", status["requestIsLocal"])
 	}
 
 	remote := httptest.NewRequest(http.MethodGet, "/api/auth/status", nil)
 	remote.RemoteAddr = "192.0.2.10:51000"
 	rec2 := httptest.NewRecorder()
 	h.HandleAuthStatus(rec2, remote)
+	status = map[string]any{}
 	_ = json.Unmarshal(rec2.Body.Bytes(), &status)
-	if status["requestIsLocal"] != false {
-		t.Errorf("remote peer: requestIsLocal = %v, want false", status["requestIsLocal"])
+	if status["needsSetup"] != false {
+		t.Errorf("remote peer fresh install: needsSetup = %v, want false", status["needsSetup"])
 	}
 }
 
@@ -308,8 +333,8 @@ func TestHandleAuthLogin_ProxiedRemoteDefaultPasswordRefused(t *testing.T) {
 	if err := json.Unmarshal(statusRec.Body.Bytes(), &status); err != nil {
 		t.Fatalf("decode status: %v", err)
 	}
-	if status["requestIsLocal"] != false {
-		t.Errorf("proxied remote: requestIsLocal = %v, want false", status["requestIsLocal"])
+	if status["needsSetup"] != false {
+		t.Errorf("proxied remote: needsSetup = %v, want false", status["needsSetup"])
 	}
 
 	loginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"password":"123456"}`))
