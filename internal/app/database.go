@@ -120,6 +120,7 @@ func ProvideRepo(lc fx.Lifecycle, conn *sql.DB, cfg *config.Config) (*db.Repo, e
 	lc.Append(fx.Hook{
 		OnStop: func(ctx context.Context) error {
 			repo.FlushAllApiKeyUsage()
+			repo.FlushAllJailbreakUsage()
 			return nil
 		},
 	})
