@@ -73,6 +73,7 @@ func (h *MediaHandler) HandleAudioMusic(w http.ResponseWriter, r *http.Request) 
 		requested = accessModel
 	}
 	r = r.WithContext(translator.WithRequestedModel(r.Context(), requested))
+	w, r = wrapMediaResponseCapture(w, r)
 	lockModel := req.Model
 	if lockModel == "" {
 		lockModel = "music"

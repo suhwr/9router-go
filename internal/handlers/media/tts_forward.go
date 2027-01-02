@@ -19,6 +19,7 @@ import (
 )
 
 func (h *MediaHandler) forwardTTSRequest(w http.ResponseWriter, r *http.Request, body []byte) {
+	w, r = wrapMediaResponseCapture(w, r)
 	if handlerutil.GetServiceKind(r.Context()) == "" {
 		r = r.WithContext(handlerutil.WithServiceKind(r.Context(), "tts"))
 	}
@@ -37,6 +38,7 @@ func (h *MediaHandler) forwardTTSRequest(w http.ResponseWriter, r *http.Request,
 		handlerutil.WriteJSONError(w, http.StatusBadRequest, "Missing required field: input")
 		return
 	}
+	mediaRespCaptureFromRequest(r).setFallbackInputText(req.Input)
 
 	// Gate here, not in forwardMediaRequest: the edge-tts and google-tts
 	// branches below resolve the model and synthesise locally, never reaching
@@ -315,8 +317,8 @@ func (h *MediaHandler) tryNvidiaTTSConn(w http.ResponseWriter, r *http.Request, 
 		h.Repo.UpdateConnectionLastUsed(conn.ID)
 		h.clearMediaAccountStateOnSuccess(r, conn.ID, modelInfo.Model)
 	}
-	h.trackTTSUsage(r, "nvidia", modelInfo.Model, "/v1/audio/speech", body)
 	h.writeTTSResponse(w, r, respFmt, audioBytes, "audio/wav", "wav")
+	h.trackTTSUsage(r, "nvidia", modelInfo.Model, "/v1/audio/speech", body)
 	return 0, "", false, true
 }
 

@@ -73,6 +73,7 @@ func parseMiMoModelVoice(model string) (modelID, voiceID string) {
 }
 
 func (h *MediaHandler) forwardMiMoSpeech(w http.ResponseWriter, r *http.Request, body []byte) {
+	w, r = wrapMediaResponseCapture(w, r)
 	var req struct {
 		Model       string `json:"model"`
 		Input       string `json:"input"`

@@ -194,8 +194,8 @@ func (h *MediaHandler) tryFishTTSConn(w http.ResponseWriter, r *http.Request, mo
 		_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
 		h.clearMediaAccountStateOnSuccess(r, conn.ID, modelInfo.Model)
 	}
-	h.trackTTSUsage(r, "fish-audio", modelInfo.Model, "/v1/audio/speech", nil)
 	h.writeTTSResponse(w, r, respFmt, respBody, fishMIMEType(format), format)
+	h.trackTTSUsage(r, "fish-audio", modelInfo.Model, "/v1/audio/speech", nil)
 	return 0, "", false, true
 }
 

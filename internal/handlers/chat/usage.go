@@ -50,6 +50,31 @@ func (h *ChatHandler) shouldLogRequestDetail(ctx context.Context, isError bool) 
 	return true
 }
 
+type mediaUsageEvidenceContextKey struct{}
+
+type mediaUsageEvidenceFlags struct {
+	inputReported  bool
+	outputReported bool
+}
+
+// WithMediaUsageEvidence marks whether a media handler's input/output token
+// counts came directly from upstream JSON usage (reported) or were estimated
+// from request/response content (estimated).
+func WithMediaUsageEvidence(ctx context.Context, inputReported, outputReported bool) context.Context {
+	return context.WithValue(ctx, mediaUsageEvidenceContextKey{}, mediaUsageEvidenceFlags{
+		inputReported:  inputReported,
+		outputReported: outputReported,
+	})
+}
+
+func mediaUsageEvidenceFromContext(ctx context.Context) mediaUsageEvidenceFlags {
+	if ctx == nil {
+		return mediaUsageEvidenceFlags{}
+	}
+	v, _ := ctx.Value(mediaUsageEvidenceContextKey{}).(mediaUsageEvidenceFlags)
+	return v
+}
+
 func (h *ChatHandler) LogUsage(ctx context.Context, info *UsageLogInfo, usage *translator.OpenAIUsage, latencyMs int64, requestBody []byte, metrics *streamMetrics) {
 	h.logUsage(ctx, info, usage, latencyMs, requestBody, metrics)
 }
@@ -209,46 +234,49 @@ func (h *ChatHandler) logUsage(ctx context.Context, info *UsageLogInfo, usage *t
 		}
 		metrics.OutputTokens = usage.CompletionTokens
 	}
-	// Media lanes (moderation, STT/TTS, image, embeddings, web tools) do not
-	// report token usage and are not prompt-cache candidates. Without this the
-	// generic body estimator invented prompt tokens from request JSON and
-	// polluted LLM token/cache evaluation. Media requests stay counted and
-	// visible, with zero tokens and unknown evidence.
+	// Media lanes (moderation, STT/TTS, image, embeddings, web tools) are not
+	// prompt-cache candidates, so cache counters always stay zero/unknown.
+	// PromptTokens and CompletionTokens extracted from upstream JSON usage (or
+	// estimated from text/audio content by the media handler) are preserved so
+	// media token in/out tracking works without polluting LLM prompt-cache stats.
 	isMediaUsage := info != nil && isNonLLMUsageEndpoint(info.Endpoint)
+	var evidence usageEvidence
 	if isMediaUsage {
-		usage.PromptTokens = 0
-		usage.CompletionTokens = 0
 		usage.CachedTokens = 0
 		usage.CacheCreationInputTokens = 0
 		usage.CacheCreation5mInputTokens = 0
 		usage.CacheCreation1hInputTokens = 0
-	}
-
-	// The repair runs before the evidence is derived, and the counter it fills
-	// is tagged by hand rather than left to the derivation: a filled input
-	// arrives as a positive count, which the derivation would otherwise read as
-	// reported (#1758).
-	repairedInput := repairTrailingInput(usage, requestBody)
-	evidence := deriveUsageEvidence(usage, requestBody, respContent)
-	if isMediaUsage {
-		// Re-zero after deriveUsageEvidence, which fills zero counters from the
-		// request body/response for LLM calls. A media row keeps its real zero
-		// counts rather than a body-size guess, and cache fields stay unknown.
-		usage.PromptTokens = 0
-		usage.CompletionTokens = 0
-		usage.CachedTokens = 0
-		usage.CacheCreationInputTokens = 0
-		usage.CacheCreation5mInputTokens = 0
-		usage.CacheCreation1hInputTokens = 0
+		flags := mediaUsageEvidenceFromContext(ctx)
 		evidence = usageEvidence{
 			Input:         usageFieldEvidence{Source: usageUnknown},
 			Output:        usageFieldEvidence{Source: usageUnknown},
 			CacheRead:     usageFieldEvidence{Source: usageUnknown},
 			CacheCreation: usageFieldEvidence{Source: usageUnknown},
 		}
-	}
-	if repairedInput && !isMediaUsage {
-		evidence.Input = usageFieldEvidence{Source: usageEstimated, Method: "body_estimate"}
+		if usage.PromptTokens > 0 {
+			if flags.inputReported {
+				evidence.Input = usageFieldEvidence{Source: usageReported}
+			} else {
+				evidence.Input = usageFieldEvidence{Source: usageEstimated, Method: "media_estimate"}
+			}
+		}
+		if usage.CompletionTokens > 0 {
+			if flags.outputReported {
+				evidence.Output = usageFieldEvidence{Source: usageReported}
+			} else {
+				evidence.Output = usageFieldEvidence{Source: usageEstimated, Method: "media_estimate"}
+			}
+		}
+	} else {
+		// The repair runs before the evidence is derived, and the counter it fills
+		// is tagged by hand rather than left to the derivation: a filled input
+		// arrives as a positive count, which the derivation would otherwise read as
+		// reported (#1758).
+		repairedInput := repairTrailingInput(usage, requestBody)
+		evidence = deriveUsageEvidence(usage, requestBody, respContent)
+		if repairedInput {
+			evidence.Input = usageFieldEvidence{Source: usageEstimated, Method: "body_estimate"}
+		}
 	}
 
 	// A total computed from a repaired input is derived, not reported: the
@@ -270,6 +298,9 @@ func (h *ChatHandler) logUsage(ctx context.Context, info *UsageLogInfo, usage *t
 		CacheCreation1hTokens: usage.CacheCreation1hInputTokens,
 		ReasoningTokens:       usage.ReasoningTokens(),
 	})
+	if isMediaUsage && usage.Cost > 0 {
+		cost = usage.Cost
+	}
 	metaJSON := buildUsageMetaJSON(info.Provider, info.Model, info.ConnectionID, info.ComboName)
 
 	// Built only when an Info line will actually be emitted: at LOG_LEVEL=error

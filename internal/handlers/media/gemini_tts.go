@@ -244,15 +244,16 @@ func (h *MediaHandler) tryGeminiTTSConn(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
+	mediaRespCaptureFromRequest(r).recordUpstreamUsageJSON(respBody)
 	if h.Repo != nil {
 		_ = h.Repo.UpdateConnectionLastUsed(conn.ID)
 		h.clearMediaAccountStateOnSuccess(r, conn.ID, modelInfo.Model)
 	}
-	h.trackTTSUsage(r, "gemini", modelInfo.Model, "/v1/audio/speech", nil)
 	contentType := mimeType
 	if contentType == "" {
 		contentType = "audio/wav"
 	}
 	h.writeTTSResponse(w, r, respFmt, audioBytes, contentType, ext)
+	h.trackTTSUsage(r, "gemini", modelInfo.Model, "/v1/audio/speech", nil)
 	return 0, "", false, true
 }

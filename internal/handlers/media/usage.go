@@ -50,7 +50,8 @@ func (h *MediaHandler) mediaUsageLogInfo(r *http.Request, provider, model, connI
 
 // logMediaUsage records one served media request through the chat usage
 // writer, so usageHistory, usageDaily, requestDetails and the live recent ring
-// all stay consistent with the chat lane.
+// all stay consistent with the chat lane. Real upstream JSON usage is recorded
+// as reported; missing input/output sides fall back to content-aware estimation.
 func (h *MediaHandler) logMediaUsage(r *http.Request, provider, model, connID, apiKey, endpoint string, latencyMs int64, body []byte) {
 	if r != nil && handlerutil.IsProbeContext(r.Context()) {
 		return
@@ -59,7 +60,13 @@ func (h *MediaHandler) logMediaUsage(r *http.Request, provider, model, connID, a
 	if info == nil {
 		return
 	}
-	h.ChatH.LogUsage(r.Context(), info, nil, latencyMs, body, nil)
+	reqCT := ""
+	if r != nil {
+		reqCT = r.Header.Get("Content-Type")
+	}
+	usage, inReported, outReported := extractMediaUsage(endpoint, reqCT, body, mediaRespCaptureFromRequest(r))
+	ctx := chat.WithMediaUsageEvidence(r.Context(), inReported, outReported)
+	h.ChatH.LogUsage(ctx, info, usage, latencyMs, body, nil)
 }
 
 // trackMediaPending publishes an in-flight media request on the same live

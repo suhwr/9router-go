@@ -131,6 +131,7 @@ func (h *MediaHandler) forwardJSONMediaLane(
 	applyCopilotToken bool,
 	buildURL func(string) string,
 ) {
+	w, r = wrapMediaResponseCapture(w, r)
 	pinned := modelInfo.ConnectionID
 	if pinned == "" {
 		pinned = imagePinnedConnectionID(r)

@@ -22,6 +22,7 @@ import (
 )
 
 func (h *MediaHandler) HandleSystemone(w http.ResponseWriter, r *http.Request) {
+	w, r = wrapMediaResponseCapture(w, r)
 	r = r.WithContext(handlerutil.WithServiceKind(r.Context(), "systemone"))
 	body, err := io.ReadAll(r.Body)
 	if err != nil {

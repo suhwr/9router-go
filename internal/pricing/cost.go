@@ -182,6 +182,11 @@ func stripPricingSuffix(provider, model string) string {
 		return id
 	}
 	base := stripExt(trimmed)
+	// Strip voice suffix on "<model-with-tts>/<voice>" ids (e.g.
+	// gemini-3.1-flash-tts-preview/Kore) so pricing matches the TTS model.
+	if head, _, ok := strings.Cut(base, "/"); ok && head != "" && strings.Contains(strings.ToLower(head), "-tts") {
+		return stripExt(head)
+	}
 	if !strings.EqualFold(provider, "codex") && !strings.EqualFold(provider, "cx") {
 		return base
 	}

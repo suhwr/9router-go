@@ -50,6 +50,7 @@ func (e *elevenLabsSoundAttemptErr) write(w http.ResponseWriter) {
 }
 
 func (h *MediaHandler) HandleAudioSoundGeneration(w http.ResponseWriter, r *http.Request) {
+	w, r = wrapMediaResponseCapture(w, r)
 	r = r.WithContext(handlerutil.WithServiceKind(r.Context(), "tts"))
 	defer func() {
 		_ = r.Body.Close()

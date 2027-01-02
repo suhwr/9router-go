@@ -233,12 +233,12 @@ func (h *MediaHandler) tryXAITTSConn(w http.ResponseWriter, r *http.Request, mod
 			_ = h.Repo.UnlockConnectionModel(r.Context(), conn.ID, modelInfo.Model)
 		}
 	}
-	h.trackTTSUsage(r, "xai", modelInfo.Model, "/v1/audio/speech", nil)
 
 	if respFmt == "json" && !withTimestamps {
 		// Base64 envelope, the shape writeTTSResponse already serves the
 		// other lanes with.
 		h.writeTTSResponse(w, r, respFmt, respBody, audioType, codec)
+		h.trackTTSUsage(r, "xai", modelInfo.Model, "/v1/audio/speech", nil)
 		return 0, "", false, true
 	}
 	contentType := audioType
@@ -249,6 +249,7 @@ func (h *MediaHandler) tryXAITTSConn(w http.ResponseWriter, r *http.Request, mod
 	w.Header().Set("Content-Length", strconv.Itoa(len(respBody)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(respBody)
+	h.trackTTSUsage(r, "xai", modelInfo.Model, "/v1/audio/speech", nil)
 	return 0, "", false, true
 }
 
