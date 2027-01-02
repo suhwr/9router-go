@@ -205,6 +205,7 @@ func (h *MediaHandler) tryMediaForwardConn(
 	req.Header = r.Header.Clone()
 	req.Header.Del("Host")
 	req.Header.Del("Content-Length")
+	req.Header.Del("Accept-Encoding")
 	// The gateway caller's credentials are for the gateway, not the upstream
 	// provider. Provider authentication is set below, so dropping these first
 	// keeps a provider that does not authenticate on Authorization from
@@ -295,6 +296,7 @@ func (h *MediaHandler) tryMediaForwardConn(
 					log.Error("media", "image job poll failed", "endpoint", endpoint, "provider", modelInfo.Provider, "job", jobID, "error", pollErr)
 					return &mediaForwardAttemptErr{status: polledStatus, jsonMsg: pollErr.Error(), retryable: false}
 				}
+				mediaRespCaptureFromRequest(r).recordUpstreamUsageJSON(polledBytes)
 				copyUpstreamHeaders(w.Header(), resp.Header)
 				w.Header().Del("Content-Length")
 				w.Header().Set("Content-Type", "application/json")
@@ -314,6 +316,7 @@ func (h *MediaHandler) tryMediaForwardConn(
 				h.logMediaUsage(r, modelInfo.Provider, modelInfo.Model, connID, apiKey, endpoint, latencyMs, body)
 				return nil
 			}
+			mediaRespCaptureFromRequest(r).recordUpstreamUsageJSON(respBytes)
 			copyUpstreamHeaders(w.Header(), resp.Header)
 			w.Header().Del("Content-Length")
 			w.WriteHeader(resp.StatusCode)

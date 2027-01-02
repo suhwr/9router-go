@@ -189,6 +189,7 @@ func (h *MediaHandler) tryGeminiImageConn(
 		return false, fmt.Errorf("format gemini image response: %w", err)
 	}
 
+	mediaRespCaptureFromRequest(r).recordUpstreamUsageJSON(respBody)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(formatted)

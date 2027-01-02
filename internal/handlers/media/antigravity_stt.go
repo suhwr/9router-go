@@ -272,6 +272,7 @@ func (h *MediaHandler) tryAntigravitySTTConn(w http.ResponseWriter, r *http.Requ
 	}
 
 	unwrapped := translator.UnwrapAntigravityResponse(respBody)
+	mediaRespCaptureFromRequest(r).recordUpstreamUsageJSON(unwrapped)
 	var geminiResp struct {
 		Candidates []struct {
 			Content struct {

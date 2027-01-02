@@ -178,6 +178,7 @@ func (h *MediaHandler) tryGeminiSTTConn(w http.ResponseWriter, r *http.Request, 
 		transcript = strings.TrimSpace(geminiResp.Candidates[0].Content.Parts[0].Text)
 	}
 
+	mediaRespCaptureFromRequest(r).recordUpstreamUsageJSON(respBody)
 	if responseFormat == "text" {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)

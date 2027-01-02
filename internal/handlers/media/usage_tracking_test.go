@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"compress/gzip"
 	json "encoding/json/v2"
 	"io"
 	"mime/multipart"
@@ -107,14 +108,17 @@ func TestHandleModerations_LogsEstimatedInputTokensAndZeroCache(t *testing.T) {
 		t.Fatalf("usageHistory rows = %d, want 1", len(rows))
 	}
 	row := rows[0]
-	if row.Endpoint != "/v1/moderations" || row.PromptTokens <= 0 || row.CompletionTokens != 0 {
-		t.Fatalf("usage row = %+v, want moderation endpoint with estimated promptTokens>0 and completionTokens=0", row)
+	if row.Endpoint != "/v1/moderations" || row.PromptTokens <= 0 || row.CompletionTokens <= 0 {
+		t.Fatalf("usage row = %+v, want moderation endpoint with estimated promptTokens>0 and completionTokens>0", row)
 	}
 	if !strings.Contains(row.Tokens, `"cached_tokens":0`) {
 		t.Errorf("moderation cached_tokens must stay 0, got %s", row.Tokens)
 	}
 	if !strings.Contains(row.Tokens, `"input":{"source":"estimated","method":"media_estimate"}`) {
 		t.Errorf("expected media_estimate input evidence, got %s", row.Tokens)
+	}
+	if !strings.Contains(row.Tokens, `"output":{"source":"estimated","method":"media_estimate"}`) {
+		t.Errorf("expected media_estimate output evidence, got %s", row.Tokens)
 	}
 	if !strings.Contains(row.Tokens, `"cacheRead":{"source":"unknown"}`) || !strings.Contains(row.Tokens, `"cacheCreation":{"source":"unknown"}`) {
 		t.Errorf("moderation cache evidence must stay unknown, got %s", row.Tokens)
@@ -281,7 +285,7 @@ func TestExtractMediaUsage_ReportedUpstreamJSON(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cap := &mediaRespCapture{}
-			cap.record("application/json", []byte(tc.respBody))
+			cap.record("application/json", "", []byte(tc.respBody))
 			got, inRep, outRep := extractMediaUsage(tc.endpoint, "application/json", []byte(tc.reqBody), cap)
 			if got.PromptTokens != tc.wantPrompt || got.CompletionTokens != tc.wantCompletion {
 				t.Errorf("usage = (%d, %d), want (%d, %d)", got.PromptTokens, got.CompletionTokens, tc.wantPrompt, tc.wantCompletion)
@@ -407,4 +411,202 @@ func TestMediaUsage_GeminiTTSUpstreamUsageMetadataAndCost(t *testing.T) {
 	if !strings.Contains(row.Tokens, `"input":{"source":"reported"}`) || !strings.Contains(row.Tokens, `"output":{"source":"reported"}`) {
 		t.Errorf("expected reported input/output evidence, got %s", row.Tokens)
 	}
+}
+
+func TestHandleModerations_MultimodalImageOnlyAndMixedInput(t *testing.T) {
+	chat.SetUsageWritesSynchronousForTest(true)
+	defer chat.SetUsageWritesSynchronousForTest(false)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"modr-mm","model":"omni-moderation-latest","results":[{"flagged":false,"categories":{"harassment":false},"category_scores":{"harassment":0.001}}]}`))
+	}))
+	defer upstream.Close()
+	handler, repo, cleanup := setupMediaUsageTrackingDB(t)
+	defer cleanup()
+	connData, _ := json.Marshal(map[string]any{"apiKey": "sk-mod", "baseUrl": upstream.URL})
+	if _, err := repo.RawDB().Exec(`INSERT INTO providerConnections (id, provider, authType, name, priority, isActive, data, createdAt, updatedAt) VALUES
+		('conn-mod-mm', 'openai', 'apikey', 'OpenAI Moderation MM', 1, 1, ?, '2026-07-18T00:00:00Z', '2026-07-18T00:00:00Z')`, string(connData)); err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+
+	b64Img := strings.Repeat("AAAA", 4096) // ~12 KiB decoded
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "image_url_remote",
+			body: `{"model":"openai/omni-moderation-latest","input":[{"type":"image_url","image_url":{"url":"https://example.com/photo.jpg"}}]}`,
+		},
+		{
+			name: "image_url_data_uri",
+			body: `{"model":"openai/omni-moderation-latest","input":[{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,` + b64Img + `"}}]}`,
+		},
+		{
+			name: "mixed_text_and_image",
+			body: `{"model":"openai/omni-moderation-latest","input":[{"type":"text","text":"cek gambar ini dong"},{"type":"image_url","image_url":{"url":"https://example.com/pic.png","detail":"high"}}]}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/v1/moderations", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req = req.WithContext(handlerutil.WithServiceKind(req.Context(), "moderation"))
+			rec := httptest.NewRecorder()
+			handler.HandleModerations(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+			}
+			rows, err := repo.GetRecentUsageHistory(1)
+			if err != nil || len(rows) == 0 {
+				t.Fatalf("recent usage err=%v len=%d", err, len(rows))
+			}
+			row := rows[0]
+			if row.PromptTokens <= 0 || row.CompletionTokens <= 0 {
+				t.Fatalf("tokens = (%d, %d), want both > 0", row.PromptTokens, row.CompletionTokens)
+			}
+			if row.Cost != 0 {
+				t.Errorf("omni-moderation-latest cost = %v, want 0", row.Cost)
+			}
+			if !strings.Contains(row.Tokens, `"cached_tokens":0`) {
+				t.Errorf("cached_tokens must stay 0, got %s", row.Tokens)
+			}
+			if !strings.Contains(row.Tokens, `"input":{"source":"estimated","method":"media_estimate"}`) ||
+				!strings.Contains(row.Tokens, `"output":{"source":"estimated","method":"media_estimate"}`) {
+				t.Errorf("expected media_estimate input/output evidence, got %s", row.Tokens)
+			}
+		})
+	}
+}
+
+func TestHandleAudioTranscriptions_GzipUpstreamResponseTracksOutputTokens(t *testing.T) {
+	chat.SetUsageWritesSynchronousForTest(true)
+	defer chat.SetUsageWritesSynchronousForTest(false)
+
+	var gotAcceptEncoding string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAcceptEncoding = r.Header.Get("Accept-Encoding")
+		_, _ = io.ReadAll(r.Body)
+		var gzBuf bytes.Buffer
+		gw := gzip.NewWriter(&gzBuf)
+		_, _ = gw.Write([]byte(`{"text":"selamat pagi dunia dari whisper terkompresi"}`))
+		_ = gw.Close()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(gzBuf.Bytes())
+	}))
+	defer upstream.Close()
+
+	handler, repo, cleanup := setupMediaUsageTrackingDB(t)
+	defer cleanup()
+	connData, _ := json.Marshal(map[string]any{"apiKey": "sk-stt", "baseUrl": upstream.URL})
+	if _, err := repo.RawDB().Exec(`INSERT INTO providerConnections (id, provider, authType, name, priority, isActive, data, createdAt, updatedAt) VALUES
+		('conn-stt-gz', 'openai', 'apikey', 'OpenAI STT Gzip', 1, 1, ?, '2026-07-18T00:00:00Z', '2026-07-18T00:00:00Z')`, string(connData)); err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.WriteField("model", "openai/whisper-1")
+	part, err := mw.CreateFormFile("file", "clip.mp3")
+	if err != nil {
+		t.Fatalf("form file: %v", err)
+	}
+	_, _ = part.Write(bytes.Repeat([]byte("ID3 audio"), 256))
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Accept-Encoding", "gzip, deflate, br")
+	rec := httptest.NewRecorder()
+	handler.HandleAudioTranscriptions(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(strings.ToLower(gotAcceptEncoding), "br") {
+		t.Errorf("caller Accept-Encoding leaked upstream: %q", gotAcceptEncoding)
+	}
+	rows, err := repo.GetRecentUsageHistory(1)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("recent usage err=%v len=%d", err, len(rows))
+	}
+	if rows[0].PromptTokens <= 0 || rows[0].CompletionTokens <= 0 {
+		t.Fatalf("gzip STT tokens = (%d, %d), want both > 0", rows[0].PromptTokens, rows[0].CompletionTokens)
+	}
+
+	// Also verify direct mediaRespCapture gzip decompression when bytes arrive compressed.
+	var gzRaw bytes.Buffer
+	gw := gzip.NewWriter(&gzRaw)
+	_, _ = gw.Write([]byte(`{"text":"halo dari buffer gzip langsung"}`))
+	_ = gw.Close()
+	cap := &mediaRespCapture{}
+	cap.record("application/json", "gzip", gzRaw.Bytes())
+	got, _, _ := extractMediaUsage("/v1/audio/transcriptions", "multipart/form-data", nil, cap)
+	if got.CompletionTokens <= 0 {
+		t.Errorf("direct gzip mediaRespCapture CompletionTokens = %d, want > 0", got.CompletionTokens)
+	}
+}
+
+func TestRecordUpstreamUsageJSON_LargeGeminiBase64PreservesUsageMetadata(t *testing.T) {
+	hugeB64 := strings.Repeat("A", 320*1024) // > 256 KiB capture cap
+	raw := []byte(`{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"audio/wav","data":"` + hugeB64 + `"}}]}}],"usageMetadata":{"promptTokenCount":33,"candidatesTokenCount":144}}`)
+	cap := &mediaRespCapture{}
+	cap.recordUpstreamUsageJSON(raw)
+	got, inRep, outRep := extractMediaUsage("/v1/audio/speech", "application/json", []byte(`{"input":"hello"}`), cap)
+	if got.PromptTokens != 33 || got.CompletionTokens != 144 {
+		t.Fatalf("tokens = (%d, %d), want (33, 144)", got.PromptTokens, got.CompletionTokens)
+	}
+	if !inRep || !outRep {
+		t.Fatalf("reported = (%v, %v), want (true, true)", inRep, outRep)
+	}
+}
+
+func TestExtractMediaUsage_ImageAndEmbeddingTokenFallbacks(t *testing.T) {
+	t.Run("image_large_b64_preserves_trailing_usage", func(t *testing.T) {
+		hugeB64 := strings.Repeat("B", 320*1024)
+		raw := []byte(`{"data":[{"b64_json":"` + hugeB64 + `"}],"usage":{"input_tokens":12,"output_tokens":1290}}`)
+		cap := &mediaRespCapture{}
+		cap.recordUpstreamUsageJSON(raw)
+		got, inRep, outRep := extractMediaUsage("/v1/images/generations", "application/json", []byte(`{"prompt":"cat"}`), cap)
+		if got.PromptTokens != 12 || got.CompletionTokens != 1290 || !inRep || !outRep {
+			t.Fatalf("got=(%d,%d) reported=(%v,%v), want (12,1290) (true,true)", got.PromptTokens, got.CompletionTokens, inRep, outRep)
+		}
+	})
+
+	t.Run("image_without_usage_counts_items", func(t *testing.T) {
+		cap := &mediaRespCapture{}
+		cap.record("application/json", "", []byte(`{"data":[{"url":"https://example.com/1.png"},{"url":"https://example.com/2.png"}]}`))
+		got, inRep, outRep := extractMediaUsage("/v1/images/generations", "application/json", []byte(`{"prompt":"two neon dragons"}`), cap)
+		if got.PromptTokens <= 0 || got.CompletionTokens != 2048 || inRep || outRep {
+			t.Fatalf("got=(%d,%d) reported=(%v,%v), want prompt>0 completion=2048 (false,false)", got.PromptTokens, got.CompletionTokens, inRep, outRep)
+		}
+	})
+
+	t.Run("image_edit_multipart_without_prompt_counts_image", func(t *testing.T) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		part, err := mw.CreateFormFile("image", "src.png")
+		if err != nil {
+			t.Fatalf("form file: %v", err)
+		}
+		_, _ = part.Write(bytes.Repeat([]byte{0x89, 0x50, 0x4e, 0x47}, 1024))
+		_ = mw.Close()
+		cap := &mediaRespCapture{}
+		cap.record("application/json", "", []byte(`{"data":[{"url":"https://example.com/edited.png"}]}`))
+		got, _, _ := extractMediaUsage("/v1/images/edits", mw.FormDataContentType(), buf.Bytes(), cap)
+		if got.PromptTokens < 85 || got.CompletionTokens != 1024 {
+			t.Fatalf("got=(%d,%d), want prompt>=85 completion=1024", got.PromptTokens, got.CompletionTokens)
+		}
+	})
+
+	t.Run("embeddings_numeric_token_id_array", func(t *testing.T) {
+		cap := &mediaRespCapture{}
+		cap.record("application/json", "", []byte(`{"object":"list","data":[]}`))
+		got, _, _ := extractMediaUsage("/v1/embeddings", "application/json", []byte(`{"model":"text-embedding-3-small","input":[101,102,103,104]}`), cap)
+		if got.PromptTokens != 4 || got.CompletionTokens != 0 {
+			t.Fatalf("got=(%d,%d), want (4,0)", got.PromptTokens, got.CompletionTokens)
+		}
+	})
 }

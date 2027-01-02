@@ -249,6 +249,7 @@ func (h *MediaHandler) tryAntigravityImageConn(w http.ResponseWriter, r *http.Re
 		return fmt.Errorf("format image response: %w", err)
 	}
 
+	mediaRespCaptureFromRequest(r).recordUpstreamUsageJSON(translator.UnwrapAntigravityResponse(respBody))
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(formatted)

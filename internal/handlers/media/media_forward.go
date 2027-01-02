@@ -462,6 +462,7 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 			req.Header = r.Header.Clone()
 			req.Header.Del("Host")
 			req.Header.Del("Content-Length")
+			req.Header.Del("Accept-Encoding")
 			req.Header.Del("Authorization")
 			req.Header.Del("X-Api-Key")
 			req.Header.Del("Cookie")
@@ -558,6 +559,7 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 							lastStatus = polledStatus
 							continue
 						}
+						mediaRespCaptureFromRequest(r).recordUpstreamUsageJSON(polledBytes)
 						copyUpstreamHeaders(w.Header(), resp.Header)
 						w.Header().Del("Content-Length")
 						w.Header().Set("Content-Type", "application/json")
@@ -569,6 +571,7 @@ func (h *MediaHandler) forwardMediaRequest(w http.ResponseWriter, r *http.Reques
 						h.logMediaUsage(r, subInfo.Provider, subInfo.Model, connID, apiKey, endpoint, time.Since(attemptStart).Milliseconds(), body)
 						return
 					}
+					mediaRespCaptureFromRequest(r).recordUpstreamUsageJSON(respBytes)
 					copyUpstreamHeaders(w.Header(), resp.Header)
 					w.Header().Del("Content-Length")
 					w.WriteHeader(resp.StatusCode)
